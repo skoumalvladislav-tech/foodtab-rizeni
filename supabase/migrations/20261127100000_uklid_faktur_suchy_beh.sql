@@ -203,9 +203,14 @@ as $$
              else 'nezaplaceno'
            end as skupina
       from fak f
+      -- Jistou platbu hledat jen tam, kde nějaký nepoužitý pohyb z banky
+      -- má stejný VS a celou částku faktury — jen zkrácení (1 777 faktur
+      -- = 1 777 průchodů pohyby), rozhoduje dál posoudit_jistou_shodu:
+      -- pohyb mimo `plat` by stejně dostal storno/zdroj/sparovano/jine_platby.
       left join lateral (
         select app.uklid_faktur_jista_platba(p_tenant, f.id) as transakce
          where f.predem is null
+           and exists (select 1 from plat t where t.vs_n = f.vs_n and t.castka_haleru = f.castka_haleru)
       ) j on true
       left join nejlepsi n on n.faktura = f.id
   )
