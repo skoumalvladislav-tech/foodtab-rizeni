@@ -189,6 +189,12 @@ select app.create_tenant('Krok115 Éčko s.r.o.', 'Bohdan Stopatnáctý') as fir
 reset role;
 select set_config('test.user_id', '', false);
 
+-- Pojistka dřív, než si scénář vezme id kategorií: bez výchozí sady by
+-- \gset níž spadl na prázdném výsledku, ne na pojmenované kontrole.
+select pg_temp.check('nová firma dostala výchozí sadu hned při založení, spouští na tenants — naměřeno: '
+    || (select count(*) from public.nakladove_kategorie where tenant_id = :'firma'),
+  (select count(*) from public.nakladove_kategorie where tenant_id = :'firma') = 22);
+
 insert into public.tenant_modules (tenant_id, module_key)
 values (:'firma', 'finance'), (:'firma_b', 'finance'), (:'firma_c', 'finance'), (:'firma_e', 'finance')
 on conflict (tenant_id, module_key) do nothing;
@@ -641,6 +647,18 @@ select pg_temp.check('výchozí kategorie pivovaru uložená, potvrdila majitelk
                  and after ->> 'klic' = 'ico:12345679' and actor_id = :'maj'));
 select pg_temp.check('potvrzení existující faktury nezařadí — ani jim nedá návrh',
   pg_temp.kat(:'f_p1') = '-/-' and pg_temp.kat(:'f_p2') = '-/-');
+
+-- Kdo výchozí kategorie dodavatelů vidí (RLS): čtenář Faktur ano,
+-- cizí majitel ne.
+set role authenticated;
+select set_config('test.user_id', :'cte_fak', false);
+select pg_temp.check('čtenář Faktur výchozí kategorii pivovaru vidí',
+  exists (select 1 from public.dodavatel_kategorie where tenant_id = :'firma' and klic = 'ico:12345679'));
+select set_config('test.user_id', :'cizi', false);
+select pg_temp.check('cizí firma výchozí kategorie dodavatelů firmy A nevidí — ověří CI',
+  not exists (select 1 from public.dodavatel_kategorie where tenant_id = :'firma'));
+reset role;
+select set_config('test.user_id', '', false);
 
 -- Nové faktury pivovaru: návrh ano, kategorie ne.
 set role service_role;
