@@ -677,7 +677,7 @@ select coalesce(jsonb_object_agg(b.faktura::text, jsonb_build_object(
 -- Podpis pro srovnání s dotazem z docs (seřazený podle id faktury).
 select coalesce(string_agg(concat_ws('|', b.faktura, b.skupina, coalesce(b.duvod, '-'), coalesce(b.transakce::text, '-'),
                                      b.castka_haleru, b.zbyva_haleru, b.mena, coalesce(b.splatnost::text, '-'),
-                                     b.pocet_kandidatu, b.bez_splatnosti,
+                                     b.pocet_kandidatu, b.bez_splatnosti::text,
                                      coalesce(b.transakce_datum::text, '-'), coalesce(b.transakce_castka_haleru::text, '-'),
                                      coalesce(b.transakce_mena, '-')),
                            ';' order by b.faktura::text collate "C"), '') as podpis_funkce
