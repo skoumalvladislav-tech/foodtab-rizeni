@@ -1,0 +1,284 @@
+#!/usr/bin/env node
+/**
+ * Kategorie nákladů (Finance Fáze 0, krok 5) — lib/dodavatel-normalizace.ts,
+ * lib/finance-kategorie-navrh.ts, lib/finance-naklady-kategorie.ts a to,
+ * že je obrazovky doopravdy používají.
+ *
+ * Pusť `node scripts/finance-kategorie.test.mjs`.
+ *
+ * Nejcennější kontroly:
+ *   1. Normalizace IČO a názvu dodavatele dává v TS totéž co databáze —
+ *      na příkladech, které leží JEDNOU ve scénáři krok115 (databáze je
+ *      ověří v PGlite/CI, tady TS), a nad textem migrace (výčet právních
+ *      forem, rozklad diakritiky).
+ *   2. Doklady BEZ IČO: dodavatel jen podle názvu; jiný název nic nezdědí.
+ *   3. Přehled nákladů: hlavní součet jen v CZK, jiné měny zvlášť, nic se
+ *      nesčítá přes měny; Nezařazeno; skupiny s mezisoučty; foodcost
+ *      a beverage cost z cogs; ukazatel úplnosti.
+ *   4. Návrh kategorie dodavatele jen navrhuje: historie před názvem,
+ *      vypnutá kategorie se nenavrhne, obecný dodavatel (MAKRO) jen tip.
+ *
+ * Databázovou stranu (RLS, granty, spouště, RPC) zkouší
+ * supabase/tests/krok115_scenar.sql.
+ */
+
+import { existsSync, readFileSync } from 'node:fs'
+
+const {
+  normalizovatIcoDodavatele, normalizovatNazevDodavatele, jePlatnyKlicDodavatele, PRAVNI_FORMY, VZOR_PRAVNI_FORMY,
+} = await import('../lib/dodavatel-normalizace.ts')
+const {
+  KODY_VYCHOZI_SADY, PRAVIDLA_NAZVU, pravidloProNazev, navrhnoutKategoriiDodavatele, upozorneniKIcu,
+} = await import('../lib/finance-kategorie-navrh.ts')
+const {
+  sestavPrehledNakladu, menaNeboCzk, obdobiZParametru, NEZNAMA_SKUPINA,
+} = await import('../lib/finance-naklady-kategorie.ts')
+
+let chyb = 0
+/** Kontrola s pevným jménem; výjimka v ní je selhání TÉTO kontroly, ne konec běhu. */
+const ok = (popis, podminka) => {
+  let vysledek = false
+  let duvod = ''
+  try {
+    vysledek = typeof podminka === 'function' ? Boolean(podminka()) : Boolean(podminka)
+  } catch (e) {
+    duvod = ` — výjimka: ${e?.message ?? e}`
+  }
+  if (!vysledek) chyb++
+  console.log(`  ${vysledek ? 'OK   ' : 'CHYBA'} ${popis}${duvod}`)
+}
+const cist = (cesta) => readFileSync(cesta, 'utf8').split('\r\n').join('\n')
+/** Chybějící soubor = prázdný text: kontroly nad ním spadnou jménem, běh pokračuje. */
+const cistJestli = (cesta) => (existsSync(cesta) ? cist(cesta) : '')
+const bezKomentaru = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
+
+const MIGRACE = cist('supabase/migrations/20261123100000_nakladove_kategorie.sql')
+const SCENAR = cist('supabase/tests/krok115_scenar.sql')
+
+/** Řádky ('vstup', 'výsledek' | null) mezi značkami ve scénáři. */
+const priklady = (znacka) => {
+  const zacatek = SCENAR.indexOf(`-- ${znacka}_ZACATEK`)
+  const konec = SCENAR.indexOf(`-- ${znacka}_KONEC`)
+  if (zacatek < 0 || konec < zacatek) return []
+  const blok = SCENAR.slice(zacatek, konec)
+  return [...blok.matchAll(/\(\s*'((?:[^']|'')*)'\s*,\s*(?:'((?:[^']|'')*)'|null)\s*\)/g)]
+    .map((m) => ({ vstup: m[1].replace(/''/g, "'"), vysledek: m[2] === undefined ? null : m[2].replace(/''/g, "'") }))
+}
+
+/* --- 1. Normalizace: tytéž příklady jako databáze ---------------------------- */
+
+console.log('\n== Normalizace IČO a názvu: TS = databáze na sdílených příkladech ==')
+{
+  const ica = priklady('PRIKLADY_ICO')
+  ok(`příklady IČO ze scénáře: aspoň 10, platná i neplatná — naměřeno: ${ica.length} / platných ${ica.filter((p) => p.vysledek).length}`,
+    ica.length >= 10 && ica.filter((p) => p.vysledek).length >= 5 && ica.filter((p) => !p.vysledek).length >= 5)
+  const rozdilyIco = ica.filter((p) => normalizovatIcoDodavatele(p.vstup) !== p.vysledek)
+    .map((p) => `${JSON.stringify(p.vstup)} → ${normalizovatIcoDodavatele(p.vstup)}`)
+  ok(`normalizovatIcoDodavatele dává u každého příkladu totéž co databáze — rozdíly: ${rozdilyIco.join('; ') || 'žádné'}`,
+    ica.length > 0 && rozdilyIco.length === 0)
+  ok('IČO null/undefined → null', normalizovatIcoDodavatele(null) === null && normalizovatIcoDodavatele(undefined) === null)
+
+  const nazvy = priklady('PRIKLADY_NAZVU')
+  ok(`příklady názvů ze scénáře: aspoň 10 — naměřeno: ${nazvy.length}`, nazvy.length >= 10)
+  const rozdilyNazvu = nazvy.filter((p) => normalizovatNazevDodavatele(p.vstup) !== p.vysledek)
+    .map((p) => `${JSON.stringify(p.vstup)} → ${normalizovatNazevDodavatele(p.vstup)}`)
+  ok(`normalizovatNazevDodavatele dává u každého příkladu totéž co databáze — rozdíly: ${rozdilyNazvu.join('; ') || 'žádné'}`,
+    nazvy.length > 0 && rozdilyNazvu.length === 0)
+  ok('název v rozloženém zápisu (NFD) = složený', normalizovatNazevDodavatele('C\u030CEZ Prodej, a.s.') === 'cez prodej')
+  ok('název null/undefined → null', normalizovatNazevDodavatele(null) === null && normalizovatNazevDodavatele(undefined) === null)
+
+  // Text migrace: tentýž výčet právních forem a tentýž rozklad diakritiky.
+  ok('migrace odřezává tytéž právní formy ve stejném pořadí (VZOR_PRAVNI_FORMY je doslova v SQL)',
+    MIGRACE.includes(`'${VZOR_PRAVNI_FORMY}'`))
+  ok('výčet právních forem: aspoň s.r.o., a.s. i spol. s r.o., bez duplicit',
+    PRAVNI_FORMY.includes('s r o') && PRAVNI_FORMY.includes('a s') && PRAVNI_FORMY.includes('spol s r o')
+    && new Set(PRAVNI_FORMY).size === PRAVNI_FORMY.length)
+  ok('migrace rozkládá diakritiku jako TS (NFD a zahodit U+0300–U+036F, jen ASCII na malá)',
+    MIGRACE.includes("regexp_replace(normalize(v, NFD), '[\\u0300-\\u036f]', '', 'g')")
+    && MIGRACE.includes("translate(v, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')")
+    && MIGRACE.includes("split_part(v, ',', 1)"))
+}
+
+console.log('\n== Klíč dodavatele: tvar, který přijme databáze ==')
+{
+  ok('platný klíč podle IČO', jePlatnyKlicDodavatele('ico:12345679'))
+  ok('klíč s neplatným IČO ne', !jePlatnyKlicDodavatele('ico:12345678') && !jePlatnyKlicDodavatele('ico:123'))
+  ok('platný klíč podle názvu (doklad bez IČO)', jePlatnyKlicDodavatele('nazev:pekarna novak'))
+  ok('nenormalizovaný název jako klíč ne', !jePlatnyKlicDodavatele('nazev:Pekárna Novák') && !jePlatnyKlicDodavatele('nazev:pekarna novak s r o'))
+  ok('nesmysl a prázdno ne', !jePlatnyKlicDodavatele('pekarna') && !jePlatnyKlicDodavatele('') && !jePlatnyKlicDodavatele(null))
+  ok('migrace hlídá tentýž tvar klíče (CHECK na dodavatel_kategorie.klic)',
+    MIGRACE.includes("klic ~ '^(ico:[0-9]{8}|nazev:[a-z0-9]+( [a-z0-9]+)*)$'"))
+  ok('doklad bez IČO: jiný název je jiný dodavatel',
+    normalizovatNazevDodavatele('Pekárna Novák s. r. o.') === normalizovatNazevDodavatele('Pekárna Novák')
+    && normalizovatNazevDodavatele('Pekárna Nováková') !== normalizovatNazevDodavatele('Pekárna Novák'))
+}
+
+/* --- 2. Návrh kategorie dodavatele ------------------------------------------- */
+
+console.log('\n== Návrh kategorie dodavatele (jen navrhuje) ==')
+{
+  const kodyMigrace = [...MIGRACE.matchAll(/^\s*\('[^']+',\s*'[^']+',\s*'(?:jidlo|napoj|ne)',\s*'\d+',\s*\d+,\s*'([a-z_]+)'\)/gm)].map((m) => m[1])
+  ok(`kódy výchozí sady v TS = kódy v migraci (22) — naměřeno v migraci: ${kodyMigrace.length}`,
+    kodyMigrace.length === 22 && kodyMigrace.join(',') === KODY_VYCHOZI_SADY.join(','))
+  ok('každé pravidlo míří na kód z výchozí sady a má aspoň jedno slovo bez diakritiky',
+    PRAVIDLA_NAZVU.every((p) => KODY_VYCHOZI_SADY.includes(p.kod) && p.slova.length > 0
+      && p.slova.every((s) => normalizovatNazevDodavatele(s) === s)))
+
+  const K = (id, kod, aktivni = true) => ({ id, nazev: kod, skupina: 'S', kod, aktivni })
+  const kategorie = KODY_VYCHOZI_SADY.map((kod) => K(`k-${kod}`, kod))
+  const d = (nazev, jine = {}) => ({ nazev, pocet: 3, bez_kategorie: 3, kategorie_historie: null, historie_pocet: 0, ...jine })
+
+  const prazdroj = navrhnoutKategoriiDodavatele(d('Plzeňský Prazdroj, a. s.'), kategorie)
+  ok('Plzeňský Prazdroj → Pivo (podle názvu, jistě)', prazdroj?.kategorieId === 'k-pivo' && prazdroj?.zdroj === 'nazev')
+  ok('ČEZ, PRE i innogy → Energie a voda',
+    ['ČEZ Prodej, a.s.', 'PRE distribuce, a.s.', 'innogy Energie, s.r.o.', 'Pražská energetika, a.s.']
+      .every((n) => navrhnoutKategoriiDodavatele(d(n), kategorie)?.kategorieId === 'k-energie'))
+  const makro = navrhnoutKategoriiDodavatele(d('MAKRO Cash & Carry ČR s.r.o.'), kategorie)
+  ok('MAKRO → jen tip Potraviny a suroviny (obecný dodavatel)', makro?.kategorieId === 'k-potraviny' && makro?.zdroj === 'nazev_obecny')
+  ok('neznámý dodavatel → žádný návrh', navrhnoutKategoriiDodavatele(d('Restaurace U Kocoura'), kategorie) === null)
+  ok('slovo jen uvnitř jiného slova se nepočítá (Prepravni ≠ PRE)', pravidloProNazev('Přepravní služby Novák') === null)
+  ok('vypnutá kategorie se nenavrhne',
+    navrhnoutKategoriiDodavatele(d('Plzeňský Prazdroj'), kategorie.map((k) => (k.kod === 'pivo' ? { ...k, aktivni: false } : k))) === null)
+  const historie = navrhnoutKategoriiDodavatele(
+    d('Plzeňský Prazdroj', { pocet: 5, bez_kategorie: 2, kategorie_historie: 'k-ostatni', historie_pocet: 2 }), kategorie)
+  ok('historie (2 ze 3 zařazených) má přednost před názvem', historie?.kategorieId === 'k-ostatni' && historie?.zdroj === 'historie')
+  ok('historie s menšinou (2 z 4 zařazených) ustoupí názvu',
+    navrhnoutKategoriiDodavatele(d('Plzeňský Prazdroj', { pocet: 4, bez_kategorie: 0, kategorie_historie: 'k-ostatni', historie_pocet: 2 }), kategorie)
+      ?.kategorieId === 'k-pivo')
+  ok('jediná zařazená faktura historií není',
+    navrhnoutKategoriiDodavatele(d('Restaurace U Kocoura', { pocet: 2, bez_kategorie: 1, kategorie_historie: 'k-ostatni', historie_pocet: 1 }), kategorie) === null)
+  ok('upozornění: vlastní IČO a sporné IČO', /IČO vaší firmy/.test(upozorneniKIcu({ ico_vlastni: true, ico_sporne: false, ico: '21249946' }) ?? '')
+    && /víc různých dodavatelů/.test(upozorneniKIcu({ ico_vlastni: false, ico_sporne: true, ico: '22222227' }) ?? '')
+    && upozorneniKIcu({ ico_vlastni: false, ico_sporne: false, ico: '12345679' }) === null)
+}
+
+/* --- 3. Přehled nákladů ------------------------------------------------------ */
+
+console.log('\n== Náklady podle kategorie: jen CZK, měny zvlášť, úplnost ==')
+{
+  const kat = [
+    { id: 'pivo', skupina: 'Suroviny a zboží', nazev: 'Pivo', cogs: 'napoj', ucet: '504', poradi: 30, aktivni: true },
+    { id: 'potr', skupina: 'Suroviny a zboží', nazev: 'Potraviny a suroviny', cogs: 'jidlo', ucet: '501', poradi: 10, aktivni: true },
+    { id: 'ener', skupina: 'Prostory a energie', nazev: 'Energie a voda', cogs: 'ne', ucet: '502', poradi: 220, aktivni: true },
+    { id: 'naje', skupina: 'Prostory a energie', nazev: 'Nájem', cogs: 'ne', ucet: '518', poradi: 210, aktivni: false },
+  ]
+  const r = (oddil, kategorie, mena, pocet, castka, nulovych = 0, s_navrhem = 0) =>
+    ({ oddil, kategorie, mena, pocet, castka_haleru: castka, nulovych, s_navrhem })
+  const p = sestavPrehledNakladu([
+    r('naklad', 'pivo', 'CZK', 2, 150000),
+    r('naklad', 'potr', 'CZK', 1, '200000'),
+    r('naklad', 'ener', 'CZK', 1, 30000),
+    r('naklad', 'naje', 'CZK', 1, 50000),
+    r('naklad', null, 'CZK', 2, 40000, 1, 1),
+    r('naklad', 'pivo', 'EUR', 2, 100000),
+    r('naklad', null, 'EUR', 1, 500, 0, 0),
+    r('naklad', 'cizi', 'CZK', 1, 700),
+    r('upominka', null, 'CZK', 2, 13000),
+    r('ke_kontrole', null, 'CZK', 2, 1443),
+    r('bez_duzp', null, 'CZK', 2, 999),
+  ], kat)
+  ok(`hlavní součet jen CZK (kategorie + nezařazené + mimo číselník) — naměřeno: ${p.celkemHaleru}`,
+    p.celkemHaleru === 150000 + 200000 + 30000 + 50000 + 40000 + 700)
+  ok('jiná měna zvlášť: EUR 2 faktury Pivo + 1 nezařazená, nesečteno s CZK',
+    p.jineMeny.length === 1 && p.jineMeny[0].mena === 'EUR' && p.jineMeny[0].castkaHaleru === 100500 && p.jineMeny[0].pocet === 3
+    && p.jineMeny[0].radky.some((x) => x.nazev === 'Pivo' && x.castkaHaleru === 100000)
+    && p.jineMeny[0].radky.some((x) => x.nazev === 'Nezařazeno' && x.castkaHaleru === 500))
+  ok('Nezařazeno v CZK: 2 faktury, 400 Kč, 1 s návrhem', p.nezarazeno.pocet === 2 && p.nezarazeno.castkaHaleru === 40000 && p.nezarazeno.sNavrhem === 1)
+  ok('skupiny v pořadí číselníku s mezisoučty: Suroviny (3 500 Kč) před Prostory (800 Kč)',
+    p.skupiny[0].skupina === 'Suroviny a zboží' && p.skupiny[0].castkaHaleru === 350000
+    && p.skupiny[1].skupina === 'Prostory a energie' && p.skupiny[1].castkaHaleru === 80000)
+  ok('kategorie ve skupině podle pořadí: Potraviny (10) před Pivem (30), Nájem (210) před Energií (220)',
+    p.skupiny[0].kategorie.map((k) => k.id).join(',') === 'potr,pivo' && p.skupiny[1].kategorie.map((k) => k.id).join(',') === 'naje,ener')
+  ok('vypnutá kategorie se v přehledu ukáže (staré faktury ji drží)', p.skupiny[1].kategorie.some((k) => k.id === 'naje' && !k.aktivni))
+  ok('kategorie mimo číselník nezmizí: vlastní skupina na konci', p.skupiny.at(-1)?.skupina === NEZNAMA_SKUPINA && p.skupiny.at(-1)?.castkaHaleru === 700)
+  ok('foodcost = jídlo (2 000 Kč), beverage cost = nápoj jen v CZK (1 500 Kč)', p.foodcostHaleru === 200000 && p.beverageHaleru === 150000)
+  ok('upomínky zvlášť, mimo součet', p.upominky.length === 1 && p.upominky[0].castkaHaleru === 13000)
+  ok('úplnost: nezařazené (i v EUR), bez DUZP, s částkou 0, ke kontrole — přehled není úplný',
+    p.uplnost.nezarazenych === 3 && p.uplnost.bezDuzp === 2 && p.uplnost.sNulovouCastkou === 1 && p.uplnost.keKontrole === 2 && !p.uplnost.uplny)
+  ok('prázdný přehled je úplný a nulový', (() => {
+    const x = sestavPrehledNakladu([], kat)
+    return x.celkemHaleru === 0 && x.skupiny.length === 0 && x.uplnost.uplny
+  })())
+  ok('prázdná měna = CZK, malá písmena a mezery srovná', menaNeboCzk('') === 'CZK' && menaNeboCzk(null) === 'CZK' && menaNeboCzk(' eur ') === 'EUR')
+  ok('prázdná měna z databáze jde do hlavního součtu', sestavPrehledNakladu([r('naklad', 'pivo', '', 1, 100)], kat).celkemHaleru === 100)
+
+  ok('období: měsíc 2025-02 = 1.–28. 2.', (() => {
+    const o = obdobiZParametru('2025-02', '2026-11-25')
+    return o.od === '2025-02-01' && o.do === '2025-02-28' && o.klic === '2025-02'
+  })())
+  ok('období: přestupný únor 2024 do 29.', obdobiZParametru('2024-02', '2026-11-25').do === '2024-02-29')
+  ok('období: rok 2025 = celý rok', (() => {
+    const o = obdobiZParametru('2025', '2026-11-25')
+    return o.od === '2025-01-01' && o.do === '2025-12-31'
+  })())
+  ok('období: nesmysl nebo prázdné = letošní rok', obdobiZParametru('abc', '2026-11-25').od === '2026-01-01'
+    && obdobiZParametru(undefined, '2026-11-25').do === '2026-12-31' && obdobiZParametru('2025-13', '2026-11-25').klic === '2026')
+}
+
+/* --- 4. Obrazovky ------------------------------------------------------------ */
+
+console.log('\n== Obrazovky: přístup prvním řádkem, data jen přes RPC ==')
+{
+  const STRANKY = {
+    'app/[rozsah]/finance/faktury/prehledy/kategorie/page.tsx': 'faktury.read',
+    'app/[rozsah]/finance/faktury/dodavatele/kategorie/page.tsx': 'faktury.read',
+    'app/[rozsah]/finance/kategorie-nakladu/page.tsx': 'finance.read',
+  }
+  for (const [soubor, pravo] of Object.entries(STRANKY)) {
+    ok(`${soubor} existuje`, existsSync(soubor))
+    if (!existsSync(soubor)) continue
+    const z = bezKomentaru(cist(soubor))
+    const funkce = z.slice(z.indexOf('export default async function'))
+    // Tělo stránky začíná za podpisem (parametry jsou na víc řádcích).
+    const telo = funkce.slice(funkce.indexOf(') {') + 3)
+    const prvni = telo.split('\n').map((s) => s.trim()).filter(Boolean)
+    const iPristup = telo.indexOf(`zkusPristup(tenantId, '${pravo}'`)
+    const iData = Math.min(...['.rpc(', '.from(', 'searchParams'].map((x) => (telo.indexOf(x) < 0 ? Infinity : telo.indexOf(x))))
+    ok(`${soubor}: první řádek rozsah, druhý pobočka ven, pak zkusPristup('${pravo}') dřív než jakákoli data — naměřeno: ${JSON.stringify(prvni.slice(0, 2))}`,
+      prvni[0] === 'const { rozsah } = await params' && prvni[1] === 'if (!jeRozsahFirmy(rozsah)) return null'
+      && iPristup > 0 && iPristup < iData)
+  }
+  const prehled = bezKomentaru(cistJestli('app/[rozsah]/finance/faktury/prehledy/kategorie/page.tsx'))
+  ok('přehled nákladů počítá z RPC naklady_podle_kategorie a skládá ho sestavPrehledNakladu (žádný vlastní součet faktur)',
+    prehled.includes(".rpc('naklady_podle_kategorie'") && prehled.includes('sestavPrehledNakladu(')
+    && !prehled.includes(".from('faktury')"))
+  ok('rozpad kategorie na faktury z RPC faktury_nakladu (tatáž definice jako součet)', prehled.includes(".rpc('faktury_nakladu'"))
+  const dodavatele = bezKomentaru(cistJestli('app/[rozsah]/finance/faktury/dodavatele/kategorie/page.tsx'))
+  ok('kategorie dodavatelů z RPC kategorie_dodavatelu, návrh z navrhnoutKategoriiDodavatele',
+    dodavatele.includes(".rpc('kategorie_dodavatelu'") && dodavatele.includes('navrhnoutKategoriiDodavatele('))
+  ok('tlačítka Potvrdit a Zařadit jen pro toho, komu to databáze dovolí (smi_potvrdit_kategorii_dodavatele)',
+    dodavatele.includes(".rpc('smi_potvrdit_kategorii_dodavatele'"))
+  const akce = bezKomentaru(cistJestli('app/[rozsah]/finance/faktury/kategorie-akce.ts'))
+  ok('akce Faktur volají jen RPC (žádný přímý zápis kategorie do faktury)',
+    akce.includes(".rpc('nastavit_kategorii_faktury'") && akce.includes(".rpc('nastavit_kategorii_dodavatele'")
+    && akce.includes(".rpc('zaradit_faktury_dodavatele'") && !/\.from\('faktury'\)/.test(akce) && !/\.from\('dodavatel_kategorie'\)/.test(akce))
+  ok('zařazení posílá počet ze suchého běhu, kategorii ne (bere ji databáze)',
+    /zaradit_faktury_dodavatele',\s*\{\s*p_tenant:[^}]*p_klic:[^}]*p_pocet:[^}]*\}/.test(akce)
+    && !/zaradit_faktury_dodavatele',\s*\{[^}]*p_kategorie/.test(akce))
+  const ciselnik = bezKomentaru(cistJestli('app/[rozsah]/finance/kategorie-nakladu/akce.ts'))
+  ok('číselník: zápis jen sloupců formuláře (bez kod, bez id)',
+    ciselnik.includes(".from('nakladove_kategorie')") && !/\bkod\s*:/.test(ciselnik) && !/\bid\s*:/.test(ciselnik))
+  ok('číselník: smazání použité kategorie = hláška „jen vypnout" (23503)',
+    ciselnik.includes("'23503'") && /vypnout/i.test(ciselnik))
+  /** Každá exportovaná akce má prvním příkazem `await pripravit(` (právo za celou firmu). */
+  const kazdaAkcePripravi = (text) => {
+    const akceTela = text.split(/\nexport async function /).slice(1)
+    return akceTela.length > 0 && akceTela.every((t) => {
+      const radky = t.slice(t.indexOf('{\n') + 2).split('\n').map((s) => s.trim()).filter(Boolean)
+      return radky.slice(0, 2).some((r) => r.includes('await pripravit('))
+    })
+  }
+  ok('číselník: každá akce nejdřív ověří Spravovat finance (finance.manage) za celou firmu',
+    kazdaAkcePripravi(ciselnik) && ciselnik.includes("zkusPristup(tenantId, 'finance.manage', TENANT_SCOPE_SEGMENT)"))
+  ok('akce Faktur: každá nejdřív ověří právo za celou firmu a rozsah z formuláře nečte',
+    kazdaAkcePripravi(akce) && akce.includes("zkusPristup(tenantId, 'faktury.manage', TENANT_SCOPE_SEGMENT)")
+    && !akce.includes("formData.get('rozsah')"))
+  for (const rpc of ['nastavit_kategorii_faktury', 'nastavit_kategorii_dodavatele', 'zaradit_faktury_dodavatele',
+    'kategorie_dodavatelu', 'naklady_podle_kategorie', 'faktury_nakladu', 'smi_potvrdit_kategorii_dodavatele']) {
+    ok(`RPC ${rpc} je v migraci jako veřejná obálka s grantem přihlášenému`,
+      MIGRACE.includes(`create function public.${rpc}(`) && new RegExp(`grant execute on function public\\.${rpc}\\([^)]*\\) to authenticated;`).test(MIGRACE))
+  }
+}
+
+console.log(chyb === 0 ? '\nVŠECHNY KONTROLY PROŠLY' : `\nSELHALO: ${chyb}`)
+process.exit(chyb === 0 ? 0 : 1)
