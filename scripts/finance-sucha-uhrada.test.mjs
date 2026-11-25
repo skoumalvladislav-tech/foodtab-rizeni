@@ -1,0 +1,266 @@
+#!/usr/bin/env node
+/**
+ * Suchý běh úklidu faktur — Finance Fáze 0, krok 9.
+ *
+ * Pusť `node scripts/finance-sucha-uhrada.test.mjs`.
+ *
+ * Hlídá:
+ *   * kopie BLOKU 1 a 2 čtecího dotazu ve scénáři krok119 je přesně
+ *     docs/hlaseni/finance-sucha-uhrada.sql (scénář ověřuje kopii proti
+ *     databázové funkci — bez téhle kontroly by mohl ověřovat starou);
+ *   * čtecí dotaz jen čte a nepotřebuje funkce Fáze 0;
+ *   * migrace kroku 9 nesahá na tabulky (zkouška 11), nic neredefinuje
+ *     a páruje přes app.sparovat_platbu_s_fakturou;
+ *   * scripts/finance-sucha-uhrada.mjs: načtení exportu v různých
+ *     podobách, odmítnutí cizího, součty po měnách (prázdná zvlášť),
+ *     hlášení, datum v pásmu firmy, příkazová řádka.
+ */
+
+import { readFileSync, mkdtempSync, writeFileSync, existsSync, rmSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import os from 'node:os'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const KOREN = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const S = await import('./finance-sucha-uhrada.mjs')
+
+let chyb = 0
+const ok = (popis, podminka) => {
+  if (!podminka) chyb++
+  console.log(`  ${podminka ? 'OK   ' : 'CHYBA'} ${popis}`)
+}
+const zkus = (popis, fn) => {
+  try { ok(popis, fn()) } catch (e) { ok(`${popis} — výjimka: ${e instanceof Error ? e.message : e}`, false) }
+}
+const spadne = (fn, hlaska) => {
+  try { fn() } catch (e) { return String(e instanceof Error ? e.message : e).includes(hlaska) }
+  return false
+}
+const cist = (cesta) => readFileSync(path.join(KOREN, cesta), 'utf8').split('\r\n').join('\n')
+
+const DOCS = 'docs/hlaseni/finance-sucha-uhrada.sql'
+const SCENAR = 'supabase/tests/krok119_scenar.sql'
+const MIGRACE = 'supabase/migrations/20261127100000_uklid_faktur_suchy_beh.sql'
+
+function blok(text, jmeno) {
+  const zac = `-- SUCHA_UHRADA_${jmeno}_ZACATEK`
+  const kon = `-- SUCHA_UHRADA_${jmeno}_KONEC`
+  if (text.split(zac).length !== 2 || text.split(kon).length !== 2) return null
+  const a = text.indexOf(zac)
+  const b = text.indexOf(kon)
+  return b > a ? text.slice(a, b + kon.length) : null
+}
+
+/** SQL bez komentářů a obsahu řetězců (zůstanou prázdné '' ). */
+function bezKomentaruARetezcu(sql) {
+  return sql.replace(/'(?:[^']|'')*'/g, "''").replace(/--[^\n]*/g, '')
+}
+
+/* --- kopie dotazu ve scénáři ------------------------------------------------ */
+
+console.log('\n== Kopie čtecího dotazu ve scénáři krok119 = docs ==')
+{
+  const docs = cist(DOCS)
+  const scen = cist(SCENAR)
+  for (const jm of ['KONTROLA', 'DOTAZ']) {
+    const d = blok(docs, jm)
+    const s = blok(scen, jm)
+    ok(`blok ${jm} je v docs i ve scénáři právě jednou`, d != null && s != null)
+    ok(`blok ${jm}: kopie ve scénáři je znak po znaku jako v docs`, d != null && s != null && d === s && d.length > 200)
+  }
+}
+
+/* --- čtecí dotaz jen čte ---------------------------------------------------- */
+
+console.log('\n== Čtecí dotaz z docs jen čte a nepotřebuje funkce Fáze 0 ==')
+{
+  const docs = cist(DOCS)
+  const holy = bezKomentaruARetezcu(docs)
+  const zakazane = holy.match(/\b(insert|update|delete|merge|create|alter|drop|grant|revoke|truncate|copy|call|do|perform|lock|vacuum|comment|set_config|nextval|setval|pg_advisory\w*)\b/gi) ?? []
+  ok(`docs: žádný zápis ani změna schématu — nalezeno: ${zakazane.length ? [...new Set(zakazane)].join(', ') : 'nic'}`, zakazane.length === 0)
+  const fce = holy.match(/\b(app|pg_temp)\./gi) ?? []
+  ok(`docs: žádná funkce app.* ani pg_temp.* — nalezeno: ${fce.length}`, fce.length === 0)
+  const prikazy = holy.split(';').map((p) => p.trim()).filter(Boolean)
+  ok(`docs: právě dva příkazy, oba začínají select/with — naměřeno: ${prikazy.map((p) => p.split(/\s+/)[0]).join(', ')}`,
+    prikazy.length === 2 && prikazy.every((p) => /^(select|with)\b/i.test(p)))
+  ok('docs: BLOK 1 se ptá information_schema na transakce.protiucet',
+    /information_schema\.columns/.test(blok(docs, 'KONTROLA') ?? '') && /\('transakce', 'protiucet'\)/.test(blok(docs, 'KONTROLA') ?? ''))
+  ok('docs: hlavička nahlas říká, že cílí na schéma po Fázi 0',
+    /CÍLÍ NA SCHÉMA PO NASAZENÍ FÁZE 0/.test(docs.slice(0, 600)))
+}
+
+/* --- migrace kroku 9 --------------------------------------------------------- */
+
+console.log('\n== Migrace kroku 9: jen nové funkce ==')
+{
+  const sql = cist(MIGRACE)
+  const holy = bezKomentaruARetezcu(sql)
+  const tabulkove = holy.match(/\b(alter\s+table|create\s+(unique\s+)?index|create\s+trigger|create\s+policy|create\s+table|create\s+view|drop\s+\w+)\b/gi) ?? []
+  ok(`zkouška 11: žádná změna tabulek, indexů, spouští ani politik — nalezeno: ${tabulkove.length ? tabulkove.join(', ') : 'nic'}`,
+    tabulkove.length === 0)
+  const redef = holy.match(/create\s+or\s+replace/gi) ?? []
+  const jmena = [...holy.matchAll(/create\s+function\s+(\w+)\.(\w+)\s*\(/gi)].map((m) => `${m[1]}.${m[2]}`)
+  ok(`nic se neredefinuje: jen create function a jen uklid_faktur_* — funkce: ${jmena.join(', ')}`,
+    redef.length === 0 && jmena.length === 6 && jmena.every((j) => /^(app|public)\.uklid_faktur_/.test(j)))
+  const telo = holy.slice(holy.search(/create\s+function\s+app\.uklid_faktur_oznacit_uhrazene/i))
+  ok('hromadné označení páruje přes app.sparovat_platbu_s_fakturou, stav přímo nepíše',
+    /perform\s+app\.sparovat_platbu_s_fakturou\(/i.test(telo) && !/update\s+public\.faktury/i.test(holy))
+  const otazky = [...sql.matchAll(/ROZHODNOUT \(otázka (\d+)\)/g)].map((m) => Number(m[1]))
+  ok(`otázky v ROZHODNOUT jen z rozsahu 260–279 — naměřeno: ${otazky.join(', ')}`,
+    otazky.length >= 3 && otazky.every((n) => n >= 260 && n <= 279))
+  const poKroku4 = sql.split('\n').filter((r) => /^\s*-- PO KROKU 4: app\.smi_schvalit\s*$/.test(r))
+  ok(`místa PO KROKU 4 u obou kontrol práva — naměřeno: ${poKroku4.length}`, poKroku4.length === 2)
+}
+
+/* --- načtení exportu --------------------------------------------------------- */
+
+const F = 'aaaaaaaa-0000-0000-0000-000000000001'
+const radek = (o) => ({
+  faktura: F, dodavatel: 'Dodavatel s.r.o.', cislo_faktury: 'F1', variabilni_symbol: '1', castka_haleru: 100000,
+  zbyva_haleru: 100000, mena: 'CZK', datum_vystaveni: '2026-01-01', splatnost: '2026-01-15', stav: 'Ke kontrole úhrady',
+  skupina: 'nezaplaceno', duvod: 'bez_platby', transakce: null, transakce_datum: null, transakce_castka_haleru: null,
+  transakce_mena: null, pocet_kandidatu: 0, bez_splatnosti: false, ...o,
+})
+const exportZ = (radky, o = {}) => ({
+  druh: 'finance-sucha-uhrada', verze: 1, vytvoreno: '2026-11-25T23:30:00.123456+00:00',
+  firmy: [{ tenant_id: 'tttttttt-0000-0000-0000-000000000001', nazev: 'Krok119 Alfa s.r.o.', casove_pasmo: 'Europe/Prague',
+    faktur_celkem: 30, pohybu_celkem: 12, radky, ...o }],
+})
+
+console.log('\n== Načtení exportu ==')
+{
+  const e = exportZ([radek()])
+  const t = JSON.stringify(e)
+  zkus('samotný objekt', () => S.nacistExport(t).firmy[0].radky.length === 1)
+  zkus('s BOM a mezerami okolo', () => S.nacistExport(`﻿  ${t}\n`).firmy.length === 1)
+  zkus('[{"export": …}] (Supabase, psql --json)', () => S.nacistExport(JSON.stringify([{ export: e }])).druh === 'finance-sucha-uhrada')
+  zkus('{"rows": [{"export": …}]}', () => S.nacistExport(JSON.stringify({ rows: [{ export: e }] })).firmy[0].nazev === 'Krok119 Alfa s.r.o.')
+  zkus('export jako řetězec s JSON', () => S.nacistExport(JSON.stringify([{ export: t }])).firmy[0].radky[0].skupina === 'nezaplaceno')
+  zkus('výpis psql s hlavičkou a patičkou', () =>
+    S.nacistExport(` export \n--------\n ${t}\n(1 row)\n`).firmy[0].radky[0].castka_haleru === 100000)
+  zkus('řádky null = žádné', () => S.nacistExport(JSON.stringify(exportZ(null))).firmy[0].radky.length === 0)
+  ok('jiný druh se odmítne', spadne(() => S.nacistExport(JSON.stringify({ ...e, druh: 'neco' })), 'Jiný druh exportu'))
+  ok('jiná verze se odmítne', spadne(() => S.nacistExport(JSON.stringify({ ...e, verze: 2 })), 'Neznámá verze'))
+  ok('neznámá skupina se odmítne', spadne(() => S.nacistExport(JSON.stringify(exportZ([radek({ skupina: 'zaplaceno' })]))), 'neznámá skupina'))
+  ok('částka, která není celé číslo, se odmítne', spadne(() => S.nacistExport(JSON.stringify(exportZ([radek({ castka_haleru: 10.5 })]))), 'celé číslo'))
+  ok('víc řádků exportu se odmítne', spadne(() => S.nacistExport(JSON.stringify([{ export: e }, { export: e }])), 'jeden řádek'))
+  ok('prázdný soubor se odmítne', spadne(() => S.nacistExport('  \n'), 'prázdný'))
+  ok('text bez JSON se odmítne', spadne(() => S.nacistExport('(0 rows)'), 'není JSON'))
+  ok('JSON bez exportu se odmítne', spadne(() => S.nacistExport('{"a": 1}'), 'není export'))
+  ok('špatné datum splatnosti se odmítne', spadne(() => S.nacistExport(JSON.stringify(exportZ([radek({ splatnost: '15.1.2026' })]))), 'RRRR-MM-DD'))
+}
+
+/* --- součty ------------------------------------------------------------------ */
+
+console.log('\n== Součty po skupinách a měnách ==')
+{
+  const r = [
+    radek({ skupina: 'jiste', mena: 'CZK', castka_haleru: 100000, zbyva_haleru: 100000 }),
+    radek({ skupina: 'jiste', mena: 'czk ', castka_haleru: 50000, zbyva_haleru: 50000 }),
+    radek({ skupina: 'jiste', mena: '', castka_haleru: 7000, zbyva_haleru: 7000 }),
+    radek({ skupina: 'jiste', mena: 'EUR', castka_haleru: 2500, zbyva_haleru: 2500 }),
+    radek({ skupina: 'pravdepodobne', mena: 'CZK', castka_haleru: 460000, zbyva_haleru: 360000 }),
+  ]
+  const s = S.souhrnSkupin(r)
+  ok(`CZK sečtené i z „czk " — naměřeno: ${JSON.stringify(s.jiste.meny.CZK)}`,
+    s.jiste.meny.CZK?.pocet === 2 && s.jiste.meny.CZK?.castka === 150000)
+  ok(`prázdná měna zvlášť, NE v CZK — naměřeno: ${JSON.stringify(s.jiste.meny[''])}`,
+    s.jiste.meny['']?.pocet === 1 && s.jiste.meny['']?.castka === 7000)
+  ok('EUR zvlášť', s.jiste.meny.EUR?.castka === 2500 && s.jiste.pocet === 4)
+  ok('zbývá se sčítá ze zbytku, ne z celé částky', s.pravdepodobne.meny.CZK?.zbyva === 360000 && s.pravdepodobne.meny.CZK?.castka === 460000)
+  ok('všechny skupiny v souhrnu i prázdné', S.SKUPINY.every((sk) => s[sk] && typeof s[sk].pocet === 'number') && s.dobropis.pocet === 0)
+  ok(`částka: 123456 → 1 234,56 — naměřeno: ${S.formatCastky(123456)}`, S.formatCastky(123456) === '1 234,56')
+  ok(`částka: -50000 → -500,00, 5 → 0,05 — naměřeno: ${S.formatCastky(-50000)} / ${S.formatCastky(5)}`,
+    S.formatCastky(-50000) === '-500,00' && S.formatCastky(5) === '0,05')
+  ok(`měna: CZK → Kč, prázdná → bez měny — naměřeno: ${S.nazevMeny('CZK')} / ${S.nazevMeny('')}`,
+    S.nazevMeny('CZK') === 'Kč' && S.nazevMeny(' ').startsWith('bez měny') && S.nazevMeny('eur') === 'EUR')
+  const ids = Array.from({ length: 401 }, (_, i) => radek({ skupina: 'jiste', faktura: `id-${i}` }))
+  const d = S.davkyJistych(ids)
+  ok(`jisté po dávkách nejvýš 200 — naměřeno: ${d.map((x) => x.length).join('+')}`,
+    d.length === 3 && d[0].length === 200 && d[2].length === 1)
+}
+
+/* --- datum ------------------------------------------------------------------- */
+
+console.log('\n== Datum hlášení ==')
+{
+  const e = S.nacistExport(JSON.stringify(exportZ([radek()])))
+  ok(`23:30 UTC 25. 11. je v Praze už 26. 11. — naměřeno: ${S.datumHlaseni(e, null)}`, S.datumHlaseni(e, null) === '2026-11-26')
+  const ny = S.nacistExport(JSON.stringify(exportZ([radek()], { casove_pasmo: 'America/New_York' })))
+  ok(`pásmo firmy se použije — New York: ${S.datumHlaseni(ny, null)}`, S.datumHlaseni(ny, null) === '2026-11-25')
+  ok('zadané datum má přednost', S.datumHlaseni(e, '2026-12-01') === '2026-12-01')
+  ok('zadané datum ve špatném tvaru se odmítne', spadne(() => S.datumHlaseni(e, '1.12.2026'), 'není RRRR-MM-DD'))
+}
+
+/* --- hlášení ----------------------------------------------------------------- */
+
+console.log('\n== Hlášení ==')
+{
+  const J1 = 'bbbbbbbb-0000-0000-0000-000000000001'
+  const J2 = 'bbbbbbbb-0000-0000-0000-000000000002'
+  const e = S.nacistExport(JSON.stringify(exportZ([
+    radek({ faktura: J1, skupina: 'jiste', duvod: 'vs+castka+ucet', transakce: 'cccc', transakce_datum: '2026-01-20', transakce_castka_haleru: 100000, transakce_mena: 'CZK' }),
+    radek({ faktura: J2, skupina: 'jiste', mena: 'EUR', castka_haleru: 2500, zbyva_haleru: 2500, duvod: 'vs+castka+ucet' }),
+    radek({ faktura: 'p1', skupina: 'pravdepodobne', duvod: 'souper_platba', pocet_kandidatu: 2, dodavatel: 'Firma | s rourou' }),
+    radek({ faktura: 'p2', skupina: 'pravdepodobne', duvod: 'mena_prazdna', mena: '' }),
+    radek({ faktura: 'n1', skupina: 'nezaplaceno', splatnost: '2026-11-01' }),
+    radek({ faktura: 'z1', skupina: 'castka_0', castka_haleru: 0, zbyva_haleru: 0, splatnost: null, bez_splatnosti: true, duvod: null }),
+    radek({ faktura: 'z2', skupina: 'mimo_schvalene', castka_haleru: 0, zbyva_haleru: 0, splatnost: null, bez_splatnosti: true,
+      stav: 'Nutná ruční kontrola (nečitelné)', duvod: null }),
+    radek({ faktura: 'z3', skupina: 'duplicita', stav: 'Duplicitní - zkontrolovat (Ke kontrole úhrady)', duvod: null }),
+    radek({ faktura: 'z4', skupina: 'dobropis', castka_haleru: -50000, zbyva_haleru: 50000, duvod: null }),
+  ])))
+  const md = S.vytvoritHlaseni(e, { datum: '2026-11-25' })
+  ok('nadpis s datem a firmou', md.startsWith('# Suchý běh úklidu faktur — 2026-11-25\n') && md.includes('## Krok119 Alfa s.r.o.'))
+  ok('říká, že se nic nezměnilo', md.includes('Jen čtení'))
+  ok('sekce jisté, pravděpodobné, nezaplacené, zvlášť a bez splatnosti',
+    ['### 1. Jisté', '### 2. Pravděpodobné', '### 3. Nezaplacené', '### 4. Zvlášť', '#### Duplicity (1)', '#### Upomínky (0)',
+      '#### Mimo schválený stav (1)', '#### Částka 0 (nepřečtená) (1)', '#### Dobropisy (1)'].every((x) => md.includes(x)))
+  const sql = md.match(/```sql\n([\s\S]*?)```/)?.[1] ?? ''
+  ok('seznam pro hromadné označení: právě jisté faktury a jejich počet',
+    sql.includes(J1) && sql.includes(J2) && !sql.includes("'p1'") && /\]::uuid\[\], 2\);/.test(sql)
+    && sql.includes("public.uklid_faktur_oznacit_uhrazene('tttttttt-0000-0000-0000-000000000001'"))
+  ok('důvod lidsky: soupeřící platba, prázdná měna',
+    md.includes('Jiná platba firmy má stejný VS a částku') && md.includes('nemá vyplněnou měnu'))
+  ok('roura ve jméně dodavatele nerozbije tabulku', md.includes('Firma \\| s rourou'))
+  ok('dny po splatnosti k datu hlášení', /\| 2026-11-01 \| 24 \|/.test(md))
+  ok('bez splatnosti: 2, z toho s částkou 0: 2', md.includes('### 5. Bez splatnosti (otázka 107): 2, z toho s částkou 0: 2'))
+  ok('souhrn: prázdná měna zvlášť od Kč', /\| Pravděpodobné — návrh ke kontrole \| 1 \| bez měny \(počítá se jako Kč\) \| 1 000,00 \| 1 000,00 \|/.test(md)
+    && /\| Pravděpodobné — návrh ke kontrole \| 1 \| Kč \| 1 000,00 \| 1 000,00 \|/.test(md))
+  ok('platba u jisté faktury', md.includes('2026-01-20, 1 000,00 Kč'))
+  ok('při 12 pohybech v bance žádné „Banka zatím nemá žádný pohyb"', !md.includes('Banka zatím nemá žádný pohyb'))
+  const prazdna = S.vytvoritHlaseni(S.nacistExport(JSON.stringify(exportZ([radek()], { pohybu_celkem: 0 }))), { datum: '2026-11-25' })
+  ok('bez pohybů v bance to hlášení řekne nahlas', prazdna.includes('Banka zatím nemá žádný pohyb'))
+  ok('bez jistých faktur žádný příkaz k označení', !prazdna.includes('uklid_faktur_oznacit_uhrazene'))
+}
+
+/* --- příkazová řádka --------------------------------------------------------- */
+
+console.log('\n== Příkazová řádka ==')
+{
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'k119-'))
+  try {
+    const vstup = path.join(dir, 'export.json')
+    const vystup = path.join(dir, 'hlaseni.md')
+    writeFileSync(vstup, JSON.stringify([{ export: exportZ([radek({ skupina: 'jiste', duvod: 'vs+castka+ucet' })]) }]))
+    const skript = path.join(KOREN, 'scripts', 'finance-sucha-uhrada.mjs')
+    const r = spawnSync(process.execPath, [skript, vstup, '--vystup', vystup, '--datum', '2026-11-25'], { encoding: 'utf8' })
+    ok(`export → hlášení: kód 0 a soubor — stderr: ${r.stderr.trim() || 'nic'}`,
+      r.status === 0 && existsSync(vystup) && readFileSync(vystup, 'utf8').startsWith('# Suchý běh úklidu faktur — 2026-11-25'))
+    ok('hlásí cestu a počty', r.stdout.includes(vystup) && r.stdout.includes('z toho jistých 1'))
+    const spatny = path.join(dir, 'spatny.json')
+    const vystup2 = path.join(dir, 'nic.md')
+    writeFileSync(spatny, JSON.stringify({ druh: 'jine', verze: 1, firmy: [] }))
+    const r2 = spawnSync(process.execPath, [skript, spatny, '--vystup', vystup2], { encoding: 'utf8' })
+    ok(`cizí soubor: kód 1, hláška a nic nezapsáno — naměřeno: ${r2.status}`,
+      r2.status === 1 && r2.stderr.includes('Jiný druh exportu') && !existsSync(vystup2))
+    const r3 = spawnSync(process.execPath, [skript], { encoding: 'utf8' })
+    ok('bez souboru: kód 1 a návod', r3.status === 1 && r3.stderr.includes('Použití'))
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+console.log(chyb === 0 ? '\nVŠECHNY KONTROLY PROŠLY\n' : `\n${chyb} KONTROL SPADLO\n`)
+process.exit(chyb === 0 ? 0 : 1)
