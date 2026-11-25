@@ -243,6 +243,10 @@ console.log('\n== Obrazovky: přístup prvním řádkem, data jen přes RPC ==')
     prehled.includes(".rpc('naklady_podle_kategorie'") && prehled.includes('sestavPrehledNakladu(')
     && !prehled.includes(".from('faktury')"))
   ok('rozpad kategorie na faktury z RPC faktury_nakladu (tatáž definice jako součet)', prehled.includes(".rpc('faktury_nakladu'"))
+  const prehledy = bezKomentaru(cistJestli('app/[rozsah]/finance/faktury/prehledy/page.tsx'))
+  ok('nové obrazovky jsou dosažitelné: Přehledy Faktur odkazují na obě, přehled nákladů na číselník',
+    prehledy.includes('/finance/faktury/prehledy/kategorie`') && prehledy.includes('/finance/faktury/dodavatele/kategorie`')
+    && prehled.includes('/finance/kategorie-nakladu`'))
   const dodavatele = bezKomentaru(cistJestli('app/[rozsah]/finance/faktury/dodavatele/kategorie/page.tsx'))
   ok('kategorie dodavatelů z RPC kategorie_dodavatelu, návrh z navrhnoutKategoriiDodavatele',
     dodavatele.includes(".rpc('kategorie_dodavatelu'") && dodavatele.includes('navrhnoutKategoriiDodavatele('))

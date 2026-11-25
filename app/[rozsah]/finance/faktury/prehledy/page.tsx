@@ -131,6 +131,10 @@ export default async function FakturyPrehledy({ params }: { params: Promise<{ ro
       </Nadpis>
 
       <div style={{ padding: '16px', paddingBottom: '32px', display: 'grid', gap: '16px' }}>
+        <p style={{ margin: 0, fontSize: '13.5px', display: 'flex', gap: '16px', flexWrap: 'wrap' }}>
+          <Link href={`/${rozsah}/finance/faktury/prehledy/kategorie`}>Náklady podle kategorie →</Link>
+          <Link href={`/${rozsah}/finance/faktury/dodavatele/kategorie`}>Kategorie dodavatelů →</Link>
+        </p>
         <div style={{ display: 'grid', gap: '12px', gridTemplateColumns: 'repeat(auto-fit, minmax(min(170px, 100%), 1fr))' }}>
           <div style={karta}>
             <span style={{ fontSize: '13px', color: 'var(--muted)' }}>Celkem sledováno</span>
