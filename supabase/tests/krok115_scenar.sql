@@ -999,9 +999,17 @@ select pg_temp.check('upomínky zvlášť: 2 (i bez DUZP podle data vystavení),
 select pg_temp.check('ke kontrole zvlášť: stav Nutná ruční kontrola i příznak — 2 faktury — naměřeno: '
     || pg_temp.naklad(:'firma', :'obdobi_od', :'obdobi_do', 'ke_kontrole', null, 'CZK'),
   pg_temp.naklad(:'firma', :'obdobi_od', :'obdobi_do', 'ke_kontrole', null, 'CZK') = '2/1443/0/0');
+-- Den přijetí se bere v pásmu FIRMY, ne sezení. Sezení schválně v jiném
+-- pásmu (Pago Pago, UTC−11): PGlite běží v místním čase stroje (Praha), takže
+-- „::date bez pásma firmy" by tu jinak prošel a spadl až na CI (vzor krok55).
+set timezone = 'Pacific/Pago_Pago';
+select pg_temp.check('pojistka: sezení v Pago Pago — 28. 2. 23:30 UTC je tu ještě 28. 2., 31. 3. 23:30 UTC ještě 31. 3.',
+  ('2025-02-28 23:30:00+00'::timestamptz)::date = date '2025-02-28'
+  and ('2025-03-31 23:30:00+00'::timestamptz)::date = date '2025-03-31');
 select pg_temp.check('bez DUZP: podle data vystavení a dne přijetí v pásmu Prahy (28. 2. 23:30 UTC = 1. 3.) — naměřeno: '
     || pg_temp.naklad(:'firma', :'obdobi_od', :'obdobi_do', 'bez_duzp', null, 'CZK'),
   pg_temp.naklad(:'firma', :'obdobi_od', :'obdobi_do', 'bez_duzp', null, 'CZK') = '2/999/0/0');
+reset timezone;
 select pg_temp.check('souhrn: náklad v CZK celkem přesně 4 200,00 Kč (nic vynechaného, nic z jiných oddílů)',
   (select sum(n.castka_haleru) from public.naklady_podle_kategorie(:'firma', :'obdobi_od', :'obdobi_do') n
     where n.oddil = 'naklad' and n.mena = 'CZK') = 420000);
