@@ -386,8 +386,11 @@ begin
     raise exception 'Finance nebo Faktury teď pro tuto firmu nejsou dostupné (modul vypnutý nebo bez práva za celou firmu) — nic se neoznačilo.'
       using errcode = 'insufficient_privilege';
   end if;
+  -- Vlastní hláška (ne tatáž jako v párování), ať jde poznat, že dávku
+  -- zastavila už tahle kontrola, a ne až párování uprostřed.
   if app.faktury_stav_prevodu(p_tenant) is distinct from 'dokonceno' then
-    raise exception 'Faktury pro tuto firmu nejsou otevřené.' using errcode = 'insufficient_privilege';
+    raise exception 'Faktury pro tuto firmu nejsou otevřené (převod neskončil) — nic se neoznačilo.'
+      using errcode = 'insufficient_privilege';
   end if;
 
   if v_pocet = 0 then

@@ -752,8 +752,8 @@ rollback;
 select set_config('test.user_id', '', false);
 select pg_temp.check('suchý běh: Faktury se stěhují, převod neskončil — 42501 — naměřeno: ' || :'v_prevod_beh',
   :'v_prevod_beh' = 'true');
-select pg_temp.check('hromadné označení: Faktury se stěhují — 42501 — naměřeno: ' || :'v_prevod_ozn',
-  :'v_prevod_ozn' = 'chyba 42501: Faktury pro tuto firmu nejsou otevřené.');
+select pg_temp.check('hromadné označení: Faktury se stěhují — 42501 s vlastní hláškou, ne až z párování — naměřeno: ' || :'v_prevod_ozn',
+  :'v_prevod_ozn' = 'chyba 42501: Faktury pro tuto firmu nejsou otevřené (převod neskončil) — nic se neoznačilo.');
 select pg_temp.check('po vrácení: modul aktivní a převod dokončený',
   (select status from public.tenant_modules where tenant_id = :'firma' and module_key = 'finance') = 'active'
   and (select stav from public.faktury_prevod where tenant_id = :'firma') = 'dokonceno');
