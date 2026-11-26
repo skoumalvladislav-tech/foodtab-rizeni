@@ -6,8 +6,9 @@
 -- Pokrývá:
 --   1. sdílené příklady normalizace IČO a názvu dodavatele
 --      (PRIKLADY_ICO, PRIKLADY_NAZVU) — SQL tady, TS ve
---      scripts/finance-kategorie.test.mjs; klíč dodavatele (IČO, vlastní
---      IČO, bez IČO, prázdný doklad);
+--      scripts/finance-kategorie.test.mjs; mezery v IČO (pevná mezera,
+--      BOM, celý výčet BILE_ZNAKY znak po znaku); klíč dodavatele (IČO,
+--      vlastní IČO, bez IČO, prázdný doklad);
 --   2. výchozí sada kategorií přesně podle zadání, každé nové firmě
 --      (i té bez modulu Finance) přes app.create_tenant; opakované
 --      založení nic nezdvojí; audit;
