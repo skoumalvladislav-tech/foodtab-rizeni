@@ -308,6 +308,18 @@ export default async function FinancePrehled({
                   : 'Zatím žádné kategorizované náklady za tohle období.'
               }
             />
+            {/* Fáze 0, krok 5: náklady z přijatých faktur po kategoriích jsou ve Fakturách (jen za celou firmu).
+                ROZHODNOUT (otázka 187): karta tady dál třídí PLATBY pevným výčtem (transakce.kategorie, Rozpočty);
+                sjednocení s číselníkem kategorií nákladů je samostatný krok. */}
+            {!naPobocce ? (
+              <p style={{ margin: '12px 0 0', fontSize: '13px', color: 'var(--muted)', display: 'flex', gap: '12px', flexWrap: 'wrap' }}>
+                <span>Tady jsou náklady z plateb.</span>
+                {canSee(pristup.ctx, 'faktury.read') ? (
+                  <Link href={`/${rozsah}/finance/faktury/prehledy/kategorie`}>Náklady z faktur podle kategorie →</Link>
+                ) : null}
+                <Link href={`/${rozsah}/finance/kategorie-nakladu`}>Kategorie nákladů →</Link>
+              </p>
+            ) : null}
           </div>
         </div>
 

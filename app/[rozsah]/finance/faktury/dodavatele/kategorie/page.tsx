@@ -4,9 +4,10 @@ import { redirect } from 'next/navigation'
 import { getCurrentTenantId, zkusPristup } from '@/lib/firma'
 import { odkazNaPrihlaseni } from '@/lib/prihlaseni-adresa'
 import { pristupKFakturam } from '@/lib/faktury-pristup'
-import { normalizovatIcoDodavatele } from '@/lib/dodavatel-normalizace'
 import {
   navrhnoutKategoriiDodavatele,
+  predvolbaKategorieDodavatele,
+  upozorneniIcaFirmy,
   upozorneniKIcu,
   type DodavatelPrehledu,
   type KategorieCiselniku,
@@ -103,7 +104,10 @@ export default async function KategorieDodavatelu({
   const aktivni = kategorie.filter((k) => k.aktivni)
   const skupiny = [...new Set(aktivni.map((k) => k.skupina))]
   const smiPotvrdit = smiDotaz.data === true
-  const icoFirmy = normalizovatIcoDodavatele((firmaDotaz.data as { ico?: string | null } | null)?.ico ?? null)
+  // Prázdné nebo neplatné IČO firmy = upozornění, ne tichý průchod.
+  const upozorneniFirmy = firmaDotaz.error
+    ? 'IČO firmy se nepodařilo načíst — nevíme, jestli je v nastavení platné.'
+    : upozorneniIcaFirmy((firmaDotaz.data as { ico?: string | null } | null)?.ico ?? null)
 
   const vsichni = (dodavateleDotaz.data ?? []) as DodavatelPrehledu[]
   const ukazatVse = sp.vse === '1'
@@ -123,10 +127,9 @@ export default async function KategorieDodavatelu({
         {sp.chyba ? <p role="alert" style={{ margin: 0, fontSize: '13px', color: 'var(--bad)' }}>{sp.chyba}</p> : null}
         {sp.hotovo ? <p role="status" style={{ margin: 0, fontSize: '13px', color: 'var(--dobre)' }}>{sp.hotovo}</p> : null}
 
-        {!icoFirmy ? (
-          <p style={{ ...karta, margin: 0, fontSize: '13.5px', borderColor: 'var(--mosaz)' }}>
-            Firma nemá v nastavení vyplněné platné IČO. Když je na dokladu omylem vaše IČO místo dodavatelova,
-            pozná se to jen tehdy, když je pod ním víc různých dodavatelů.
+        {upozorneniFirmy ? (
+          <p role="status" style={{ ...karta, margin: 0, fontSize: '13.5px', borderColor: 'var(--mosaz)' }}>
+            {upozorneniFirmy}
           </p>
         ) : null}
 
@@ -151,7 +154,7 @@ export default async function KategorieDodavatelu({
               const navrh = navrhnoutKategoriiDodavatele(d, kategorie)
               const vychozi = d.kategorie_vychozi ? podleId.get(d.kategorie_vychozi) : undefined
               const upozorneni = upozorneniKIcu(d)
-              const vychoziVolba = d.kategorie_vychozi ?? navrh?.kategorieId ?? ''
+              const vychoziVolba = predvolbaKategorieDodavatele(d.kategorie_vychozi, navrh)
               return (
                 <li key={d.klic ?? '(bez klíče)'} style={{ ...karta, display: 'grid', gap: '8px' }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap' }}>

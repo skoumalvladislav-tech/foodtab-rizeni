@@ -22,8 +22,8 @@
 --   6. výchozí kategorie dodavatele (jen majitel): návrh při vložení se
 --      NEpromítne do kategorie; IČO v jiném zápisu; doklady BEZ IČO
 --      podle názvu (jiný název nic nezdědí); vlastní IČO firmy a sporné
---      IČO nic nespojí — i při prázdném tenants.ico; vypnutá kategorie
---      se nenabízí;
+--      IČO nic nespojí — i při prázdném a neplatném tenants.ico;
+--      vypnutá kategorie se nenabízí;
 --   7. přehled dodavatelů (suchý běh) a hromadné zařazení: jen majitel,
 --      jen se správným počtem, jen faktury bez kategorie, audit;
 --   8. náklady podle kategorie: jen CZK v hlavním součtu (prázdná =
@@ -156,7 +156,7 @@ select set_config('test.user_id', '', false);
 --   Ondřej — Faktury čtení + správa za celou firmu (ne majitel);
 --   Klára  — jen Faktury čtení za celou firmu;
 --   Filip  — Finance čtení + správa za celou firmu, BEZ Faktur.
--- Firma B (cizí): Bohdan — majitel.
+-- Firma B (cizí): Bohdan — majitel; od oddílu 6 tenants.ico NEPLATNÉ.
 -- Firma C: Marie — majitelka, tenants.ico PRÁZDNÉ.
 -- Firma D: Marie — majitelka, BEZ modulu Finance.
 -- Firma E: Bohdan — majitel; číselník se jí smaže (vložení bez něj).
@@ -754,6 +754,32 @@ select pg_temp.faktura(:'firma_c', 'Krok115 Delta s.r.o.', '33333335', 'K115-C2'
 reset role;
 select pg_temp.check('prázdné tenants.ico: druhý dodavatel pod týmž IČO kategorii prvního nezdědí',
   pg_temp.kat(:'f_c2') = '-/-');
+
+-- Firma B s NEPLATNÝM tenants.ico (neprojde kontrolní číslicí — tak je
+-- to dnes v ostré databázi): bere se jako prázdné. Platné IČO pod ním
+-- je pak obyčejné IČO dodavatele, dokud pod ním nepřijde druhý název.
+update public.tenants set ico = '12345678' where id = :'firma_b';
+select pg_temp.check('neplatné tenants.ico: vlastní IČO firmy = žádné, jako prázdné — naměřeno: '
+    || coalesce(app.dodavatel_ico_firmy(:'firma_b'), 'NULL'),
+  app.dodavatel_ico_firmy(:'firma_b') is null
+  and app.dodavatel_ico_firmy(:'firma') = '21249946');
+set role service_role;
+select pg_temp.faktura(:'firma_b', 'Krok115 Epsilon s.r.o.', '21249946', 'K115-NB1') as f_nb1 \gset
+reset role;
+set role authenticated;
+select set_config('test.user_id', :'cizi', false);
+select pg_temp.check('firma B: majitel potvrdí Epsilon podle IČO → Pivo',
+  pg_temp.projde(format('select public.nastavit_kategorii_dodavatele(%L, %L, %L)', :'firma_b', 'ico:21249946', :'kb_pivo')));
+reset role;
+set role service_role;
+select pg_temp.faktura(:'firma_b', 'Krok115 Epsilon s.r.o.', '21249946', 'K115-NB2') as f_nb2 \gset
+select pg_temp.faktura(:'firma_b', 'Krok115 Zeta s.r.o.', '21249946', 'K115-NB3') as f_nb3 \gset
+reset role;
+select set_config('test.user_id', '', false);
+select pg_temp.check('neplatné tenants.ico: dokud je pod IČO jediný název, návrh podle IČO',
+  pg_temp.kat(:'f_nb2') = '-/' || :'kb_pivo');
+select pg_temp.check('neplatné tenants.ico: druhý dodavatel pod týmž IČO kategorii prvního nezdědí',
+  pg_temp.kat(:'f_nb3') = '-/-');
 
 -- Vypnutá kategorie se nenabízí.
 set role authenticated;

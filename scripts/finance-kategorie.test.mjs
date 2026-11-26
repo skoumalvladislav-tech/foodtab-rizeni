@@ -29,6 +29,7 @@ const {
 } = await import('../lib/dodavatel-normalizace.ts')
 const {
   KODY_VYCHOZI_SADY, PRAVIDLA_NAZVU, pravidloProNazev, navrhnoutKategoriiDodavatele, upozorneniKIcu,
+  predvolbaKategorieDodavatele, upozorneniIcaFirmy,
 } = await import('../lib/finance-kategorie-navrh.ts')
 const {
   sestavPrehledNakladu, menaNeboCzk, obdobiZParametru, NEZNAMA_SKUPINA,
@@ -150,6 +151,23 @@ console.log('\n== Návrh kategorie dodavatele (jen navrhuje) ==')
   ok('upozornění: vlastní IČO a sporné IČO', /IČO vaší firmy/.test(upozorneniKIcu({ ico_vlastni: true, ico_sporne: false, ico: '21249946' }) ?? '')
     && /víc různých dodavatelů/.test(upozorneniKIcu({ ico_vlastni: false, ico_sporne: true, ico: '22222227' }) ?? '')
     && upozorneniKIcu({ ico_vlastni: false, ico_sporne: false, ico: '12345679' }) === null)
+
+  // Předvybraná volba: potvrzená > jistý návrh > nic. Obecný dodavatel jen tip.
+  ok('předvolba: MAKRO (obecný dodavatel) se nepředvybere — majitel vybírá sám',
+    predvolbaKategorieDodavatele(null, makro) === '')
+  ok('předvolba: jistý návrh podle názvu (Prazdroj → Pivo) i z historie se předvybere',
+    predvolbaKategorieDodavatele(null, prazdroj) === 'k-pivo' && predvolbaKategorieDodavatele(null, historie) === 'k-ostatni')
+  ok('předvolba: potvrzená výchozí kategorie má přednost před návrhem; bez návrhu nic',
+    predvolbaKategorieDodavatele('k-vino', prazdroj) === 'k-vino' && predvolbaKategorieDodavatele(null, null) === '')
+
+  // Vlastní IČO firmy: prázdné nebo neplatné = upozornění (dnes ostrá DB: neplatné).
+  const neplatne = upozorneniIcaFirmy('12345678')
+  ok(`IČO firmy neprojde kontrolní číslicí → upozornění „neplatné" — naměřeno: ${neplatne}`,
+    /neplatné/.test(neplatne ?? '') && /víc různých dodavatelů/.test(neplatne ?? ''))
+  ok('IČO firmy prázdné nebo chybí → upozornění „nemá vyplněné"',
+    [null, undefined, '', '   '].every((x) => /nemá v nastavení vyplněné IČO/.test(upozorneniIcaFirmy(x) ?? '')))
+  ok('platné IČO firmy (i s CZ a mezerami) → bez upozornění',
+    upozorneniIcaFirmy('21249946') === null && upozorneniIcaFirmy(' CZ 21249946 ') === null)
 }
 
 /* --- 3. Přehled nákladů ------------------------------------------------------ */
@@ -195,6 +213,12 @@ console.log('\n== Náklady podle kategorie: jen CZK, měny zvlášť, úplnost =
   ok('upomínky zvlášť, mimo součet', p.upominky.length === 1 && p.upominky[0].castkaHaleru === 13000)
   ok('úplnost: nezařazené (i v EUR), bez DUZP, s částkou 0, ke kontrole — přehled není úplný',
     p.uplnost.nezarazenych === 3 && p.uplnost.bezDuzp === 2 && p.uplnost.sNulovouCastkou === 1 && p.uplnost.keKontrole === 2 && !p.uplnost.uplny)
+  const poMenach = (c) => JSON.stringify(c.map((x) => [x.mena, x.pocet, x.castkaHaleru]))
+  ok(`úplnost v penězích po měnách: nezařazené 400 Kč a zvlášť 5 EUR, bez DUZP 9,99 Kč, ke kontrole 14,43 Kč — naměřeno: ${
+    poMenach(p.uplnost.nezarazenoCastky)} ${poMenach(p.uplnost.bezDuzpCastky)} ${poMenach(p.uplnost.keKontroleCastky)}`,
+    poMenach(p.uplnost.nezarazenoCastky) === JSON.stringify([['CZK', 2, 40000], ['EUR', 1, 500]])
+    && poMenach(p.uplnost.bezDuzpCastky) === JSON.stringify([['CZK', 2, 999]])
+    && poMenach(p.uplnost.keKontroleCastky) === JSON.stringify([['CZK', 2, 1443]]))
   ok('prázdný přehled je úplný a nulový', (() => {
     const x = sestavPrehledNakladu([], kat)
     return x.celkemHaleru === 0 && x.skupiny.length === 0 && x.uplnost.uplny
@@ -252,6 +276,16 @@ console.log('\n== Obrazovky: přístup prvním řádkem, data jen přes RPC ==')
     dodavatele.includes(".rpc('kategorie_dodavatelu'") && dodavatele.includes('navrhnoutKategoriiDodavatele('))
   ok('tlačítka Potvrdit a Zařadit jen pro toho, komu to databáze dovolí (smi_potvrdit_kategorii_dodavatele)',
     dodavatele.includes(".rpc('smi_potvrdit_kategorii_dodavatele'"))
+  ok('kategorie dodavatelů: předvolba z predvolbaKategorieDodavatele, upozornění na IČO firmy z upozorneniIcaFirmy',
+    dodavatele.includes('predvolbaKategorieDodavatele(') && dodavatele.includes('upozorneniIcaFirmy(')
+    && dodavatele.includes(".from('tenants').select('ico')"))
+  const financePrehled = bezKomentaru(cistJestli('app/[rozsah]/finance/page.tsx'))
+  ok('Finance → Přehled: karta Náklady podle kategorie odkazuje na náklady z faktur (s právem Faktur) i na číselník',
+    financePrehled.includes("canSee(pristup.ctx, 'faktury.read') ? (")
+    && financePrehled.includes('/finance/faktury/prehledy/kategorie`}>Náklady z faktur podle kategorie')
+    && financePrehled.includes('/finance/kategorie-nakladu`}>Kategorie nákladů'))
+  ok('přehled nákladů ukazuje v úplnosti i peníze po měnách (nezařazené, bez DUZP, ke kontrole)',
+    ['nezarazenoCastky', 'bezDuzpCastky', 'keKontroleCastky'].every((x) => prehled.includes(`castkyPoMenach(prehled.uplnost.${x})`)))
   const akce = bezKomentaru(cistJestli('app/[rozsah]/finance/faktury/kategorie-akce.ts'))
   ok('akce Faktur volají jen RPC (žádný přímý zápis kategorie do faktury)',
     akce.includes(".rpc('nastavit_kategorii_faktury'") && akce.includes(".rpc('nastavit_kategorii_dodavatele'")
@@ -272,8 +306,22 @@ console.log('\n== Obrazovky: přístup prvním řádkem, data jen přes RPC ==')
       return radky.slice(0, 2).some((r) => r.includes('await pripravit('))
     })
   }
-  ok('číselník: každá akce nejdřív ověří Spravovat finance (finance.manage) za celou firmu',
+  ok('číselník: každá akce nejdřív ověří Zadávat faktury a náklady (finance.manage) za celou firmu',
     kazdaAkcePripravi(ciselnik) && ciselnik.includes("zkusPristup(tenantId, 'finance.manage', TENANT_SCOPE_SEGMENT)"))
+  // Práva se v textech pro uživatele jmenují jako v katalogu (20260823120100_catalog.sql,
+  // 20260915100000_modul_faktury.sql) — ne „Spravovat finance" ani „Vidět finanční přehled".
+  {
+    const SOUBORY_KROKU = [
+      'app/[rozsah]/finance/kategorie-nakladu/akce.ts', 'app/[rozsah]/finance/kategorie-nakladu/page.tsx',
+      'app/[rozsah]/finance/faktury/kategorie-akce.ts', 'app/[rozsah]/finance/faktury/prehledy/kategorie/page.tsx',
+      'app/[rozsah]/finance/faktury/dodavatele/kategorie/page.tsx',
+    ]
+    const spatne = SOUBORY_KROKU.filter((s) => /Spravovat finance|Správ[ayu] financí|Vidět finanční přehled/.test(cistJestli(s)))
+    ok(`texty kroku jmenují práva jako katalog — se starým jménem: ${spatne.join(', ') || 'žádný'}`,
+      spatne.length === 0
+      && cistJestli('app/[rozsah]/finance/kategorie-nakladu/akce.ts').includes('„Zadávat faktury a náklady“')
+      && cistJestli('app/[rozsah]/finance/kategorie-nakladu/page.tsx').includes('„Vidět tržby, náklady a faktury“'))
+  }
   ok('akce Faktur: každá nejdřív ověří právo za celou firmu a rozsah z formuláře nečte',
     kazdaAkcePripravi(akce) && akce.includes("zkusPristup(tenantId, 'faktury.manage', TENANT_SCOPE_SEGMENT)")
     && !akce.includes("formData.get('rozsah')"))

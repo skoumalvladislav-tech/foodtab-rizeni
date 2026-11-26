@@ -18,7 +18,7 @@ export const dynamic = 'force-dynamic'
  *
  * Výchozí sadu (22 kategorií v 7 skupinách) dostane každá firma při
  * založení (spoušť na tenants) a existující firmy z migrace. Kdo má
- * „Spravovat finance", kategorie přidá, přejmenuje, přesune do jiné
+ * „Zadávat faktury a náklady" (finance.manage), kategorie přidá, přejmenuje, přesune do jiné
  * skupiny, nastaví druh (jídlo / nápoj / ostatní), účet pro účetní
  * a pořadí, nebo vypne. Použitou kategorii smazat nejde — jen vypnout
  * (rozhodne cizí klíč v databázi).
@@ -110,7 +110,7 @@ export default async function KategorieNakladu({
   const pristup = await zkusPristup(tenantId, 'finance.read', rozsah)
   if (pristup.stav === 'neprihlasen') redirect(await odkazNaPrihlaseni())
   if (pristup.stav === 'odepren') {
-    return <Sdeleni nadpis="Na tohle nemáte oprávnění">Kategorie nákladů vidí ten, kdo má právo „Vidět finanční přehled“.</Sdeleni>
+    return <Sdeleni nadpis="Na tohle nemáte oprávnění">Kategorie nákladů vidí ten, kdo má právo „Vidět tržby, náklady a faktury“.</Sdeleni>
   }
 
   const { chyba } = await searchParams

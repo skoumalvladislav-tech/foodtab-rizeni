@@ -81,9 +81,13 @@ export type PrehledNakladu = {
   upominky: CastkaVMene[]
   uplnost: {
     nezarazenych: number
+    /** Kolik peněz je bez kategorie — po měnách (CZK první), nic se nesčítá přes měny. */
+    nezarazenoCastky: CastkaVMene[]
     bezDuzp: number
+    bezDuzpCastky: CastkaVMene[]
     sNulovouCastkou: number
     keKontrole: number
+    keKontroleCastky: CastkaVMene[]
     /** Nic z toho výš — přehled je úplný. */
     uplny: boolean
   }
@@ -107,6 +111,12 @@ function pridat(mapa: Map<string, CastkaVMene>, mena: string, pocet: number, cas
   mapa.set(mena, a)
 }
 
+/** Částky po měnách: koruny první, ostatní podle kódu. */
+function poMenach(mapa: Map<string, CastkaVMene>): CastkaVMene[] {
+  return [...mapa.values()].sort((a, b) =>
+    (a.mena === MENA_HLAVNI ? -1 : b.mena === MENA_HLAVNI ? 1 : a.mena.localeCompare(b.mena)))
+}
+
 export function sestavPrehledNakladu(
   radky: readonly RadekNakladu[],
   kategorie: readonly KategorieNakladu[],
@@ -117,6 +127,9 @@ export function sestavPrehledNakladu(
   const nezarazeno = { pocet: 0, castkaHaleru: 0, sNavrhem: 0 }
   const jine = new Map<string, JinaMena>()
   const upominky = new Map<string, CastkaVMene>()
+  const nezarazenoPoMenach = new Map<string, CastkaVMene>()
+  const bezDuzpPoMenach = new Map<string, CastkaVMene>()
+  const keKontrolePoMenach = new Map<string, CastkaVMene>()
   let bezDuzp = 0
   let keKontrole = 0
   let nezarazenych = 0
@@ -130,12 +143,23 @@ export function sestavPrehledNakladu(
       pridat(upominky, mena, pocet, castka)
       continue
     }
-    if (r.oddil === 'ke_kontrole') { keKontrole += pocet; continue }
-    if (r.oddil === 'bez_duzp') { bezDuzp += pocet; continue }
+    if (r.oddil === 'ke_kontrole') {
+      keKontrole += pocet
+      pridat(keKontrolePoMenach, mena, pocet, castka)
+      continue
+    }
+    if (r.oddil === 'bez_duzp') {
+      bezDuzp += pocet
+      pridat(bezDuzpPoMenach, mena, pocet, castka)
+      continue
+    }
     if (r.oddil !== 'naklad') continue
 
     sNulovouCastkou += cislo(r.nulovych)
-    if (r.kategorie === null) nezarazenych += pocet
+    if (r.kategorie === null) {
+      nezarazenych += pocet
+      pridat(nezarazenoPoMenach, mena, pocet, castka)
+    }
 
     if (mena !== MENA_HLAVNI) {
       const j = jine.get(mena) ?? { mena, pocet: 0, castkaHaleru: 0, radky: [] }
@@ -214,13 +238,15 @@ export function sestavPrehledNakladu(
     foodcostHaleru: soucetCogs('jidlo'),
     beverageHaleru: soucetCogs('napoj'),
     jineMeny: [...jine.values()].sort((a, b) => a.mena.localeCompare(b.mena)),
-    upominky: [...upominky.values()].sort((a, b) =>
-      (a.mena === MENA_HLAVNI ? -1 : b.mena === MENA_HLAVNI ? 1 : a.mena.localeCompare(b.mena))),
+    upominky: poMenach(upominky),
     uplnost: {
       nezarazenych,
+      nezarazenoCastky: poMenach(nezarazenoPoMenach),
       bezDuzp,
+      bezDuzpCastky: poMenach(bezDuzpPoMenach),
       sNulovouCastkou,
       keKontrole,
+      keKontroleCastky: poMenach(keKontrolePoMenach),
       uplny: nezarazenych === 0 && bezDuzp === 0 && sNulovouCastkou === 0 && keKontrole === 0,
     },
   }

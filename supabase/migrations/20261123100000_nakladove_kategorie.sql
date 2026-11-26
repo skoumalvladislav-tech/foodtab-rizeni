@@ -215,7 +215,8 @@ create unique index nakladove_kategorie_kod
 alter table public.nakladove_kategorie enable row level security;
 
 -- Číst: Finance nebo Faktury za celou firmu (kategorie se ukazují
--- u faktur i v přehledu). Měnit: Správa financí za celou firmu.
+-- u faktur i v přehledu). Měnit: „Zadávat faktury a náklady"
+-- (finance.manage) za celou firmu.
 create policy nakladove_kategorie_select on public.nakladove_kategorie for select to authenticated
   using (tenant_id in (select app.firmy_s_pristupem('finance.read'))
          or tenant_id in (select app.firmy_s_pristupem('faktury.read')));

@@ -12,6 +12,7 @@ import {
   NEZARAZENO,
   obdobiZParametru,
   sestavPrehledNakladu,
+  type CastkaVMene,
   type KategorieNakladu,
   type RadekNakladu,
 } from '@/lib/finance-naklady-kategorie'
@@ -77,6 +78,8 @@ const LIMIT_ROZPADU = 500
 
 const castka = (haleru: number | string, mena: string = MENA_HLAVNI) => formatCastku(Number(haleru) / 100, mena)
 const faktur = (n: number) => `${n} ${n === 1 ? 'faktura' : n >= 2 && n <= 4 ? 'faktury' : 'faktur'}`
+/** Částky po měnách vedle sebe („1 234,00 Kč · 5,00 EUR") — přes měny se nesčítá. */
+const castkyPoMenach = (c: readonly CastkaVMene[]) => c.map((x) => castka(x.castkaHaleru, x.mena)).join(' · ')
 const COGS: Record<string, string> = { jidlo: 'jídlo', napoj: 'nápoj' }
 
 function Stitek({ text }: { text: string }) {
@@ -214,18 +217,23 @@ export default async function NakladyPodleKategorie({
             {prehled.uplnost.nezarazenych > 0 ? (
               <div>
                 <Link href={adresa(obdobi.klic, 'nezarazeno')}>{faktur(prehled.uplnost.nezarazenych)} bez kategorie</Link>
+                {` (${castkyPoMenach(prehled.uplnost.nezarazenoCastky)})`}
                 {' '}— v součtu jsou jako „{NEZARAZENO}“.
               </div>
             ) : null}
             {prehled.uplnost.bezDuzp > 0 ? (
-              <div>{faktur(prehled.uplnost.bezDuzp)} bez DUZP — do součtu se nepočítají, dokud DUZP nedoplníte.</div>
+              <div>
+                {faktur(prehled.uplnost.bezDuzp)} bez DUZP ({castkyPoMenach(prehled.uplnost.bezDuzpCastky)})
+                {' '}— do součtu se nepočítají, dokud DUZP nedoplníte.
+              </div>
             ) : null}
             {prehled.uplnost.sNulovouCastkou > 0 ? (
               <div>{faktur(prehled.uplnost.sNulovouCastkou)} s částkou 0 — zkontrolujte, jestli se částka přečetla správně.</div>
             ) : null}
             {prehled.uplnost.keKontrole > 0 ? (
               <div>
-                {faktur(prehled.uplnost.keKontrole)} čeká na ruční kontrolu — do součtu se nepočítají, dokud je nezkontrolujete
+                {faktur(prehled.uplnost.keKontrole)} čeká na ruční kontrolu ({castkyPoMenach(prehled.uplnost.keKontroleCastky)})
+                {' '}— do součtu se nepočítají, dokud je nezkontrolujete
                 {' '}(<Link href={`/${rozsah}/finance/faktury/seznam`}>seznam faktur</Link>).
               </div>
             ) : null}

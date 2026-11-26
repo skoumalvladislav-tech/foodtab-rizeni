@@ -13,7 +13,7 @@
  * ověřit proti rejstříku a vlastní/sporné IČO by návrh zmátlo.
  */
 
-import { normalizovatNazevDodavatele } from './dodavatel-normalizace.ts'
+import { normalizovatIcoDodavatele, normalizovatNazevDodavatele } from './dodavatel-normalizace.ts'
 
 /** Kódy výchozí sady (migrace 20261123100000, app.nakladove_kategorie_zaklad). */
 export const KODY_VYCHOZI_SADY = [
@@ -157,6 +157,38 @@ export function navrhnoutKategoriiDodavatele(
     }
   }
   return null
+}
+
+/**
+ * Co bude ve výběru u dodavatele předvybrané: potvrzená výchozí
+ * kategorie, jinak jistý návrh (z historie nebo jasného názvu). Návrh
+ * u dodavatele, který prodává napříč kategoriemi (MAKRO, hobby market),
+ * se NEpředvybere — majitel ho vidí jako tip a kategorii vybere sám.
+ *
+ * ROZHODNOUT (otázka 186): když má i obecný návrh stát ve výběru
+ * předvybraný (rychlejší potvrzování), stačí tu vrátit navrh.kategorieId.
+ */
+export function predvolbaKategorieDodavatele(
+  kategorieVychozi: string | null,
+  navrh: NavrhKategorie | null,
+): string {
+  if (kategorieVychozi) return kategorieVychozi
+  if (navrh && navrh.zdroj !== 'nazev_obecny') return navrh.kategorieId
+  return ''
+}
+
+/**
+ * Upozornění, když firma nemá v nastavení platné vlastní IČO (prázdné,
+ * nebo neprojde kontrolní číslicí — databáze ho pak bere jako prázdné).
+ * Doklad s naším IČO místo dodavatelova se pak pozná jen podle sporného
+ * IČO (víc různých dodavatelů pod ním). `null` = IČO je v pořádku.
+ */
+export function upozorneniIcaFirmy(icoZNastaveni: string | null | undefined): string | null {
+  if (normalizovatIcoDodavatele(icoZNastaveni)) return null
+  const vyplneno = typeof icoZNastaveni === 'string' && icoZNastaveni.trim() !== ''
+  return `${vyplneno ? 'IČO firmy v nastavení je neplatné (neprojde kontrolní číslicí)' : 'Firma nemá v nastavení vyplněné IČO'}`
+    + ' — bere se jako prázdné. Když je na dokladu omylem vaše IČO místo dodavatelova, pozná se to jen tehdy,'
+    + ' když je pod ním víc různých dodavatelů.'
 }
 
 /** Upozornění k IČO dodavatele pro obrazovku (nic se podle nich neděje samo). */

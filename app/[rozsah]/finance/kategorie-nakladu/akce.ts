@@ -10,7 +10,7 @@ import { getServerSupabase } from '@/lib/supabase/server'
 /**
  * Číselník kategorií nákladů (Finance Fáze 0, krok 5) — serverové akce.
  *
- * Číselník patří celé firmě: právo „Spravovat finance" (finance.manage)
+ * Číselník patří celé firmě: právo „Zadávat faktury a náklady" (finance.manage)
  * se ověřuje VŽDY za celou firmu a akce se vrací na adresu celé firmy
  * (rozsah z formuláře se nečte). Druhá linie je RLS nad
  * nakladove_kategorie (finance.manage) a sloupcové granty — kód ani id
@@ -30,7 +30,7 @@ async function pripravit() {
   if (!tenantId) redirect('/')
   const pristup = await zkusPristup(tenantId, 'finance.manage', TENANT_SCOPE_SEGMENT)
   if (pristup.stav === 'neprihlasen') redirect('/prihlaseni')
-  if (pristup.stav === 'odepren') chyba('Číselník kategorií upravuje ten, kdo má právo „Spravovat finance“ za celou firmu.')
+  if (pristup.stav === 'odepren') chyba('Číselník kategorií upravuje ten, kdo má právo „Zadávat faktury a náklady“ za celou firmu.')
   return { supabase: await getServerSupabase(), tenantId }
 }
 
