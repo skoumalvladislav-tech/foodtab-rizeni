@@ -25,6 +25,8 @@ import { jePlatnyKlicDodavatele } from '@/lib/dodavatel-normalizace'
 
 const VZOR_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const VZOR_OBDOBI = /^\d{4}(-\d{2})?$/
+/** Otisk sady faktur ze suchého běhu (md5 v app.otisk_faktur). */
+const VZOR_OTISKU = /^[0-9a-f]{32}$/
 
 const PREHLED = `/${TENANT_SCOPE_SEGMENT}/finance/faktury/prehledy/kategorie`
 const DODAVATELE = `/${TENANT_SCOPE_SEGMENT}/finance/faktury/dodavatele/kategorie`
@@ -89,9 +91,10 @@ export async function nastavitKategoriiFaktury(formData: FormData): Promise<void
 }
 
 /**
- * Potvrzení výchozí kategorie dodavatele (prázdná volba = zrušit).
- * Mění jen návrh pro NOVÉ faktury; existující zařadí až tlačítko
- * „Zařadit" (zaraditFakturyDodavatele).
+ * Potvrzení (nebo změna) výchozí kategorie dodavatele. Kategorie je
+ * povinná — zrušení má vlastní tlačítko (zrusitKategoriiDodavatele), ať
+ * ho nespustí prázdná volba ve výběru. Mění jen návrh pro NOVÉ faktury;
+ * existující zařadí až tlačítko „Zařadit" (zaraditFakturyDodavatele).
  */
 export async function potvrditKategoriiDodavatele(formData: FormData): Promise<void> {
   const p = await pripravit(DODAVATELE)
@@ -100,6 +103,7 @@ export async function potvrditKategoriiDodavatele(formData: FormData): Promise<v
   const klic = String(formData.get('klic') ?? '')
   const kategorie = kategorieZFormulare(formData)
   if (!jePlatnyKlicDodavatele(klic) || kategorie === undefined) chyba('Neplatný dodavatel nebo kategorie.')
+  if (kategorie === null) chyba('Vyberte kategorii.')
 
   const { error } = await p.supabase.rpc('nastavit_kategorii_dodavatele', {
     p_tenant: p.tenantId,
@@ -109,14 +113,37 @@ export async function potvrditKategoriiDodavatele(formData: FormData): Promise<v
   if (error) chyba(hlaska(error, 'Kategorii dodavatele se nepodařilo uložit — zkuste to znovu.'))
 
   revalidatePath(DODAVATELE)
-  redirect(`${DODAVATELE}?hotovo=${encodeURIComponent(kategorie ? 'Výchozí kategorie dodavatele je potvrzená.' : 'Výchozí kategorie dodavatele je zrušená.')}`)
+  redirect(`${DODAVATELE}?hotovo=${encodeURIComponent('Výchozí kategorie dodavatele je potvrzená.')}`)
+}
+
+/**
+ * Zrušení výchozí kategorie dodavatele (vlastní tlačítko). Jde i u
+ * potvrzení, jehož IČO se mezitím stalo sporným nebo vlastním — databáze
+ * u zrušení kontroluje jen tvar klíče.
+ */
+export async function zrusitKategoriiDodavatele(formData: FormData): Promise<void> {
+  const p = await pripravit(DODAVATELE)
+  const chyba = (text: string): never => redirect(`${DODAVATELE}?chyba=${encodeURIComponent(text)}`)
+
+  const klic = String(formData.get('klic') ?? '')
+  if (!jePlatnyKlicDodavatele(klic)) chyba('Neplatný dodavatel.')
+
+  const { error } = await p.supabase.rpc('nastavit_kategorii_dodavatele', {
+    p_tenant: p.tenantId,
+    p_klic: klic,
+    p_kategorie: null,
+  })
+  if (error) chyba(hlaska(error, 'Výchozí kategorii dodavatele se nepodařilo zrušit — zkuste to znovu.'))
+
+  revalidatePath(DODAVATELE)
+  redirect(`${DODAVATELE}?hotovo=${encodeURIComponent('Výchozí kategorie dodavatele je zrušená.')}`)
 }
 
 /**
  * Zařazení existujících faktur dodavatele do jeho potvrzené kategorie.
- * Posílá počet, který člověk viděl na tlačítku (suchý běh); kategorii
- * neposílá — databáze ji bere z potvrzení. Když se počet mezitím změnil,
- * databáze nic nezapíše.
+ * Posílá počet a otisk sady, kterou člověk viděl na tlačítku (suchý běh);
+ * kategorii neposílá — databáze ji bere z potvrzení. Když se sada mezitím
+ * změnila (i při stejném počtu), databáze nic nezapíše.
  */
 export async function zaraditFakturyDodavatele(formData: FormData): Promise<void> {
   const p = await pripravit(DODAVATELE)
@@ -124,9 +151,17 @@ export async function zaraditFakturyDodavatele(formData: FormData): Promise<void
 
   const klic = String(formData.get('klic') ?? '')
   const pocet = Number(String(formData.get('pocet') ?? ''))
-  if (!jePlatnyKlicDodavatele(klic) || !Number.isInteger(pocet) || pocet < 1) chyba('Neplatný dodavatel nebo počet faktur.')
+  const otisk = String(formData.get('otisk') ?? '')
+  if (!jePlatnyKlicDodavatele(klic) || !Number.isInteger(pocet) || pocet < 1 || !VZOR_OTISKU.test(otisk)) {
+    chyba('Neplatný dodavatel nebo počet faktur.')
+  }
 
-  const { data, error } = await p.supabase.rpc('zaradit_faktury_dodavatele', { p_tenant: p.tenantId, p_klic: klic, p_pocet: pocet })
+  const { data, error } = await p.supabase.rpc('zaradit_faktury_dodavatele', {
+    p_tenant: p.tenantId,
+    p_klic: klic,
+    p_pocet: pocet,
+    p_otisk: otisk,
+  })
   if (error) chyba(hlaska(error, 'Faktury se nepodařilo zařadit — zkuste to znovu.'))
 
   const zarazeno = Number(data ?? 0)

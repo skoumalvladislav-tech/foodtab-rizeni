@@ -87,12 +87,44 @@ export type DodavatelPrehledu = {
   ico_vlastni: boolean
   ico_sporne: boolean
   pocet: number
+  /** Faktury, které by tlačítko „Zařadit" opravdu zařadilo (suchý běh). */
   bez_kategorie: number
   s_navrhem: number
   kategorie_vychozi: string | null
   kategorie_historie: string | null
   historie_pocet: number
   posledni: string | null
+  /** Otisk sady ze suchého běhu — tlačítko „Zařadit" ho pošle zpátky. */
+  otisk: string
+  /** Potvrzení, jehož klíč dnes žádná faktura nemá (IČO se stalo sporným nebo vlastním). */
+  osirela: boolean
+}
+
+/** Volba ve výběru kategorie (skupina → kategorie). */
+export type SkupinaVoleb = { skupina: string; volby: { id: string; nazev: string }[] }
+
+/**
+ * Volby výběru kategorie: aktivní kategorie po skupinách v pořadí
+ * číselníku — a k nim kategorie, kterou faktura nebo dodavatel DRŽÍ, i když
+ * je mezitím vypnutá („Pivo (vypnutá)"). Bez ní by prohlížeč předvybral
+ * první volbu a „Uložit" bez jediného kliknutí do výběru by kategorii
+ * zrušil. Jiné vypnuté kategorie se nenabízejí.
+ */
+export function volbyKategorie(
+  kategorie: readonly Pick<KategorieCiselniku, 'id' | 'nazev' | 'skupina' | 'aktivni'>[],
+  drzena: string | null | undefined,
+): SkupinaVoleb[] {
+  const skupiny: SkupinaVoleb[] = []
+  for (const k of kategorie) {
+    if (!k.aktivni && k.id !== drzena) continue
+    let s = skupiny.find((x) => x.skupina === k.skupina)
+    if (!s) {
+      s = { skupina: k.skupina, volby: [] }
+      skupiny.push(s)
+    }
+    s.volby.push({ id: k.id, nazev: k.aktivni ? k.nazev : `${k.nazev} (vypnutá)` })
+  }
+  return skupiny
 }
 
 export type ZdrojNavrhu = 'historie' | 'nazev' | 'nazev_obecny'

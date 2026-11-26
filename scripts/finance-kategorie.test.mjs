@@ -25,11 +25,11 @@
 import { existsSync, readFileSync } from 'node:fs'
 
 const {
-  normalizovatIcoDodavatele, normalizovatNazevDodavatele, jePlatnyKlicDodavatele, PRAVNI_FORMY, VZOR_PRAVNI_FORMY,
+  normalizovatIcoDodavatele, normalizovatNazevDodavatele, jePlatnyKlicDodavatele, PRAVNI_FORMY, VZOR_PRAVNI_FORMY, BILE_ZNAKY,
 } = await import('../lib/dodavatel-normalizace.ts')
 const {
   KODY_VYCHOZI_SADY, PRAVIDLA_NAZVU, pravidloProNazev, navrhnoutKategoriiDodavatele, upozorneniKIcu,
-  predvolbaKategorieDodavatele, upozorneniIcaFirmy,
+  predvolbaKategorieDodavatele, upozorneniIcaFirmy, volbyKategorie,
 } = await import('../lib/finance-kategorie-navrh.ts')
 const {
   sestavPrehledNakladu, menaNeboCzk, obdobiZParametru, NEZNAMA_SKUPINA,
@@ -78,6 +78,14 @@ console.log('\n== Normalizace IČO a názvu: TS = databáze na sdílených pří
   ok(`normalizovatIcoDodavatele dává u každého příkladu totéž co databáze — rozdíly: ${rozdilyIco.join('; ') || 'žádné'}`,
     ica.length > 0 && rozdilyIco.length === 0)
   ok('IČO null/undefined → null', normalizovatIcoDodavatele(null) === null && normalizovatIcoDodavatele(undefined) === null)
+  // Tytéž vstupy jako kontrola „IČO s pevnou mezerou…" ve scénáři krok115.
+  const Z = (k) => String.fromCodePoint(k) // pevná mezera 0xa0, úzká pevná 0x202f, BOM 0xfeff, ideografická 0x3000
+  const mezery = ['123' + Z(0xa0) + '45679', 'CZ' + Z(0x202f) + '12345679' + Z(0xfeff), '1234\t5679', '1234' + Z(0x3000) + '5679']
+    .map((x) => normalizovatIcoDodavatele(x))
+  ok(`IČO s pevnou mezerou, úzkou pevnou mezerou, BOM, tabulátorem i ideografickou mezerou → totéž IČO — naměřeno: ${mezery.join(' ')}`,
+    mezery.every((x) => x === '12345679'))
+  ok('migrace odřezává z IČO tytéž mezery jako TS (BILE_ZNAKY je doslova v SQL, i pevná mezera U+00A0)',
+    MIGRACE.includes(`regexp_replace(coalesce(p_ico, ''), '${BILE_ZNAKY}', '', 'g')`) && BILE_ZNAKY.includes('\\u00a0'))
 
   const nazvy = priklady('PRIKLADY_NAZVU')
   ok(`příklady názvů ze scénáře: aspoň 10 — naměřeno: ${nazvy.length}`, nazvy.length >= 10)
@@ -159,6 +167,21 @@ console.log('\n== Návrh kategorie dodavatele (jen navrhuje) ==')
     predvolbaKategorieDodavatele(null, prazdroj) === 'k-pivo' && predvolbaKategorieDodavatele(null, historie) === 'k-ostatni')
   ok('předvolba: potvrzená výchozí kategorie má přednost před návrhem; bez návrhu nic',
     predvolbaKategorieDodavatele('k-vino', prazdroj) === 'k-vino' && predvolbaKategorieDodavatele(null, null) === '')
+
+  // Výběr kategorie: vypnutou kategorii, kterou faktura/dodavatel drží, nabídne
+  // (jinak by „Uložit" bez změny výběru kategorii zrušil); jiné vypnuté ne.
+  const ciselnik = [
+    { id: 'a', nazev: 'Pivo', skupina: 'Suroviny', aktivni: false },
+    { id: 'b', nazev: 'Víno', skupina: 'Suroviny', aktivni: true },
+    { id: 'c', nazev: 'Nájem', skupina: 'Prostory', aktivni: true },
+    { id: 'd', nazev: 'Odpad', skupina: 'Prostory', aktivni: false },
+  ]
+  const ploche = (skupiny) => skupiny.map((s) => `${s.skupina}:${s.volby.map((v) => `${v.id}=${v.nazev}`).join('|')}`).join(' / ')
+  ok(`výběr kategorie: držená vypnutá kategorie je mezi volbami jako „(vypnutá)", jiná vypnutá ne — naměřeno: ${ploche(volbyKategorie(ciselnik, 'a'))}`,
+    ploche(volbyKategorie(ciselnik, 'a')) === 'Suroviny:a=Pivo (vypnutá)|b=Víno / Prostory:c=Nájem')
+  ok('výběr kategorie: bez držené nebo s aktivní drženou jen aktivní kategorie',
+    ploche(volbyKategorie(ciselnik, null)) === 'Suroviny:b=Víno / Prostory:c=Nájem'
+    && ploche(volbyKategorie(ciselnik, 'c')) === 'Suroviny:b=Víno / Prostory:c=Nájem')
 
   // Vlastní IČO firmy: prázdné nebo neplatné = upozornění (dnes ostrá DB: neplatné).
   const neplatne = upozorneniIcaFirmy('12345678')
@@ -293,6 +316,21 @@ console.log('\n== Obrazovky: přístup prvním řádkem, data jen přes RPC ==')
   ok('zařazení posílá počet ze suchého běhu, kategorii ne (bere ji databáze)',
     /zaradit_faktury_dodavatele',\s*\{\s*p_tenant:[^}]*p_klic:[^}]*p_pocet:[^}]*\}/.test(akce)
     && !/zaradit_faktury_dodavatele',\s*\{[^}]*p_kategorie/.test(akce))
+  ok('zařazení posílá i otisk sady ze suchého běhu a tlačítko ho nese (d.otisk)',
+    /zaradit_faktury_dodavatele',\s*\{[^}]*p_otisk:\s*otisk[^}]*\}/.test(akce)
+    && dodavatele.includes('<input type="hidden" name="otisk" value={d.otisk} />'))
+  ok('zrušení výchozí kategorie má vlastní akci (p_kategorie: null) a potvrzení prázdnou volbu odmítne',
+    /export async function zrusitKategoriiDodavatele[\s\S]*?nastavit_kategorii_dodavatele',\s*\{[^}]*p_kategorie:\s*null[^}]*\}/.test(akce)
+    && /export async function potvrditKategoriiDodavatele[\s\S]*?if \(kategorie === null\) chyba\(/.test(akce)
+    && dodavatele.includes('action={zrusitKategoriiDodavatele}'))
+  ok('výběry kategorie na obou obrazovkách z volbyKategorie s drženou kategorií, ne jen z aktivních',
+    prehled.includes('volbyKategorie(kategorie, f.kategorie)') && dodavatele.includes('volbyKategorie(kategorie, d.kategorie_vychozi)')
+    && !/aktivni\.filter\(\(k\) => k\.skupina/.test(prehled) && !/aktivni\.filter\(\(k\) => k\.skupina/.test(dodavatele))
+  ok('kategorie dodavatelů: osiřelá potvrzení zvlášť s tlačítkem Zrušit, ne mezi běžnými dodavateli',
+    dodavatele.includes('radky.filter((d) => d.osirela)') && dodavatele.includes('radky.filter((d) => !d.osirela)')
+    && dodavatele.includes('osirele.map((d) =>'))
+  ok('přehled nákladů neslibuje doplnění DUZP, které aplikace neumí',
+    !prehled.includes('dokud DUZP nedoplníte') && prehled.includes('DUZP se u uložené faktury v aplikaci zatím doplnit nedá'))
   const ciselnik = bezKomentaru(cistJestli('app/[rozsah]/finance/kategorie-nakladu/akce.ts'))
   ok('číselník: zápis jen sloupců formuláře (bez kod, bez id)',
     ciselnik.includes(".from('nakladove_kategorie')") && !/\bkod\s*:/.test(ciselnik) && !/\bid\s*:/.test(ciselnik))

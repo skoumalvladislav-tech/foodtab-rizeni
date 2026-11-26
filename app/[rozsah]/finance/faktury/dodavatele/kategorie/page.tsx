@@ -9,13 +9,14 @@ import {
   predvolbaKategorieDodavatele,
   upozorneniIcaFirmy,
   upozorneniKIcu,
+  volbyKategorie,
   type DodavatelPrehledu,
   type KategorieCiselniku,
 } from '@/lib/finance-kategorie-navrh'
 import Sdeleni from '@/app/sdeleni'
 import Nadpis from '../../../../nadpis'
 import { jeRozsahFirmy } from '../../../jen-pro-firmu'
-import { potvrditKategoriiDodavatele, zaraditFakturyDodavatele } from '../../kategorie-akce'
+import { potvrditKategoriiDodavatele, zaraditFakturyDodavatele, zrusitKategoriiDodavatele } from '../../kategorie-akce'
 
 export const dynamic = 'force-dynamic'
 
@@ -29,8 +30,12 @@ export const dynamic = 'force-dynamic'
  * Návrh výchozí kategorie (historie, název) jen navrhuje. Majitel ho
  * potvrdí; potvrzená kategorie se pak NOVÝM fakturám nabízí jako návrh
  * (kategorie_navrh), do kategorie se sama nepromítne. Existující faktury
- * zařadí až tlačítko s počtem ze suchého běhu — když se počet mezitím
- * změní, databáze nic nezapíše.
+ * zařadí až tlačítko s počtem a otiskem sady ze suchého běhu — když se
+ * sada mezitím změní (i při stejném počtu), databáze nic nezapíše.
+ * Hromadně se zařazují jen faktury, které se počítají do nákladů.
+ *
+ * Výchozí kategorie, jejíž klíč dnes žádná faktura nemá (IČO se stalo
+ * sporným nebo vlastním), je dole zvlášť a jde jen zrušit.
  */
 
 const karta = {
@@ -101,15 +106,16 @@ export default async function KategorieDodavatelu({
 
   const kategorie = (kategorieDotaz.data ?? []) as (KategorieCiselniku & { poradi: number })[]
   const podleId = new Map(kategorie.map((k) => [k.id, k]))
-  const aktivni = kategorie.filter((k) => k.aktivni)
-  const skupiny = [...new Set(aktivni.map((k) => k.skupina))]
   const smiPotvrdit = smiDotaz.data === true
   // Prázdné nebo neplatné IČO firmy = upozornění, ne tichý průchod.
   const upozorneniFirmy = firmaDotaz.error
     ? 'IČO firmy se nepodařilo načíst — nevíme, jestli je v nastavení platné.'
     : upozorneniIcaFirmy((firmaDotaz.data as { ico?: string | null } | null)?.ico ?? null)
 
-  const vsichni = (dodavateleDotaz.data ?? []) as DodavatelPrehledu[]
+  const radky = (dodavateleDotaz.data ?? []) as DodavatelPrehledu[]
+  // Osiřelá potvrzení (klíč dnes nemá žádná faktura) zvlášť — jdou jen zrušit.
+  const osirele = radky.filter((d) => d.osirela)
+  const vsichni = radky.filter((d) => !d.osirela)
   const ukazatVse = sp.vse === '1'
   const dodavatele = ukazatVse ? vsichni : vsichni.filter((d) => d.bez_kategorie > 0)
   const zaklad = `/${rozsah}/finance/faktury/dodavatele/kategorie`
@@ -136,6 +142,10 @@ export default async function KategorieDodavatelu({
         {!smiPotvrdit ? (
           <p style={{ margin: 0, ...tlumene }}>Výchozí kategorii dodavatele a zařazení jeho faktur potvrzuje majitel. Návrhy tu vidíte jen pro informaci.</p>
         ) : null}
+        <p style={{ margin: 0, ...tlumene }}>
+          Hromadně se zařazují jen faktury, které se počítají do nákladů. Doklady ke kontrole, upomínky, duplicity,
+          archiv a neschválené či odmítnuté faktury zůstanou, jak jsou.
+        </p>
 
         <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap', fontSize: '13px' }}>
           {ukazatVse
@@ -162,7 +172,7 @@ export default async function KategorieDodavatelu({
                       <strong style={{ fontSize: '14px' }}>{d.nazev || 'Doklady bez názvu dodavatele'}</strong>
                       <div style={tlumene}>
                         {d.ico ? `IČO ${d.ico}` : 'bez IČO — dodavatel podle názvu'}
-                        {` · ${faktur(d.pocet)}, z toho bez kategorie ${d.bez_kategorie}`}
+                        {` · ${faktur(d.pocet)}, z toho k zařazení ${d.bez_kategorie}`}
                       </div>
                       {upozorneni ? <div style={{ ...tlumene, color: 'var(--mosaz)' }}>{upozorneni}</div> : null}
                     </div>
@@ -180,11 +190,13 @@ export default async function KategorieDodavatelu({
                         <input type="hidden" name="klic" value={d.klic} />
                         <label>
                           <span style={skryte}>Výchozí kategorie dodavatele</span>
-                          <select name="kategorie" defaultValue={vychoziVolba} style={{ ...pole, maxWidth: '280px' }}>
-                            <option value="">— bez výchozí kategorie —</option>
-                            {skupiny.map((s) => (
-                              <optgroup key={s} label={s}>
-                                {aktivni.filter((k) => k.skupina === s).map((k) => (
+                          <select name="kategorie" defaultValue={vychoziVolba} required style={{ ...pole, maxWidth: '280px' }}>
+                            {/* Prázdná volba jen u nepotvrzeného dodavatele; zrušení má vlastní tlačítko.
+                                Vypnutou výchozí kategorii výběr nabídne („(vypnutá)"), ať ji „Uložit" nezruší. */}
+                            {d.kategorie_vychozi ? null : <option value="">— vyberte kategorii —</option>}
+                            {volbyKategorie(kategorie, d.kategorie_vychozi).map((s) => (
+                              <optgroup key={s.skupina} label={s.skupina}>
+                                {s.volby.map((k) => (
                                   <option key={k.id} value={k.id}>{k.nazev}</option>
                                 ))}
                               </optgroup>
@@ -193,10 +205,17 @@ export default async function KategorieDodavatelu({
                         </label>
                         <button type="submit" className="ft-tl ft-tl-male">{d.kategorie_vychozi ? 'Uložit' : 'Potvrdit'}</button>
                       </form>
+                      {d.kategorie_vychozi ? (
+                        <form action={zrusitKategoriiDodavatele}>
+                          <input type="hidden" name="klic" value={d.klic} />
+                          <button type="submit" className="ft-tl ft-tl-male">Zrušit výchozí kategorii</button>
+                        </form>
+                      ) : null}
                       {vychozi?.aktivni && d.bez_kategorie > 0 ? (
                         <form action={zaraditFakturyDodavatele}>
                           <input type="hidden" name="klic" value={d.klic} />
                           <input type="hidden" name="pocet" value={d.bez_kategorie} />
+                          <input type="hidden" name="otisk" value={d.otisk} />
                           <button type="submit" className="ft-tl ft-tl-hlavni ft-tl-male">
                             Zařadit {faktur(d.bez_kategorie)} do „{vychozi.nazev}“
                           </button>
@@ -209,6 +228,39 @@ export default async function KategorieDodavatelu({
             })}
           </ul>
         )}
+
+        {osirele.length > 0 ? (
+          <section style={{ ...karta, display: 'grid', gap: '10px', borderColor: 'var(--mosaz)' }}>
+            <h2 style={{ margin: 0, fontSize: '15px' }}>Výchozí kategorie, které dnes nic nenavrhnou</h2>
+            <p style={{ margin: 0, ...tlumene }}>
+              Pod tímhle IČO je teď víc různých dodavatelů, je to IČO vaší firmy, nebo dodavatel už nemá faktury.
+              Kdyby se to změnilo, začne se kategorie zase navrhovat novým fakturám. Když ji nechcete, zrušte ji.
+            </p>
+            <ul style={{ margin: 0, padding: 0, listStyle: 'none', display: 'grid', gap: '8px' }}>
+              {osirele.map((d) => {
+                const vychozi = d.kategorie_vychozi ? podleId.get(d.kategorie_vychozi) : undefined
+                return (
+                  <li key={d.klic ?? '(bez klíče)'} style={{ display: 'flex', gap: '12px', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', borderBottom: '1px solid var(--line)', paddingBottom: '8px' }}>
+                    <div style={{ minWidth: 0 }}>
+                      <strong style={{ fontSize: '14px' }}>{d.nazev || 'Dodavatel bez faktur'}</strong>
+                      <div style={tlumene}>
+                        {d.ico ? `IČO ${d.ico}` : 'bez IČO — dodavatel podle názvu'}
+                        {` · výchozí: ${vychozi ? `${vychozi.nazev}${vychozi.aktivni ? '' : ' (vypnutá)'}` : '—'}`}
+                      </div>
+                      <div style={{ ...tlumene, color: 'var(--mosaz)' }}>{upozorneniKIcu(d) ?? 'Žádná faktura teď tomuhle dodavateli nepatří.'}</div>
+                    </div>
+                    {smiPotvrdit && d.klic ? (
+                      <form action={zrusitKategoriiDodavatele}>
+                        <input type="hidden" name="klic" value={d.klic} />
+                        <button type="submit" className="ft-tl ft-tl-male">Zrušit výchozí kategorii</button>
+                      </form>
+                    ) : null}
+                  </li>
+                )
+              })}
+            </ul>
+          </section>
+        ) : null}
       </div>
     </>
   )

@@ -16,6 +16,7 @@ import {
   type KategorieNakladu,
   type RadekNakladu,
 } from '@/lib/finance-naklady-kategorie'
+import { volbyKategorie } from '@/lib/finance-kategorie-navrh'
 import Sdeleni from '@/app/sdeleni'
 import Nadpis from '../../../../nadpis'
 import { jeRozsahFirmy } from '../../../jen-pro-firmu'
@@ -150,8 +151,6 @@ export default async function NakladyPodleKategorie({
   const prehled = sestavPrehledNakladu((radkyDotaz.data ?? []) as RadekNakladu[], kategorie)
   const rozpad = ((rozpadDotaz.data ?? []) as FakturaRozpadu[])
   const podleId = new Map(kategorie.map((k) => [k.id, k]))
-  const aktivni = kategorie.filter((k) => k.aktivni)
-  const skupinyVolby = [...new Set(aktivni.map((k) => k.skupina))]
   const smiZaradit = canSee(pristup.ctx, 'faktury.manage')
   const smiCiselnik = canSee(pristup.ctx, 'finance.read')
 
@@ -221,10 +220,13 @@ export default async function NakladyPodleKategorie({
                 {' '}— v součtu jsou jako „{NEZARAZENO}“.
               </div>
             ) : null}
+            {/* ROZHODNOUT (otázka 188): DUZP u uložené faktury dnes doplnit nejde (žádná akce ani grant) —
+                text proto nic takového neslibuje. Až přibude doplnění DUZP s auditem, odkázat sem. */}
             {prehled.uplnost.bezDuzp > 0 ? (
               <div>
                 {faktur(prehled.uplnost.bezDuzp)} bez DUZP ({castkyPoMenach(prehled.uplnost.bezDuzpCastky)})
-                {' '}— do součtu se nepočítají, dokud DUZP nedoplníte.
+                {' '}— do součtu se nepočítají, protože bez DUZP není jisté, do kterého období patří.
+                {' '}DUZP se u uložené faktury v aplikaci zatím doplnit nedá.
               </div>
             ) : null}
             {prehled.uplnost.sNulovouCastkou > 0 ? (
@@ -368,9 +370,10 @@ export default async function NakladyPodleKategorie({
                             <span style={{ position: 'absolute', width: '1px', height: '1px', overflow: 'hidden', clip: 'rect(0 0 0 0)' }}>Kategorie faktury</span>
                             <select name="kategorie" defaultValue={vychozi} style={{ ...pole, maxWidth: '260px' }}>
                               <option value="">{NEZARAZENO}</option>
-                              {skupinyVolby.map((s) => (
-                                <optgroup key={s} label={s}>
-                                  {aktivni.filter((k) => k.skupina === s).map((k) => (
+                              {/* I vypnutá kategorie, kterou faktura drží — jinak by „Uložit" bez změny výběru kategorii zrušil. */}
+                              {volbyKategorie(kategorie, f.kategorie).map((s) => (
+                                <optgroup key={s.skupina} label={s.skupina}>
+                                  {s.volby.map((k) => (
                                     <option key={k.id} value={k.id}>{k.nazev}</option>
                                   ))}
                                 </optgroup>

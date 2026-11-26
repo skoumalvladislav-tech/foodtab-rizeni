@@ -25,14 +25,19 @@
 --      IČO nic nespojí — i při prázdném a neplatném tenants.ico;
 --      vypnutá kategorie se nenabízí;
 --   7. přehled dodavatelů (suchý běh) a hromadné zařazení: jen majitel,
---      jen se správným počtem, jen faktury bez kategorie, audit;
+--      jen se správným počtem a otiskem sady, jen faktury bez kategorie
+--      a jen ty, které se v nákladech počítají — doklady ke kontrole,
+--      upomínky, duplicity, archiv, Ke schválení a Odmítnuto ne; audit;
+--      osiřelé potvrzení pod IČO, které se stalo sporným: vidět a jde
+--      zrušit;
 --   8. náklady podle kategorie: jen CZK v hlavním součtu (prázdná =
 --      CZK), jiné měny zvlášť, Nezařazeno s návrhem, vynechané
 --      duplicity (příznak i předpona), Ke schválení, Odmítnuto, archiv;
 --      upomínky a ke kontrole zvlášť; bez DUZP do úplnosti; období
 --      v časovém pásmu firmy;
 --   9. mazání a vypnutí kategorie: použitou (i jen jako návrh) nejde
---      smazat; vypnutá zůstane na starých fakturách;
+--      smazat; vypnutá zůstane na starých fakturách; faktura i dodavatel
+--      s vypnutou kategorií jdou uložit beze změny;
 --  10. vložení klientem služby projde bez číselníku, bez výchozí
 --      kategorie i při chybě návrhu;
 --  11. zkouška 11 — živé tvary faktur projdou a zůstanou beze změny;
@@ -141,6 +146,14 @@ begin
 exception when others then
   return 'chyba ' || sqlstate;
 end $$;
+
+-- Otisk sady faktur ze suchého běhu (přehled dodavatelů) pro tlačítko
+-- „Zařadit" — čte ten, kdo je zrovna přihlášený, jako obrazovka.
+create or replace function pg_temp.otisk(p_tenant uuid, p_klic text)
+returns text language sql as $$
+  select coalesce((select d.otisk from public.kategorie_dodavatelu(p_tenant) d where d.klic is not distinct from p_klic),
+                  '(žádný)')
+$$;
 
 -- Příprava jako služba: bez role a bez přihlášeného (PGlite pouští
 -- scénáře jedním spojením, nastavení z předchozího by se přeneslo).
@@ -312,6 +325,16 @@ select pg_temp.check('příklady IČO: app.dodavatel_normalizovat_ico dává oč
   not exists (select 1 from k115_ico where app.dodavatel_normalizovat_ico(vstup) is distinct from ico));
 select pg_temp.check('IČO NULL → NULL, žádná chyba',
   app.dodavatel_normalizovat_ico(null) is null);
+-- Pevná mezera z Wordu nebo webu (U+00A0), úzká pevná mezera, BOM,
+-- tabulátor a ideografická mezera: databáze je odřízne stejně jako TS
+-- (výslovný výčet BILE_ZNAKY, ne [[:space:]] podle nastavení databáze).
+select pg_temp.check('IČO s pevnou mezerou, úzkou pevnou mezerou, BOM, tabulátorem i ideografickou mezerou → totéž IČO — naměřeno: '
+    || coalesce(app.dodavatel_normalizovat_ico(U&'123\00A045679'), 'NULL') || ' '
+    || coalesce(app.dodavatel_normalizovat_ico(U&'CZ\202F12345679\FEFF'), 'NULL'),
+  app.dodavatel_normalizovat_ico(U&'123\00A045679') = '12345679'
+  and app.dodavatel_normalizovat_ico(U&'CZ\202F12345679\FEFF') = '12345679'
+  and app.dodavatel_normalizovat_ico(E'1234\t5679') = '12345679'
+  and app.dodavatel_normalizovat_ico(U&'1234\30005679') = '12345679');
 
 select pg_temp.check('příklady názvů: aspoň 10 — naměřeno: ' || (select count(*) from k115_nazvy),
   (select count(*) from k115_nazvy) >= 10 and (select count(*) - count(nazev) from k115_nazvy) >= 2);
@@ -473,6 +496,19 @@ select pg_temp.check('kategorie Pivo zůstala beze změny',
 
 \echo ''
 \echo '== 4. Přímý zápis faktury a zkouška 11 ====================================='
+
+-- Hlídač kategorie musí běžet PŘED návrhem (spouště téže chvíle běží
+-- podle jména), jinak by přihlášenému vynuloval i návrh. Kontroluje se
+-- jen tahle dvojice podle funkcí — cizí spouště na fakturách (souběžné
+-- kroky) ji nerozbijí. Stojí před první zkouškou chování, ať přejmenovaná
+-- spoušť shodí právě ji.
+select pg_temp.check('pořadí spouští při vložení: hlídač kategorie běží před návrhem — jen tahle dvojice, cizí spouště nevadí',
+  coalesce((select count(*) = 1 and bool_and(h.tgname::text collate "C" < n.tgname::text collate "C")
+              from pg_trigger h
+              join pg_trigger n on n.tgrelid = h.tgrelid
+             where h.tgrelid = 'public.faktury'::regclass
+               and h.tgfoid = 'app.faktury_kategorie_hlida()'::regprocedure
+               and n.tgfoid = 'app.faktury_kategorie_navrh()'::regprocedure), false));
 
 -- Zkouška 11: živé tvary faktur (stav s předponou duplicity, ruční
 -- kontrola, upomínka, prázdná měna) projdou jako služba a zůstanou
@@ -843,19 +879,20 @@ select pg_temp.check('přehled dodavatelů: cizí firma 42501',
 
 select set_config('test.user_id', :'spr_fak', false);
 select pg_temp.check('hromadné zařazení: správce Faktur (ne majitel) 42501',
-  pg_temp.spadne_hlaskou(format('select public.zaradit_faktury_dodavatele(%L, %L, 4)', :'firma', 'ico:12345679'),
-    '42501', 'zařazuje majitel'));
+  pg_temp.spadne_hlaskou(format('select public.zaradit_faktury_dodavatele(%L, %L, 4, %L)', :'firma', 'ico:12345679',
+    pg_temp.otisk(:'firma', 'ico:12345679')), '42501', 'zařazuje majitel'));
 select set_config('test.user_id', :'maj', false);
 select pg_temp.check('hromadné zařazení: jiný počet než suchý běh nic nezapíše',
-  pg_temp.spadne_hlaskou(format('select public.zaradit_faktury_dodavatele(%L, %L, 5)', :'firma', 'ico:12345679'),
-    '23514', 'mezitím změnil (teď 4)'));
+  pg_temp.spadne_hlaskou(format('select public.zaradit_faktury_dodavatele(%L, %L, 5, %L)', :'firma', 'ico:12345679',
+    pg_temp.otisk(:'firma', 'ico:12345679')), '23514', 'mezitím změnily (teď 4)'));
 reset role;
 select pg_temp.check('po odmítnutém zařazení faktury pivovaru pořád bez kategorie',
   pg_temp.kat(:'f_p1') = '-/-' and pg_temp.kat(:'f_p3') = '-/' || :'k_pivo');
 set role authenticated;
 select set_config('test.user_id', :'maj', false);
-select pg_temp.check('hromadné zařazení: majitelka se správným počtem — zařazeno 4',
-  pg_temp.cislo(format('select public.zaradit_faktury_dodavatele(%L, %L, 4)', :'firma', 'ico:12345679')) = 4);
+select pg_temp.check('hromadné zařazení: majitelka se správným počtem a otiskem — zařazeno 4',
+  pg_temp.cislo(format('select public.zaradit_faktury_dodavatele(%L, %L, 4, %L)', :'firma', 'ico:12345679',
+    pg_temp.otisk(:'firma', 'ico:12345679'))) = 4);
 reset role;
 select set_config('test.user_id', '', false);
 select pg_temp.check('hromadné zařazení: faktury pivovaru bez kategorie teď Pivo (návrh zůstal)',
@@ -878,22 +915,121 @@ select pg_temp.check('přehled po zařazení: pivovar 0 bez kategorie, z histori
               from public.kategorie_dodavatelu(:'firma') d where d.klic = 'ico:12345679'), '(nic)') = '0/true/4');
 select set_config('test.user_id', :'maj', false);
 select pg_temp.check('hromadné zařazení bez IČO (podle názvu): pekárna — 2 faktury',
-  pg_temp.cislo(format('select public.zaradit_faktury_dodavatele(%L, %L, 2)', :'firma', 'nazev:krok115 pekarna novak')) = 2);
+  pg_temp.cislo(format('select public.zaradit_faktury_dodavatele(%L, %L, 2, %L)', :'firma', 'nazev:krok115 pekarna novak',
+    pg_temp.otisk(:'firma', 'nazev:krok115 pekarna novak'))) = 2);
 select pg_temp.check('hromadné zařazení: dodavatel bez potvrzené kategorie ne',
-  pg_temp.spadne_hlaskou(format('select public.zaradit_faktury_dodavatele(%L, %L, 1)', :'firma', 'nazev:krok115 pekarna novakova'),
-    '23514', 'nemá potvrzenou výchozí kategorii'));
+  pg_temp.spadne_hlaskou(format('select public.zaradit_faktury_dodavatele(%L, %L, 1, %L)', :'firma', 'nazev:krok115 pekarna novakova',
+    pg_temp.otisk(:'firma', 'nazev:krok115 pekarna novakova')), '23514', 'nemá potvrzenou výchozí kategorii'));
 select pg_temp.check('hromadné zařazení: výchozí kategorie pod sporným IČO nezařadí nic (0)',
-  pg_temp.cislo(format('select public.zaradit_faktury_dodavatele(%L, %L, 0)', :'firma', 'ico:22222227')) = 0);
+  pg_temp.cislo(format('select public.zaradit_faktury_dodavatele(%L, %L, 0, %L)', :'firma', 'ico:22222227',
+    pg_temp.otisk(:'firma', 'ico:22222227'))) = 0);
 select pg_temp.check('firma C: výchozí kategorie pod IČO, které se stalo sporným, nezařadí nic (0)',
-  pg_temp.cislo(format('select public.zaradit_faktury_dodavatele(%L, %L, 0)', :'firma_c', 'ico:33333335')) = 0);
+  pg_temp.cislo(format('select public.zaradit_faktury_dodavatele(%L, %L, 0, %L)', :'firma_c', 'ico:33333335',
+    pg_temp.otisk(:'firma_c', 'ico:33333335'))) = 0);
+
+-- Potvrzení pod IČO, které se mezitím stalo sporným (Alfa Trade → přišla
+-- Beta Gastro): dnes nic nenavrhne, ale kdyby Beta Gastro zmizela
+-- (oprava čtení, archiv), začne se zase navrhovat. Proto musí být vidět
+-- a musí jít zrušit, i když nové potvrzení pod tím IČO nejde.
+select pg_temp.check('přehled dodavatelů: výchozí kategorie pod IČO, které se stalo sporným, je vidět jako osiřelá, s názvem a upozorněním — naměřeno: '
+    || coalesce((select d.osirela || '/' || d.ico_sporne || '/' || (d.kategorie_vychozi = :'k_nealko') || '/' || d.nazev || '/' || d.pocet
+                   from public.kategorie_dodavatelu(:'firma') d where d.klic = 'ico:22222227'), '(nic)'),
+  coalesce((select d.osirela || '/' || d.ico_sporne || '/' || (d.kategorie_vychozi = :'k_nealko') || '/' || d.nazev || '/' || d.pocet
+              from public.kategorie_dodavatelu(:'firma') d where d.klic = 'ico:22222227'), '(nic)')
+    = 'true/true/true/Krok115 Alfa Trade s.r.o./0');
+select pg_temp.check('přehled dodavatelů: běžní dodavatelé osiřelí nejsou',
+  coalesce((select bool_and(not d.osirela) from public.kategorie_dodavatelu(:'firma') d
+             where d.klic in ('ico:12345679', 'nazev:krok115 pekarna novak', 'nazev:krok115 alfa trade')), false));
+select pg_temp.check('zrušení výchozí kategorie: nesmyslný klíč ani tak ne',
+  pg_temp.spadne_hlaskou(format('select public.nastavit_kategorii_dodavatele(%L, %L, null)', :'firma', 'pivovar'),
+    '23514', 'Neplatný klíč'));
+select pg_temp.check('majitelka zruší výchozí kategorii u IČO, které se mezitím stalo sporným',
+  pg_temp.projde(format('select public.nastavit_kategorii_dodavatele(%L, %L, null)', :'firma', 'ico:22222227')));
 reset role;
 select set_config('test.user_id', '', false);
+select pg_temp.check('po zrušení: osiřelé potvrzení sporného IČO je pryč, ostatní zůstala',
+  not exists (select 1 from public.dodavatel_kategorie where tenant_id = :'firma' and klic = 'ico:22222227')
+  and exists (select 1 from public.dodavatel_kategorie where tenant_id = :'firma' and klic = 'ico:12345679'));
 select pg_temp.check('pekárna zařazená, Nováková ne; sporné IČO beze změny',
   pg_temp.kat(:'f_bez1') = :'k_potraviny' || '/' || :'k_potraviny'
   and pg_temp.kat(:'f_bez2') = :'k_potraviny' || '/' || :'k_potraviny'
   and pg_temp.kat(:'f_bez3') = '-/-'
   and pg_temp.kat(:'f_s1') = '-/-' and pg_temp.kat(:'f_s2') = '-/' || :'k_nealko'
   and pg_temp.kat(:'f_c1') = '-/-' and pg_temp.kat(:'f_c2') = '-/-');
+
+-- Hromadné zařazení bere jen faktury, které se v nákladech počítají nebo
+-- čekají jen na DUZP — tatáž definice jako přehled nákladů. Mlékárna bez
+-- IČO: 2 obyčejné faktury, k tomu doklady ke kontrole (stav i příznak),
+-- upomínka, duplicity (předpona i příznak), archiv, Ke schválení a
+-- Odmítnuto. Dodavatel dokladu ke kontrole může být přečtený špatně.
+set role authenticated;
+select set_config('test.user_id', :'maj', false);
+select pg_temp.check('příprava: majitelka potvrdí mlékárnu bez IČO → Potraviny',
+  pg_temp.projde(format('select public.nastavit_kategorii_dodavatele(%L, %L, %L)', :'firma', 'nazev:krok115 mlekarna horak', :'k_potraviny')));
+reset role;
+select set_config('test.user_id', '', false);
+select pg_temp.faktura(:'firma', 'Krok115 Mlékárna Horák s.r.o.', null, 'K115-M1') as f_m1 \gset
+select pg_temp.faktura(:'firma', 'Krok115 Mlékárna Horák', null, 'K115-M2', 100000, 'CZK', '2026-10-05') as f_m2 \gset
+select pg_temp.faktura(:'firma', 'Krok115 Mlékárna Horák s.r.o.', null, 'K115-MK1', 100000, 'CZK', null,
+  'Nutná ruční kontrola (nečitelný doklad)') as f_mk1 \gset
+select pg_temp.faktura(:'firma', 'Krok115 Mlékárna Horák s.r.o.', null, 'K115-MK2') as f_mk2 \gset
+select pg_temp.faktura(:'firma', 'Krok115 Mlékárna Horák s.r.o.', null, 'K115-MU1', 100000, 'CZK', null,
+  'Upomínka - zkontrolovat') as f_mu1 \gset
+select pg_temp.faktura(:'firma', 'Krok115 Mlékárna Horák s.r.o.', null, 'K115-MD1', 100000, 'CZK', null,
+  'Duplicitní - zkontrolovat (Ke kontrole úhrady)') as f_md1 \gset
+select pg_temp.faktura(:'firma', 'Krok115 Mlékárna Horák s.r.o.', null, 'K115-MD2') as f_md2 \gset
+select pg_temp.faktura(:'firma', 'Krok115 Mlékárna Horák s.r.o.', null, 'K115-MA1') as f_ma1 \gset
+select pg_temp.faktura(:'firma', 'Krok115 Mlékárna Horák s.r.o.', null, 'K115-MS1', 100000, 'CZK', null,
+  'Ke schválení') as f_ms1 \gset
+select pg_temp.faktura(:'firma', 'Krok115 Mlékárna Horák s.r.o.', null, 'K115-MO1', 100000, 'CZK', null,
+  'Odmítnuto') as f_mo1 \gset
+update public.faktury set ke_kontrole = true where id = :'f_mk2';
+update public.faktury set duplicita = true where id = :'f_md2';
+update public.faktury set archivovano = true where id = :'f_ma1';
+
+set role authenticated;
+select set_config('test.user_id', :'cte_fak', false);
+select pg_temp.check('přehled dodavatelů: mlékárna — 10 faktur, k zařazení jen 2 obyčejné, obě s návrhem — naměřeno: '
+    || coalesce((select d.pocet || '/' || d.bez_kategorie || '/' || d.s_navrhem
+                   from public.kategorie_dodavatelu(:'firma') d where d.klic = 'nazev:krok115 mlekarna horak'), '(nic)'),
+  coalesce((select d.pocet || '/' || d.bez_kategorie || '/' || d.s_navrhem
+              from public.kategorie_dodavatelu(:'firma') d where d.klic = 'nazev:krok115 mlekarna horak'), '(nic)')
+    = '10/2/2');
+-- Otisk sady, kterou majitelka viděla (M1, M2). Pak se sada změní při
+-- stejném počtu: M1 zařadí ručně správce Faktur, přibude M3.
+select set_config('test.user_id', :'maj', false);
+select pg_temp.otisk(:'firma', 'nazev:krok115 mlekarna horak') as otisk_m \gset
+select set_config('test.user_id', :'spr_fak', false);
+select pg_temp.check('příprava: správce Faktur zařadí M1 ručně do Ostatní',
+  pg_temp.projde(format('select public.nastavit_kategorii_faktury(%L, %L, %L)', :'firma', :'f_m1', :'k_ostatni')));
+reset role;
+select set_config('test.user_id', '', false);
+select pg_temp.faktura(:'firma', 'Krok115 Mlékárna Horák', null, 'K115-M3') as f_m3 \gset
+set role authenticated;
+select set_config('test.user_id', :'maj', false);
+select pg_temp.check('hromadné zařazení: stejný počet, jiná sada než suchý běh nic nezapíše',
+  pg_temp.spadne_hlaskou(format('select public.zaradit_faktury_dodavatele(%L, %L, 2, %L)', :'firma', 'nazev:krok115 mlekarna horak',
+    :'otisk_m'), '23514', 'mezitím změnily'));
+reset role;
+select pg_temp.check('po odmítnutém zařazení: M2 a M3 dál bez kategorie',
+  pg_temp.kat(:'f_m2') = '-/' || :'k_potraviny' and pg_temp.kat(:'f_m3') = '-/' || :'k_potraviny');
+set role authenticated;
+select set_config('test.user_id', :'maj', false);
+select pg_temp.check('hromadné zařazení mlékárny s novým otiskem: zařazeny 2',
+  pg_temp.cislo(format('select public.zaradit_faktury_dodavatele(%L, %L, 2, %L)', :'firma', 'nazev:krok115 mlekarna horak',
+    pg_temp.otisk(:'firma', 'nazev:krok115 mlekarna horak'))) = 2);
+reset role;
+select set_config('test.user_id', '', false);
+select pg_temp.check('hromadné zařazení: doklady ke kontrole, upomínka, duplicity, archiv, Ke schválení a Odmítnuto bez kategorie; ručně zařazená beze změny — zařazené mimo M2 a M3: '
+    || coalesce((select string_agg(f.cislo_faktury, ',' order by f.cislo_faktury) from public.faktury f
+                  where f.id in (:'f_mk1', :'f_mk2', :'f_mu1', :'f_md1', :'f_md2', :'f_ma1', :'f_ms1', :'f_mo1')
+                    and f.kategorie is not null), 'žádné'),
+  pg_temp.kat(:'f_m2') = :'k_potraviny' || '/' || :'k_potraviny'
+  and pg_temp.kat(:'f_m3') = :'k_potraviny' || '/' || :'k_potraviny'
+  and pg_temp.kat(:'f_m1') = :'k_ostatni' || '/' || :'k_potraviny'
+  and (select count(*) from public.faktury
+        where id in (:'f_mk1', :'f_mk2', :'f_mu1', :'f_md1', :'f_md2', :'f_ma1', :'f_ms1', :'f_mo1')
+          and kategorie is null) = 8);
 
 
 \echo ''
@@ -1088,9 +1224,20 @@ select pg_temp.check('kategorii, kterou má dodavatel jako výchozí, nejde smaz
   pg_temp.spadne_hlaskou(format('delete from public.nakladove_kategorie where id = %L', :'k_obaly'), '23503', ''));
 select pg_temp.check('použitou kategorii jde vypnout: Pivo',
   pg_temp.zmeneno(format('update public.nakladove_kategorie set aktivni = false where id = %L', :'k_pivo')) = 1);
+-- Formulář nabízí kategorii, kterou faktura nebo dodavatel drží, i když je
+-- vypnutá („Pivo (vypnutá)") — uložení beze změny nesmí spadnout ani
+-- kategorii zrušit.
+select set_config('test.user_id', :'spr_fak', false);
+select pg_temp.check('faktura s vypnutou kategorií: uložení beze změny projde',
+  pg_temp.projde(format('select public.nastavit_kategorii_faktury(%L, %L, %L)', :'firma', :'f_p1', :'k_pivo')));
+select set_config('test.user_id', :'maj', false);
+select pg_temp.check('dodavatel s vypnutou výchozí kategorií: uložení beze změny projde',
+  pg_temp.projde(format('select public.nastavit_kategorii_dodavatele(%L, %L, %L)', :'firma', 'ico:12345679', :'k_pivo')));
 reset role;
-select pg_temp.check('vypnutou kategorii staré faktury drží',
-  pg_temp.kat(:'f_p1') = :'k_pivo' || '/-');
+select pg_temp.check('vypnutou kategorii staré faktury drží — i po uložení beze změny; výchozí kategorie pivovaru zůstala',
+  pg_temp.kat(:'f_p1') = :'k_pivo' || '/-'
+  and exists (select 1 from public.dodavatel_kategorie
+               where tenant_id = :'firma' and klic = 'ico:12345679' and kategorie = :'k_pivo'));
 set role service_role;
 select pg_temp.faktura(:'firma', 'Krok115 Pivovar s.r.o.', '12345679', 'K115-PV6') as f_p6 \gset
 reset role;
@@ -1115,13 +1262,17 @@ select pg_temp.check('služba: faktury firmy bez číselníku bez kategorie i n�
       and kategorie is null and kategorie_navrh is null) = 2);
 
 -- Chyba při hledání návrhu (tabulka výchozích kategorií chvíli chybí):
--- faktura se uloží bez návrhu, vložení nespadne.
+-- faktura se uloží bez návrhu, vložení nespadne. Výsledek se jen uloží
+-- a vyhodnotí až po přejmenování zpět — selhaná kontrola by jinak nechala
+-- tabulku přejmenovanou ve sdílené databázi CI a shodila cizí scénáře.
 alter table public.dodavatel_kategorie rename to dodavatel_kategorie_k115;
 set role service_role;
-select pg_temp.check('služba: chyba návrhu vložení neshodí',
-  pg_temp.projde(format('select pg_temp.faktura(%L, %L, null, %L)', :'firma', 'Krok115 Pekárna Novák', 'K115-CH1')));
+select pg_temp.projde(format('select pg_temp.faktura(%L, %L, null, %L)', :'firma', 'Krok115 Pekárna Novák', 'K115-CH1'))
+  as chyba_navrhu_proslo \gset
 reset role;
 alter table public.dodavatel_kategorie_k115 rename to dodavatel_kategorie;
+select pg_temp.check('služba: chyba návrhu vložení neshodí',
+  :'chyba_navrhu_proslo'::boolean);
 select pg_temp.check('tabulka výchozích kategorií je zpátky',
   to_regclass('public.dodavatel_kategorie') is not null and to_regclass('public.dodavatel_kategorie_k115') is null);
 select pg_temp.check('faktura vložená při chybě: bez návrhu',
@@ -1203,7 +1354,7 @@ select pg_temp.check('RPC: přihlášený spustí, anonym ne',
        'public.nastavit_kategorii_faktury(uuid, uuid, uuid)',
        'public.smi_potvrdit_kategorii_dodavatele(uuid)',
        'public.nastavit_kategorii_dodavatele(uuid, text, uuid)',
-       'public.zaradit_faktury_dodavatele(uuid, text, integer)',
+       'public.zaradit_faktury_dodavatele(uuid, text, integer, text)',
        'public.kategorie_dodavatelu(uuid)',
        'public.naklady_podle_kategorie(uuid, date, date)',
        'public.faktury_nakladu(uuid, date, date, uuid)']) f));
@@ -1221,8 +1372,11 @@ select pg_temp.check('vnitřní funkce přihlášený ani služba přímo nespus
        'app.dodavatel_klic(uuid, text, text)',
        'app.dodavatel_ico_sporne(uuid, text, text)',
        'app.dodavatel_ico_firmy(uuid)',
-       'app.dodavatel_klic_chyba(uuid, text)',
+       'app.dodavatel_klic_chyba(uuid, text, boolean)',
        'app.faktury_dodavatele_bez_kategorie(uuid, text)',
+       'app.naklady_oddil(boolean, boolean, text, boolean, date)',
+       'app.faktura_k_hromadnemu_zarazeni(boolean, boolean, text, boolean, date, uuid)',
+       'app.otisk_faktur(uuid[])',
        'app.nakladove_kategorie_zaklad(uuid)',
        'app.naklady_faktury(uuid, date, date)',
        'app.naklady_pristup(uuid, date, date)',
@@ -1234,10 +1388,6 @@ select pg_temp.check('spouště faktury: hlídač s právy volajícího, návrh 
   and (select string_agg(tgname || ':' || tgtype, ',' order by tgname) from pg_trigger
         where tgrelid = 'public.faktury'::regclass and tgname in ('trg_faktury_kategorie_hlida', 'trg_faktury_kategorie_navrh'))
       = 'trg_faktury_kategorie_hlida:7,trg_faktury_kategorie_navrh:7');
-select pg_temp.check('pořadí spouští při vložení: brána, hlídač úhrady, hlídač kategorie, návrh, duplicita',
-  (select string_agg(tgname, ',' order by tgname) from pg_trigger
-    where tgrelid = 'public.faktury'::regclass and not tgisinternal and (tgtype & 2) = 2 and (tgtype & 4) = 4)
-    = 'trg_faktury_brana,trg_faktury_hlida_uhradu,trg_faktury_kategorie_hlida,trg_faktury_kategorie_navrh,trg_faktury_oznacit_duplicitu');
 select pg_temp.check('nová firma: spoušť výchozí sady AFTER INSERT na tenants',
   exists (select 1 from pg_trigger
            where tgrelid = 'public.tenants'::regclass and tgname = 'trg_nakladove_kategorie_nova_firma'

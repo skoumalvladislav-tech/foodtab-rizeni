@@ -44,12 +44,18 @@
 -- jako platneIco v lib/faktury-prijem-kontrola.ts). Cokoli jiného = NULL
 -- („IČO nemáme"), nikdy chyba: funkce stojí ve výrazovém indexu faktur
 -- a ve spoušti vložení, výjimka by shodila příjem faktur.
+--
+-- Mezery jsou VÝSLOVNÝ výčet (i pevná mezera U+00A0 z Wordu nebo webu),
+-- ne [[:space:]] — to podle nastavení databáze pevnou mezeru nebere,
+-- kdežto \s v JS ano, a obrazovka by pak ukazovala jiné IČO, než jaké
+-- platí v databázi. Tentýž text jako BILE_ZNAKY v
+-- lib/dodavatel-normalizace.ts (test porovnává text).
 create function app.dodavatel_normalizovat_ico(p_ico text)
 returns text
 language plpgsql immutable set search_path = ''
 as $$
 declare
-  v        text := regexp_replace(coalesce(p_ico, ''), '[[:space:]]+', '', 'g');
+  v        text := regexp_replace(coalesce(p_ico, ''), '[\t\n\v\f\r \u0085\u00a0\u1680\u180e\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+', '', 'g');
   v_soucet integer := 0;
   i        integer;
 begin
@@ -451,6 +457,57 @@ create trigger trg_faktury_kategorie_navrh
 -- dotazu), právo ověřují samy. Stav převodu Faktur hlídá spoušť
 -- trg_faktury_brana (zápis do faktur mimo stav 'dokonceno' odmítne).
 
+-- Do kterého oddílu přehledu nákladů faktura patří — JEDNA definice pro
+-- přehled nákladů (app.naklady_faktury) i hromadné zařazení
+-- (app.faktura_k_hromadnemu_zarazeni), ať se číslo na tlačítku „Zařadit"
+-- a „Nezařazeno" v přehledu nerozejdou:
+--   NULL          do nákladů vůbec nepatří: archiv, duplicita (příznak
+--                 i předpona stavu), 'Ke schválení', 'Odmítnuto';
+--   'upominka'    stav 'Upomínka…' — ukázat zvlášť (otázka 105);
+--   'ke_kontrole' příznak ke_kontrole nebo stav 'Nutná ruční kontrola…';
+--   'bez_duzp'    bez DUZP;
+--   'naklad'      ostatní.
+create function app.naklady_oddil(p_archivovano boolean, p_duplicita boolean, p_stav text,
+                                  p_ke_kontrole boolean, p_duzp date)
+returns text
+language sql immutable set search_path = ''
+as $$
+  select case
+           when coalesce(p_archivovano, false)
+             or coalesce(p_duplicita, false)
+             or coalesce(p_stav, '') ilike 'Duplicitní%'
+             or coalesce(p_stav, '') in ('Ke schválení', 'Odmítnuto') then null
+           when coalesce(p_stav, '') ilike 'Upomínka%' then 'upominka'
+           when coalesce(p_ke_kontrole, false) or coalesce(p_stav, '') ilike 'Nutná ruční kontrola%' then 'ke_kontrole'
+           when p_duzp is null then 'bez_duzp'
+           else 'naklad'
+         end
+$$;
+
+-- Smí se faktura zařadit hromadně (suchý běh a tlačítko u dodavatele)?
+-- Jen bez kategorie a jen ta, která se v nákladech počítá nebo čeká jen
+-- na DUZP. Doklad ke kontrole ne (dodavatel může být přečtený špatně
+-- a přečte se znovu), upomínka, duplicita, archiv, 'Ke schválení'
+-- ani 'Odmítnuto' ne.
+create function app.faktura_k_hromadnemu_zarazeni(p_archivovano boolean, p_duplicita boolean, p_stav text,
+                                                  p_ke_kontrole boolean, p_duzp date, p_kategorie uuid)
+returns boolean
+language sql immutable set search_path = ''
+as $$
+  select p_kategorie is null
+     and coalesce(app.naklady_oddil(p_archivovano, p_duplicita, p_stav, p_ke_kontrole, p_duzp) in ('naklad', 'bez_duzp'), false)
+$$;
+
+-- Otisk sady faktur ze suchého běhu. Tlačítko „Zařadit" pošle otisk sady,
+-- kterou člověk viděl, a zařazení zapíše jen při shodě — stejný počet
+-- nestačí (jedna faktura mohla mezitím ubýt a jiná přibýt).
+create function app.otisk_faktur(p_ids uuid[])
+returns text
+language sql immutable set search_path = ''
+as $$
+  select md5(coalesce((select string_agg(i::text, ',' order by i) from unnest(p_ids) as i), ''))
+$$;
+
 -- Ruční zařazení jedné faktury (nebo zrušení zařazení: p_kategorie NULL).
 -- Smí správce Faktur za celou firmu (jako ostatní úpravy faktury).
 -- Audit zapíše spoušť trg_audit_faktury_zmena (kategorie před a po).
@@ -473,13 +530,16 @@ begin
   if not found then
     raise exception 'Faktura nepatří této firmě.' using errcode = 'check_violation';
   end if;
+  -- Beze změny = nic. Před kontrolou aktivity: faktura, která drží mezitím
+  -- vypnutou kategorii, se dá uložit beze změny (formulář ji nabízí jako
+  -- „vypnutá") a nespadne ani nepřijde o kategorii.
+  if v_puvodni is not distinct from p_kategorie then
+    return;
+  end if;
   if p_kategorie is not null and not exists (
        select 1 from public.nakladove_kategorie k
         where k.id = p_kategorie and k.tenant_id = p_tenant and k.aktivni) then
     raise exception 'Kategorie nepatří této firmě nebo je vypnutá.' using errcode = 'check_violation';
-  end if;
-  if v_puvodni is not distinct from p_kategorie then
-    return;
   end if;
   update public.faktury f set kategorie = p_kategorie
    where f.id = p_faktura and f.tenant_id = p_tenant;
@@ -488,7 +548,9 @@ $$;
 
 -- Je klíč dodavatele použitelný pro výchozí kategorii? NULL = ano,
 -- jinak hláška proč ne (vlastní IČO, sporné IČO, nesmyslný klíč).
-create function app.dodavatel_klic_chyba(p_tenant uuid, p_klic text)
+-- p_jen_tvar = jen tvar klíče (pro ZRUŠENÍ výchozí kategorie): potvrzení,
+-- jehož IČO se mezitím stalo sporným nebo vlastním, musí jít zrušit.
+create function app.dodavatel_klic_chyba(p_tenant uuid, p_klic text, p_jen_tvar boolean default false)
 returns text
 language plpgsql stable security definer set search_path = ''
 as $$
@@ -499,6 +561,9 @@ begin
     v_ico := app.dodavatel_normalizovat_ico(substr(p_klic, 5));
     if v_ico is null or 'ico:' || v_ico <> p_klic then
       return 'Neplatné IČO dodavatele.';
+    end if;
+    if p_jen_tvar then
+      return null;
     end if;
     if v_ico = app.dodavatel_ico_firmy(p_tenant) then
       return 'To je IČO vaší firmy — dodavatele podle něj poznat nejde. Kategorii nastavte u jednotlivých faktur.';
@@ -533,6 +598,10 @@ $$;
 -- Potvrzení (nebo zrušení: p_kategorie NULL) výchozí kategorie dodavatele.
 -- Mění JEN budoucí návrhy; existující faktury nezařadí (na to je
 -- zaradit_faktury_dodavatele se suchým během).
+--
+-- Zrušení ověří jen tvar klíče: vlastní ani sporné IČO zrušení nebrání
+-- (potvrzení pod IČO, které se mezitím stalo sporným, by jinak nešlo
+-- smazat a po zmizení druhého názvu by se tiše zase navrhovalo).
 create function app.nastavit_kategorii_dodavatele(p_tenant uuid, p_klic text, p_kategorie uuid)
 returns void
 language plpgsql security definer set search_path = ''
@@ -544,12 +613,18 @@ begin
   if not app.smi_potvrdit_kategorii_dodavatele(p_tenant) then
     raise exception 'Výchozí kategorii dodavatele potvrzuje majitel.' using errcode = 'insufficient_privilege';
   end if;
-  v_chyba := app.dodavatel_klic_chyba(p_tenant, p_klic);
+  v_chyba := app.dodavatel_klic_chyba(p_tenant, p_klic, p_kategorie is null);
   if v_chyba is not null then
     raise exception '%', v_chyba using errcode = 'check_violation';
   end if;
   if p_kategorie is null then
     delete from public.dodavatel_kategorie d where d.tenant_id = p_tenant and d.klic = p_klic;
+    return;
+  end if;
+  -- Beze změny = nic (i když je kategorie mezitím vypnutá — formulář ji
+  -- nabízí jako „vypnutá" a uložení beze změny nesmí spadnout).
+  if exists (select 1 from public.dodavatel_kategorie d
+              where d.tenant_id = p_tenant and d.klic = p_klic and d.kategorie = p_kategorie) then
     return;
   end if;
   if not exists (select 1 from public.nakladove_kategorie k
@@ -566,9 +641,10 @@ begin
 end
 $$;
 
--- Faktury dodavatele (klíč) BEZ kategorie — jedna definice pro suchý běh
--- (přehled dodavatelů) i zařazení. Klíč se počítá jednou za dvojici
--- (IČO, název), ne za fakturu.
+-- Faktury dodavatele (klíč) k hromadnému zařazení — jedna definice pro
+-- zařazení; suchý běh v přehledu dodavatelů počítá tutéž podmínku
+-- (app.faktura_k_hromadnemu_zarazeni) a tentýž otisk. Klíč se počítá
+-- jednou za dvojici (IČO, název), ne za fakturu.
 create function app.faktury_dodavatele_bez_kategorie(p_tenant uuid, p_klic text)
 returns setof uuid
 language sql stable security definer set search_path = ''
@@ -585,14 +661,15 @@ as $$
     join paru pa on pa.dodavatel = f.dodavatel
                 and pa.dodavatel_ico is not distinct from f.dodavatel_ico
    where f.tenant_id = p_tenant
-     and f.kategorie is null
+     and app.faktura_k_hromadnemu_zarazeni(f.archivovano, f.duplicita, f.stav, f.ke_kontrole, f.duzp, f.kategorie)
 $$;
 
 -- Zařazení existujících faktur dodavatele do jeho potvrzené výchozí
--- kategorie. Kategorii bere z dodavatel_kategorie (ne od volajícího);
--- p_pocet = počet ze suchého běhu, který člověk viděl — když se mezitím
--- změnil, nic se nezapíše. Faktury, které už kategorii mají, se nemění.
-create function app.zaradit_faktury_dodavatele(p_tenant uuid, p_klic text, p_pocet integer)
+-- kategorie. Kategorii bere z dodavatel_kategorie (ne od volajícího).
+-- p_pocet a p_otisk = počet a otisk sady ze suchého běhu, kterou člověk
+-- viděl — když se sada mezitím změnila (i při stejném počtu), nic se
+-- nezapíše. Faktury, které už kategorii mají, se nemění.
+create function app.zaradit_faktury_dodavatele(p_tenant uuid, p_klic text, p_pocet integer, p_otisk text)
 returns integer
 language plpgsql security definer set search_path = ''
 as $$
@@ -615,8 +692,9 @@ begin
 
   select coalesce(array_agg(x.id order by x.id), '{}') into v_ids
     from app.faktury_dodavatele_bez_kategorie(p_tenant, p_klic) as x(id);
-  if cardinality(v_ids) is distinct from p_pocet then
-    raise exception 'Počet faktur k zařazení se mezitím změnil (teď %). Načtěte stránku znovu.', cardinality(v_ids)
+  if cardinality(v_ids) is distinct from p_pocet
+     or app.otisk_faktur(v_ids) is distinct from p_otisk then
+    raise exception 'Faktury k zařazení se mezitím změnily (teď %). Načtěte stránku znovu.', cardinality(v_ids)
       using errcode = 'check_violation';
   end if;
 
@@ -643,14 +721,22 @@ $$;
 -- ---------------------------------------------------------------------
 
 -- Dodavatelé firmy pro hromadné potvrzení: klíč, nejčastější název,
--- IČO a jeho upozornění, počty (bez kategorie = suchý běh zařazení),
--- potvrzená výchozí kategorie a nejčastější kategorie z historie.
--- Řádek s klíčem NULL = doklady bez názvu i IČO (nejde potvrdit).
+-- IČO a jeho upozornění, počty, potvrzená výchozí kategorie a nejčastější
+-- kategorie z historie. bez_kategorie, s_navrhem a otisk = suchý běh
+-- zařazení: jen faktury, které by tlačítko „Zařadit" opravdu zařadilo
+-- (app.faktura_k_hromadnemu_zarazeni — bez dokladů ke kontrole, upomínek,
+-- duplicit, archivu, 'Ke schválení' a 'Odmítnuto'). Řádek s klíčem NULL
+-- = doklady bez názvu i IČO (nejde potvrdit).
+--
+-- Osiřelé potvrzení (osirela): výchozí kategorie, jejíž klíč dnes žádná
+-- faktura nemá — IČO se mezitím stalo sporným nebo vlastním, nebo
+-- dodavatel už faktury nemá. Dnes nic nenavrhne, ale kdyby se klíč znovu
+-- objevil, začne se navrhovat — proto je vidět a jde zrušit.
 create function app.kategorie_dodavatelu(p_tenant uuid)
 returns table (klic text, nazev text, ico text, ico_vlastni boolean, ico_sporne boolean,
                pocet integer, bez_kategorie integer, s_navrhem integer,
                kategorie_vychozi uuid, kategorie_historie uuid, historie_pocet integer,
-               posledni timestamptz)
+               posledni timestamptz, otisk text, osirela boolean)
 language plpgsql stable security definer set search_path = ''
 as $$
 declare
@@ -672,8 +758,10 @@ begin
              where f.tenant_id = p_tenant) p
   ),
   radky as (
-    select pa.k, pa.ico_n, f.dodavatel as nazev_f, f.kategorie as kat, f.kategorie_navrh as navrh,
-           f.prijato_kdy as prijato
+    select pa.k, pa.ico_n, f.id as id_f, f.dodavatel as nazev_f, f.kategorie as kat, f.kategorie_navrh as navrh,
+           f.prijato_kdy as prijato,
+           app.faktura_k_hromadnemu_zarazeni(f.archivovano, f.duplicita, f.stav, f.ke_kontrole, f.duzp, f.kategorie)
+             as k_zarazeni
       from public.faktury f
       join paru pa on pa.nazev_raw = f.dodavatel
                   and pa.ico_raw is not distinct from f.dodavatel_ico
@@ -685,9 +773,10 @@ begin
            max(r.ico_n) as ico_s,
            coalesce(bool_or(r.ico_n = v_vlastni), false) as vlastni_s,
            count(*)::integer as pocet_s,
-           (count(*) filter (where r.kat is null))::integer as bez_s,
-           (count(*) filter (where r.kat is null and r.navrh is not null))::integer as navrh_s,
-           max(r.prijato) as posledni_s
+           (count(*) filter (where r.k_zarazeni))::integer as bez_s,
+           (count(*) filter (where r.k_zarazeni and r.navrh is not null))::integer as navrh_s,
+           max(r.prijato) as posledni_s,
+           app.otisk_faktur(array_agg(r.id_f) filter (where r.k_zarazeni)) as otisk_s
       from radky r
      group by r.k
   ),
@@ -697,6 +786,13 @@ begin
      where r.kat is not null
      group by r.k, r.kat
      order by r.k, count(*) desc, r.kat
+  ),
+  osirele as (
+    select d.klic as k, d.kategorie as kat,
+           case when d.klic like 'ico:%' then substr(d.klic, 5) end as ico_o
+      from public.dodavatel_kategorie d
+     where d.tenant_id = p_tenant
+       and not exists (select 1 from souhrn s where s.k = d.klic)
   )
   select s.k,
          s.nazev_s,
@@ -710,18 +806,41 @@ begin
          d.kategorie,
          h.kat,
          coalesce(h.n, 0),
-         s.posledni_s
+         s.posledni_s,
+         s.otisk_s,
+         false
     from souhrn s
     left join public.dodavatel_kategorie d on d.tenant_id = p_tenant and d.klic = s.k
     left join historie h on h.k is not distinct from s.k
-   order by s.pocet_s desc, s.nazev_s;
+  union all
+  select o.k,
+         -- Název pro obrazovku: nejčastější název faktur pod tím IČO, u
+         -- klíče podle názvu normalizovaný název.
+         coalesce((select mode() within group (order by r.nazev_f) from radky r where r.ico_n = o.ico_o),
+                  case when o.k like 'nazev:%' then substr(o.k, 7) end),
+         o.ico_o,
+         coalesce(o.ico_o = v_vlastni, false),
+         coalesce(o.ico_o is not null and app.dodavatel_ico_sporne(p_tenant, o.ico_o, null), false),
+         0,
+         0,
+         0,
+         o.kat,
+         null::uuid,
+         0,
+         null::timestamptz,
+         app.otisk_faktur('{}'::uuid[]),
+         true
+    from osirele o
+   order by 14, 6 desc, 2;
 end
 $$;
 
 -- Náklady podle kategorie za období (DUZP od–do včetně). Jen čtení.
 --
--- Vynechá: archiv, duplicity (příznak i předpona stavu), 'Ke schválení',
--- 'Odmítnuto'. Každá další faktura padne do PRÁVĚ JEDNOHO oddílu:
+-- Oddíl faktury určuje app.naklady_oddil (jedna definice i pro hromadné
+-- zařazení). Vynechá: archiv, duplicity (příznak i předpona stavu),
+-- 'Ke schválení', 'Odmítnuto'. Každá další faktura padne do PRÁVĚ
+-- JEDNOHO oddílu:
 --   'upominka'    stav 'Upomínka…' — ukázat zvlášť (otázka 105);
 --   'ke_kontrole' příznak ke_kontrole nebo stav 'Nutná ruční kontrola…'
 --                 — jen do ukazatele úplnosti;
@@ -752,12 +871,7 @@ as $$
   ),
   zaklad as (
     select f.id as id_f,
-           case
-             when f.stav ilike 'Upomínka%' then 'upominka'
-             when f.ke_kontrole or f.stav ilike 'Nutná ruční kontrola%' then 'ke_kontrole'
-             when f.duzp is null then 'bez_duzp'
-             else 'naklad'
-           end as oddil_f,
+           app.naklady_oddil(f.archivovano, f.duplicita, f.stav, f.ke_kontrole, f.duzp) as oddil_f,
            f.kategorie as kat,
            f.kategorie_navrh as navrh,
            app.mena_nebo_czk(f.mena) as mena_f,
@@ -766,14 +880,11 @@ as $$
       from public.faktury f
      cross join pasmo pa
      where f.tenant_id = p_tenant
-       and not f.archivovano
-       and not f.duplicita
-       and f.stav not ilike 'Duplicitní%'
-       and f.stav not in ('Ke schválení', 'Odmítnuto')
   )
   select z.id_f, z.oddil_f, case when z.oddil_f = 'naklad' then z.kat end, z.navrh, z.mena_f, z.castka_f
     from zaklad z
-   where z.datum_f between p_od and p_do
+   where z.oddil_f is not null
+     and z.datum_f between p_od and p_do
 $$;
 
 -- Kontrola práva a období pro oba přehledy nákladů.
@@ -837,20 +948,23 @@ $$;
 -- ---------------------------------------------------------------------
 
 revoke all on function app.nastavit_kategorii_faktury(uuid, uuid, uuid) from public, anon, authenticated, service_role;
-revoke all on function app.dodavatel_klic_chyba(uuid, text) from public, anon, authenticated, service_role;
+revoke all on function app.dodavatel_klic_chyba(uuid, text, boolean) from public, anon, authenticated, service_role;
 revoke all on function app.smi_potvrdit_kategorii_dodavatele(uuid) from public, anon, authenticated, service_role;
 revoke all on function app.nastavit_kategorii_dodavatele(uuid, text, uuid) from public, anon, authenticated, service_role;
 revoke all on function app.faktury_dodavatele_bez_kategorie(uuid, text) from public, anon, authenticated, service_role;
-revoke all on function app.zaradit_faktury_dodavatele(uuid, text, integer) from public, anon, authenticated, service_role;
+revoke all on function app.zaradit_faktury_dodavatele(uuid, text, integer, text) from public, anon, authenticated, service_role;
 revoke all on function app.kategorie_dodavatelu(uuid) from public, anon, authenticated, service_role;
 revoke all on function app.naklady_podle_kategorie(uuid, date, date) from public, anon, authenticated, service_role;
 revoke all on function app.naklady_faktury(uuid, date, date) from public, anon, authenticated, service_role;
 revoke all on function app.naklady_pristup(uuid, date, date) from public, anon, authenticated, service_role;
 revoke all on function app.faktury_nakladu(uuid, date, date, uuid) from public, anon, authenticated, service_role;
+revoke all on function app.naklady_oddil(boolean, boolean, text, boolean, date) from public, anon, authenticated, service_role;
+revoke all on function app.faktura_k_hromadnemu_zarazeni(boolean, boolean, text, boolean, date, uuid) from public, anon, authenticated, service_role;
+revoke all on function app.otisk_faktur(uuid[]) from public, anon, authenticated, service_role;
 grant execute on function app.nastavit_kategorii_faktury(uuid, uuid, uuid) to authenticated;
 grant execute on function app.smi_potvrdit_kategorii_dodavatele(uuid) to authenticated;
 grant execute on function app.nastavit_kategorii_dodavatele(uuid, text, uuid) to authenticated;
-grant execute on function app.zaradit_faktury_dodavatele(uuid, text, integer) to authenticated;
+grant execute on function app.zaradit_faktury_dodavatele(uuid, text, integer, text) to authenticated;
 grant execute on function app.kategorie_dodavatelu(uuid) to authenticated;
 grant execute on function app.naklady_podle_kategorie(uuid, date, date) to authenticated;
 grant execute on function app.faktury_nakladu(uuid, date, date, uuid) to authenticated;
@@ -876,18 +990,18 @@ as $$
   select app.nastavit_kategorii_dodavatele(p_tenant, p_klic, p_kategorie)
 $$;
 
-create function public.zaradit_faktury_dodavatele(p_tenant uuid, p_klic text, p_pocet integer)
+create function public.zaradit_faktury_dodavatele(p_tenant uuid, p_klic text, p_pocet integer, p_otisk text)
 returns integer
 language sql security invoker set search_path = ''
 as $$
-  select app.zaradit_faktury_dodavatele(p_tenant, p_klic, p_pocet)
+  select app.zaradit_faktury_dodavatele(p_tenant, p_klic, p_pocet, p_otisk)
 $$;
 
 create function public.kategorie_dodavatelu(p_tenant uuid)
 returns table (klic text, nazev text, ico text, ico_vlastni boolean, ico_sporne boolean,
                pocet integer, bez_kategorie integer, s_navrhem integer,
                kategorie_vychozi uuid, kategorie_historie uuid, historie_pocet integer,
-               posledni timestamptz)
+               posledni timestamptz, otisk text, osirela boolean)
 language sql stable security invoker set search_path = ''
 as $$
   select * from app.kategorie_dodavatelu(p_tenant)
@@ -912,14 +1026,14 @@ $$;
 revoke all on function public.nastavit_kategorii_faktury(uuid, uuid, uuid) from public, anon, authenticated, service_role;
 revoke all on function public.smi_potvrdit_kategorii_dodavatele(uuid) from public, anon, authenticated, service_role;
 revoke all on function public.nastavit_kategorii_dodavatele(uuid, text, uuid) from public, anon, authenticated, service_role;
-revoke all on function public.zaradit_faktury_dodavatele(uuid, text, integer) from public, anon, authenticated, service_role;
+revoke all on function public.zaradit_faktury_dodavatele(uuid, text, integer, text) from public, anon, authenticated, service_role;
 revoke all on function public.kategorie_dodavatelu(uuid) from public, anon, authenticated, service_role;
 revoke all on function public.naklady_podle_kategorie(uuid, date, date) from public, anon, authenticated, service_role;
 revoke all on function public.faktury_nakladu(uuid, date, date, uuid) from public, anon, authenticated, service_role;
 grant execute on function public.nastavit_kategorii_faktury(uuid, uuid, uuid) to authenticated;
 grant execute on function public.smi_potvrdit_kategorii_dodavatele(uuid) to authenticated;
 grant execute on function public.nastavit_kategorii_dodavatele(uuid, text, uuid) to authenticated;
-grant execute on function public.zaradit_faktury_dodavatele(uuid, text, integer) to authenticated;
+grant execute on function public.zaradit_faktury_dodavatele(uuid, text, integer, text) to authenticated;
 grant execute on function public.kategorie_dodavatelu(uuid) to authenticated;
 grant execute on function public.naklady_podle_kategorie(uuid, date, date) to authenticated;
 grant execute on function public.faktury_nakladu(uuid, date, date, uuid) to authenticated;

@@ -33,12 +33,23 @@ export const VZOR_PRAVNI_FORMY = `(( |^)(${PRAVNI_FORMY.join('|')}))+$`
 const PRAVNI_FORMA_NA_KONCI = new RegExp(VZOR_PRAVNI_FORMY)
 
 /**
+ * Mezery, které se z IČO vyhodí — VÝSLOVNÝ výčet, tentýž text jako
+ * v app.dodavatel_normalizovat_ico (test porovnává text). Ne `\s`
+ * a v databázi ne `[[:space:]]`: ty se liší (pevná mezera U+00A0 z Wordu
+ * nebo webu je v JS mezera, v databázi podle jejího nastavení ne)
+ * a obrazovka by pak ukazovala jiné IČO, než jaké platí v databázi.
+ */
+export const BILE_ZNAKY = '[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u180e\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]+'
+
+const BILE_ZNAKY_VSECHNY = new RegExp(BILE_ZNAKY, 'g')
+
+/**
  * IČO na porovnání: bez mezer a předpony CZ, doplněné nulami na osm
  * číslic, s platnou kontrolní číslicí. Jinak `null` („IČO nemáme").
  */
 export function normalizovatIcoDodavatele(ico: string | null | undefined): string | null {
   if (typeof ico !== 'string') return null
-  let s = ico.replace(/\s+/g, '')
+  let s = ico.replace(BILE_ZNAKY_VSECHNY, '')
   if (s.slice(0, 2).toUpperCase() === 'CZ') s = s.slice(2)
   if (!/^\d{1,8}$/.test(s)) return null
   const c = s.padStart(8, '0')
