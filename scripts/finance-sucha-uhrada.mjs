@@ -24,7 +24,11 @@
  * samotný objekt, [{"export": …}], {"rows": [{"export": …}]}, `export`
  * jako řetězec s JSON, s BOM nebo s textem okolo (výpis psql). Cokoli
  * jiného — jiný druh, verze, neznámá skupina, částka, která není celé
- * číslo — odmítne nahlas a nic nezapíše.
+ * číslo, export s hláškou místo dat (dotaz bez vybrané firmy) nebo
+ * s jinou než jednou firmou — odmítne nahlas a nic nezapíše.
+ *
+ * Hlášení obsahuje ostrá data jedné firmy (dodavatelé, čísla faktur, VS,
+ * částky) — patří jen do soukromého repozitáře, nikam dál.
  */
 
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
@@ -35,6 +39,8 @@ import {
   DUVODY_UKLIDU,
   NAZVY_SKUPIN_UKLIDU,
   NEJVIC_NAJEDNOU,
+  POZNAMKA_BEZ_MENY,
+  PRAVDEPODOBNE_KAM,
   SKUPINY_UKLIDU,
   castkaSMenou,
   davkyJistych,
@@ -152,7 +158,15 @@ export function nacistExport(text) {
   const e = rozbal(surovy)
   if (e.druh !== DRUH) throw new Error(`Jiný druh exportu: ${JSON.stringify(e.druh)} (čekal jsem ${DRUH}).`)
   if (Number(e.verze) !== VERZE) throw new Error(`Neznámá verze exportu ${JSON.stringify(e.verze)} — skript umí verzi ${VERZE}.`)
+  // Dotaz bez vybrané firmy (nebo s firmou, která v databázi není) vrátí
+  // místo dat jen hlášku — a hlášení z něj nevznikne.
+  if (e.chyba != null) throw new Error(`Čtecí dotaz nevrátil data: ${String(e.chyba)}`)
   if (!Array.isArray(e.firmy)) throw new Error('V exportu chybí seznam firem.')
+  // Hlášení je vždy za JEDNU firmu: v souboru v repozitáři nesmí skončit
+  // faktury jiných firem (dotaz z docs jinou podobu nevydá).
+  if (e.firmy.length !== 1) {
+    throw new Error(`Export má mít právě jednu firmu, je jich ${e.firmy.length} — pusťte čtecí dotaz s vybranou firmou (foodtab.uklid_faktur_firma). Nic se nezapsalo.`)
+  }
   const firmy = e.firmy.map((f, i) => {
     if (!f || typeof f !== 'object') throw new Error(`Firma ${i + 1}: není objekt.`)
     const nazev = f.nazev == null ? `(firma ${i + 1})` : String(f.nazev)
@@ -250,8 +264,7 @@ function sekceFirmy(f, datum) {
     }
   }
   out.push(...tabulka(['Skupina', 'Faktur', 'Měna', 'Částka faktur', 'Zbývá zaplatit'], souhrn))
-  out.push('Částky jsou v měně faktury; faktury bez měny se sčítají zvlášť (pro párování se berou jako Kč, '
-    + 'jistou shodu ale nikdy nemají).', '')
+  out.push(POZNAMKA_BEZ_MENY, '')
 
   // 1. Jisté
   const jiste = r.filter((x) => x.skupina === 'jiste')
@@ -274,7 +287,8 @@ function sekceFirmy(f, datum) {
   // 2. Pravděpodobné
   const prav = r.filter((x) => x.skupina === 'pravdepodobne')
   out.push(`### 2. ${NAZVY_SKUPIN.pravdepodobne} (${prav.length})`, '')
-  out.push('Hromadně se NEoznačují — člověk je projde po jednom (Finance → Návrhy párování nebo ruční párování).', '')
+  out.push('Hromadně se NEoznačují — člověk je projde po jedné, nejlépe ve Finance → Platby → Návrhy párování. '
+    + PRAVDEPODOBNE_KAM, '')
   out.push(...tabulka(['Dodavatel', 'Číslo', 'VS', 'Zbývá', 'Splatnost', 'Návrh platby', 'Proč to není jisté', 'Kandidátů'],
     prav.map((x) => [x.dodavatel, x.cislo_faktury, x.variabilni_symbol, castkaSMenou(x.zbyva_haleru, x.mena), x.splatnost,
       platbaText(x), textDuvodu(x.duvod), String(x.pocet_kandidatu)])))

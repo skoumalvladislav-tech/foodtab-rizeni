@@ -9,7 +9,9 @@
 --      anon nic;
 --   2. suchý běh jen majitel — správce financí a faktur za celou firmu
 --      ani majitel cizí firmy ho nepustí (42501); cizí majitel vidí jen
---      svou firmu;
+--      svou firmu; druhá linie místo RLS: s pozastaveným modulem Finance
+--      a během převodu Faktur ho nepustí ani majitelka (a hromadné
+--      označení taky ne);
 --   3. roztřídění (bez okna 180 dní — faktury jsou 300 dní staré):
 --      * jisté: VS s úvodní nulou, celá částka, účet v jiném zápisu,
 --        z banky na FIREMNÍ účet bez pobočky; EUR na účet pobočky;
@@ -18,7 +20,8 @@
 --        dvě faktury se stejným VS a částkou, prázdná měna, platba mimo
 --        okno, nepotvrzený výpis, částka + účet dodavatele bez VS,
 --        částka + jméno dodavatele bez VS a účtu, zčásti zaplacená
---        (zbývá jen zbytek);
+--        (zbývá jen zbytek), platba v jiné měně se stejným VS, platba
+--        BEZ měny se stejným VS a částkou u faktury v Kč;
 --      * nezaplaceno (platba se stejným VS a částkou u CIZÍ firmy se
 --        nepočítá);
 --      * zvlášť duplicita, upomínka, mimo schválený stav, částka 0,
@@ -27,7 +30,8 @@
 --   4. čtecí dotaz z docs (kopie mezi značkami — shodu s docs hlídá
 --      scripts/finance-sucha-uhrada.test.mjs): kontrola schématu hlásí
 --      PŘIPRAVENO / CHYBÍ, suchý běh dá nad týmiž daty totéž co
---      databázová funkce, filtr jedné firmy; soubor docs projde i celý
+--      databázová funkce, vždy jen vybraná firma — bez ní nebo s firmou,
+--      která není, žádná data, jen hláška; soubor docs projde i celý
 --      přes \ir;
 --   5. zkouška 10: suchý běh (funkce majitele, kopie dotazu i soubor
 --      docs) nezmění žádný řádek faktury, platby_faktury, transakce,
@@ -40,7 +44,11 @@
 --      jeden záznam o dávce v auditu; podruhé už ne;
 --   7. zkouška 11: živé tvary faktur (prázdná měna, částka 0, bez
 --      splatnosti, ruční kontrola, duplicita, upomínka, dobropis) po
---      hromadném označení beze změny.
+--      hromadném označení beze změny;
+--   8. zkouška 11, postup docs/hlaseni/finance-faze0-zkouska-11.sql:
+--      otisk faktur (kopie mezi značkami) má všechny sloupce z 88935dc,
+--      nový sloupec ho nezmění, změna starého sloupce i posun prázdné
+--      hodnoty ano; celý soubor projde přes \ir.
 --
 -- Co tu NEJDE rozbít: opakované hledání jisté platby pod zámky
 -- a advisory zámky v hromadném označení chrání proti souběhu dvou
@@ -230,7 +238,7 @@ fak as (
          end as predem
     from public.faktury f
     cross join parametr pa
-   where (pa.firma is null or f.tenant_id = pa.firma)
+   where f.tenant_id = pa.firma
      and not f.archivovano
      and f.stav not in ('Uhrazeno', 'Ke schválení', 'Odmítnuto')
 ),
@@ -444,7 +452,16 @@ radky2 as (
     from radky r
     left join public.transakce t on t.id = r.transakce
 )
-select jsonb_build_object(
+select case
+  when pa.firma is null then jsonb_build_object(
+         'druh', 'finance-sucha-uhrada',
+         'verze', 1,
+         'chyba', 'Není vybraná firma — nastavte foodtab.uklid_faktur_firma v téže transakci (viz hlavička souboru). Bez firmy dotaz nic nevrací.')
+  when not exists (select 1 from public.tenants tn where tn.id = pa.firma) then jsonb_build_object(
+         'druh', 'finance-sucha-uhrada',
+         'verze', 1,
+         'chyba', 'Vybraná firma ' || pa.firma::text || ' v databázi není.')
+  else jsonb_build_object(
          'druh', 'finance-sucha-uhrada',
          'verze', 1,
          'vytvoreno', now(),
@@ -471,9 +488,38 @@ select jsonb_build_object(
                        where r.tenant_id = tn.id))
                   order by tn.name, tn.id)
              from public.tenants tn
-            where tn.id in (select r.tenant_id from radky2 r)), '[]'::jsonb)
-       ) as export
+            where tn.id = pa.firma), '[]'::jsonb))
+end as export
+  from parametr pa
 -- SUCHA_UHRADA_DOTAZ_KONEC
+$f$;
+
+-- Otisk faktur ze zkoušky 11 — kopie mezi značkami z docs/hlaseni/
+-- finance-faze0-zkouska-11.sql (shodu hlídá scripts/finance-sucha-uhrada.test.mjs).
+create or replace function pg_temp.k119_z11_faktury()
+returns table (faktur bigint, chybi_sloupcu bigint, navic text, otisk text)
+language sql as $f$
+-- ZKOUSKA11_OTISK_FAKTUR_ZACATEK
+with s(sloupce) as (
+  select array['id', 'tenant_id', 'prijato_kdy', 'email_odesilatel', 'email_predmet', 'dodavatel', 'dodavatel_ico',
+               'cislo_faktury', 'variabilni_symbol', 'castka_haleru', 'mena', 'datum_vystaveni', 'duzp', 'splatnost',
+               'ucet_dodavatele', 'stav', 'ke_kontrole', 'duplicita', 'archivovano', 'poznamka_kontroly',
+               'upominka_odeslana_kdy', 'vytah_textu', 'odkaz_pdf', 'odkaz_onedrive', 'priloha_cesta', 'prevedeno_kdy',
+               'vytvoreno_kdy', 'zmeneno_kdy']::text[]
+)
+select (select count(*) from public.faktury) as faktur,
+       (select count(*) from unnest(s.sloupce) x
+         where not exists (select 1 from information_schema.columns c
+                            where c.table_schema = 'public' and c.table_name = 'faktury' and c.column_name = x)) as chybi_sloupcu,
+       (select coalesce(string_agg(c.column_name::text, ', ' order by c.column_name), '')
+          from information_schema.columns c
+         where c.table_schema = 'public' and c.table_name = 'faktury' and c.column_name <> all(s.sloupce)) as navic,
+       (select md5(coalesce(string_agg(x.r::text, E'\n' order by x.id), ''))
+          from (select f.id, (select jsonb_object_agg(e.key, e.value) from jsonb_each(to_jsonb(f)) e
+                               where e.key = any(s.sloupce)) as r
+                  from public.faktury f) x) as otisk
+  from s
+-- ZKOUSKA11_OTISK_FAKTUR_KONEC
 $f$;
 
 reset role;
@@ -574,6 +620,12 @@ select pg_temp.pohyb(:'firma', :'u_firma', 88800, '', 12, '', 'banka_api', 'CZK'
 select pg_temp.faktura(:'firma', 'K119-CAS', '119014', 460000) as f_cast \gset
 select pg_temp.pohyb(:'firma', :'u_firma', 100000, '119014', 15) as t_cast1 \gset
 select pg_temp.pohyb(:'firma', :'u_firma', 360000, '119014', 30) as t_cast2 \gset
+-- Měna (otázka 111): platba v EUR se stejným VS u faktury v Kč, jiná částka;
+-- platba BEZ měny se stejným VS a celou částkou u faktury v Kč.
+select pg_temp.faktura(:'firma', 'K119-MEN', '119020', 345600) as f_jina_mena \gset
+select pg_temp.pohyb(:'firma', :'u_pob', 12000, '119020', 20, 'CZ65 0800 0000 1920 0014 5399', 'banka_api', 'EUR') as t_jina_mena \gset
+select pg_temp.faktura(:'firma', 'K119-PBM', '119021', 310000) as f_platba_bez_meny \gset
+select pg_temp.pohyb(:'firma', :'u_firma', 310000, '119021', 20, 'CZ65 0800 0000 1920 0014 5399', 'banka_api', '') as t_bez_meny \gset
 
 -- Nezaplaceno: sedící platba je jen u cizí firmy.
 select pg_temp.faktura(:'firma', 'K119-NEZ', '119008', 880000) as f_nezapl \gset
@@ -666,6 +718,47 @@ select coalesce(string_agg(b.cislo_faktury || '=' || b.skupina, ', ' order by b.
   from public.uklid_faktur_suchy_beh(:'firma_b') b \gset
 select pg_temp.check('suchý běh: cizí majitel na své firmě vidí jen její fakturu — naměřeno: ' || :'v',
   :'v' = 'K119-B1=nezaplaceno');
+reset role;
+select set_config('test.user_id', '', false);
+
+-- Druhá linie místo RLS: modul Finance pozastavený (neuhrazené
+-- předplatné) a Faktury, které se stěhují. Majitelka je pořád majitelka
+-- (is_owner), RLS by jí ale faktury ani pohyby neukázala.
+begin;
+update public.tenant_modules set status = 'suspended' where tenant_id = :'firma' and module_key = 'finance';
+set role authenticated;
+select set_config('test.user_id', :'maj', false);
+select app.is_owner(:'firma')::text || '/' || coalesce(app.has_access(:'firma', 'faktury.read', null), false)::text as v_modul_prava,
+       pg_temp.spadne_hlaskou(format('select * from public.uklid_faktur_suchy_beh(%L)', :'firma'),
+                              '42501', 'Finance nebo Faktury teď pro tuto firmu nejsou dostupné')::text as v_modul_beh,
+       pg_temp.oznac(:'firma', array[:'f_jista']::uuid[], 1) as v_modul_ozn \gset
+reset role;
+rollback;
+select set_config('test.user_id', '', false);
+select pg_temp.check('suchý běh: modul Finance pozastavený — majitelka je majitelka, ale nic neuvidí — 42501 — naměřeno: ' || :'v_modul_prava' || ' ' || :'v_modul_beh',
+  :'v_modul_prava' = 'true/false' and :'v_modul_beh' = 'true');
+select pg_temp.check('hromadné označení: modul Finance pozastavený — 42501 s vlastní hláškou — naměřeno: ' || :'v_modul_ozn',
+  :'v_modul_ozn' = 'chyba 42501: Finance nebo Faktury teď pro tuto firmu nejsou dostupné (modul vypnutý nebo bez práva za celou firmu) — nic se neoznačilo.');
+
+begin;
+update public.faktury_prevod set stav = 'probiha' where tenant_id = :'firma';
+set role authenticated;
+select set_config('test.user_id', :'maj', false);
+select pg_temp.spadne_hlaskou(format('select * from public.uklid_faktur_suchy_beh(%L)', :'firma'),
+                              '42501', 'Faktury pro tuto firmu nejsou otevřené — suchý běh nejde pustit.')::text as v_prevod_beh,
+       pg_temp.oznac(:'firma', array[:'f_jista']::uuid[], 1) as v_prevod_ozn \gset
+reset role;
+rollback;
+select set_config('test.user_id', '', false);
+select pg_temp.check('suchý běh: Faktury se stěhují, převod neskončil — 42501 — naměřeno: ' || :'v_prevod_beh',
+  :'v_prevod_beh' = 'true');
+select pg_temp.check('hromadné označení: Faktury se stěhují — 42501 — naměřeno: ' || :'v_prevod_ozn',
+  :'v_prevod_ozn' = 'chyba 42501: Faktury pro tuto firmu nejsou otevřené.');
+select pg_temp.check('po vrácení: modul aktivní a převod dokončený',
+  (select status from public.tenant_modules where tenant_id = :'firma' and module_key = 'finance') = 'active'
+  and (select stav from public.faktury_prevod where tenant_id = :'firma') = 'dokonceno');
+
+set role authenticated;
 
 -- Majitelka A: výsledek do proměnné (faktura → skupina, důvod, platba…).
 select set_config('test.user_id', :'maj', false);
@@ -725,6 +818,12 @@ select pg_temp.check('pravděpodobné: bez VS a účtu — částka a jméno dod
 select pg_temp.radek_behu(:'beh', :'f_cast') || ' zbývá ' || coalesce(:'beh'::jsonb -> :'f_cast' ->> 'zbyva', '-') as v \gset
 select pg_temp.check('pravděpodobné: zčásti zaplacená — zbývá zbytek a návrh je platba na zbytek — naměřeno: ' || :'v',
   :'v' = 'pravdepodobne/stav/' || :'t_cast2' || '/1 zbývá 360000');
+select pg_temp.radek_behu(:'beh', :'f_jina_mena') as v \gset
+select pg_temp.check('pravděpodobné: platba v jiné měně se stejným VS, jiná částka — jen návrh — naměřeno: ' || :'v',
+  :'v' = 'pravdepodobne/mena/' || :'t_jina_mena' || '/1');
+select pg_temp.radek_behu(:'beh', :'f_platba_bez_meny') as v \gset
+select pg_temp.check('pravděpodobné: platba bez měny se stejným VS a celou částkou u faktury v Kč nikdy jistě — naměřeno: ' || :'v',
+  :'v' = 'pravdepodobne/mena_prazdna/' || :'t_bez_meny' || '/1');
 
 select pg_temp.radek_behu(:'beh', :'f_nezapl') as v \gset
 select pg_temp.check('nezaplaceno: platba se stejným VS a částkou u cizí firmy se nepočítá — naměřeno: ' || :'v',
@@ -759,9 +858,9 @@ select pg_temp.check('souhrn: jisté jsou právě tři jisté platby — ne neje
 select (select string_agg(s || '=' || n, ' ' order by s)
           from (select v2 ->> 'skupina' as s, count(*) as n
                   from jsonb_each(:'beh'::jsonb) e(k2, v2) group by 1) x) as v \gset
-select pg_temp.check('souhrn: 18 otevřených faktur ve všech skupinách — naměřeno: ' || :'v' || ' (' || :'beh_pocet' || ' řádků)',
-  :'v' = 'castka_0=1 dobropis=1 duplicita=1 jiste=3 mimo_schvalene=1 nezaplaceno=1 pravdepodobne=9 upominka=1'
-  and :'beh_pocet' = '18');
+select pg_temp.check('souhrn: 20 otevřených faktur ve všech skupinách — naměřeno: ' || :'v' || ' (' || :'beh_pocet' || ' řádků)',
+  :'v' = 'castka_0=1 dobropis=1 duplicita=1 jiste=3 mimo_schvalene=1 nezaplaceno=1 pravdepodobne=11 upominka=1'
+  and :'beh_pocet' = '20');
 
 
 \echo ''
@@ -807,13 +906,17 @@ select pg_temp.check('čtecí dotaz z docs: s filtrem firmy je v exportu jen ta 
 select pg_temp.check('čtecí dotaz z docs dává nad testovacími daty totéž co app.uklid_faktur_suchy_beh — skupina, důvod, platba, částky, zbývá, kandidáti, splatnost',
   :'podpis_docs' = :'podpis_funkce' and :'podpis_docs' <> '');
 
--- Bez filtru: obě firmy, řádky firmy A stejné.
-select (select count(*) from jsonb_array_elements(pg_temp.k119_export() -> 'firmy') fi
-         where fi ->> 'tenant_id' in (:'firma', :'firma_b')) as ex_obe,
-       (select fi -> 'radky' from jsonb_array_elements(pg_temp.k119_export() -> 'firmy') fi
-         where fi ->> 'tenant_id' = :'firma_b') ->> 0 is not null as ex_b_ma_radky \gset
-select pg_temp.check('čtecí dotaz z docs: bez filtru vezme všechny firmy, i cizí',
-  :'ex_obe' = '2' and :'ex_b_ma_radky');
+-- Bez firmy: žádná data, jen hláška — ne export všech firem.
+select pg_temp.k119_export()::text as ex_bez \gset
+select pg_temp.check('čtecí dotaz z docs: bez vybrané firmy žádná data, jen hláška — naměřeno: ' || left(:'ex_bez', 160),
+  (:'ex_bez'::jsonb ->> 'chyba') like 'Není vybraná firma%'
+  and not (:'ex_bez'::jsonb ? 'firmy') and :'ex_bez' not like '%' || :'f_jista' || '%');
+select set_config('foodtab.uklid_faktur_firma', '11190000-0000-0000-0000-0000000000ff', false);
+select pg_temp.k119_export()::text as ex_neni \gset
+select set_config('foodtab.uklid_faktur_firma', '', false);
+select pg_temp.check('čtecí dotaz z docs: firma, která v databázi není — žádná data, jen hláška — naměřeno: ' || left(:'ex_neni', 160),
+  (:'ex_neni'::jsonb ->> 'chyba') = 'Vybraná firma 11190000-0000-0000-0000-0000000000ff v databázi není.'
+  and not (:'ex_neni'::jsonb ? 'firmy'));
 
 -- Soubor docs celý, jak ho pustí orchestrátor (oba bloky, jen čtení).
 begin;
@@ -863,10 +966,10 @@ select pg_temp.oznac(:'firma', (select array_agg(gen_random_uuid()) from generat
 select pg_temp.check('hromadné označení: víc než 200 faktur najednou — naměřeno: ' || :'v',
   :'v' like 'chyba 23514: Najednou jde označit nejvýš 200 faktur (v seznamu je 201)%');
 select string_agg(pg_temp.oznac(:'firma', array[:'f_jista', x]::uuid[], 2), ' | ' order by o) as v
-  from unnest(array[:'f_souper_platba', :'f_souper_fa1', :'f_prazdna', :'f_dupl', :'f_upom', :'f_nezapl', :'f_cast', :'f_b']::uuid[])
+  from unnest(array[:'f_souper_platba', :'f_souper_fa1', :'f_prazdna', :'f_dupl', :'f_upom', :'f_nezapl', :'f_cast', :'f_b', :'f_jina_mena', :'f_platba_bez_meny']::uuid[])
        with ordinality as u(x, o) \gset
 select pg_temp.check('hromadné označení: s fakturou, která jistá není, nebo s cizí fakturou — nic — naměřeno: ' || :'v',
-  (select bool_and(c like 'chyba 23514: Faktura % už banka jistě nepotvrzuje%') and count(*) = 8
+  (select bool_and(c like 'chyba 23514: Faktura % už banka jistě nepotvrzuje%') and count(*) = 10
      from unnest(string_to_array(:'v', ' | ')) c));
 reset role;
 select set_config('test.user_id', '', false);
@@ -921,8 +1024,8 @@ select coalesce(string_agg(b.cislo_faktury, ',' order by b.cislo_faktury), '(nic
 select count(*) as po_vse from public.uklid_faktur_suchy_beh(:'firma') \gset
 reset role;
 select set_config('test.user_id', '', false);
-select pg_temp.check('suchý běh po označení: zbyla jen nespárovaná jistá faktura, celkem 16 — naměřeno: ' || :'v' || ' / ' || :'po_vse',
-  :'v' = 'K119-CSV' and :'po_vse' = '16');
+select pg_temp.check('suchý běh po označení: zbyla jen nespárovaná jistá faktura, celkem 18 — naměřeno: ' || :'v' || ' / ' || :'po_vse',
+  :'v' = 'K119-CSV' and :'po_vse' = '18');
 
 
 \echo ''
@@ -933,6 +1036,57 @@ select md5(string_agg(f::text, '|' order by f.id)) as tvary_po
  where f.id in (:'f_prazdna', :'f_nula', :'f_rucni', :'f_dupl', :'f_upom', :'f_dobropis', :'f_souper_fa1') \gset
 select pg_temp.check('zkouška 11: živé tvary faktur — prázdná měna, částka 0, bez splatnosti, ruční kontrola, duplicita, upomínka, dobropis — beze změny',
   :'tvary_pred' = :'tvary_po');
+
+\echo ''
+\echo '== 8. Zkouška 11: otisk faktur z postupu ================================'
+
+-- Otisk z docs/hlaseni/finance-faze0-zkouska-11.sql (3.2) musí poznat
+-- změnu STARÉHO sloupce i posun prázdné hodnoty mezi dvěma sloupci
+-- a nesmí se změnit jen proto, že Fáze 0 přidala sloupec. Spouště faktur
+-- se při zkoušce vypnou (session_replication_role): jinak by úprava
+-- přepsala i zmeneno_kdy a otisk by se změnil, ať počítá cokoli.
+-- Seznam sloupců z 88935dc nesmí žádný vynechat: sloupce mimo seznam
+-- (navic) smějí být jen ty, které přibyly PO všech sloupcích seznamu —
+-- tedy sloupce Fáze 0 (krok 2 stav_pred_uhradou a cokoli, co přidají
+-- další kroky; jejich jména tu schválně nejsou, ať kontrola nezávisí na
+-- souběžných větvích). Vynechaný starý sloupec má nižší pořadí (attnum)
+-- než poslední sloupec seznamu a kontrolu shodí.
+select z.chybi_sloupcu as z11_chybi, z.navic as z11_navic, z.otisk as z11_zaklad from pg_temp.k119_z11_faktury() z \gset
+select coalesce((select min(a.attnum) from pg_attribute a
+                  where a.attrelid = 'public.faktury'::regclass and a.attnum > 0 and not a.attisdropped
+                    and a.attname::text = any(string_to_array(:'z11_navic', ', '))), 32767)
+       > (select max(a.attnum) from pg_attribute a
+           where a.attrelid = 'public.faktury'::regclass and a.attnum > 0 and not a.attisdropped
+             and a.attname::text <> all(string_to_array(:'z11_navic', ', '))) as z11_navic_az_po \gset
+select pg_temp.check('zkouška 11, otisk faktur: všechny sloupce z 88935dc jsou na místě a seznam žádný nevynechal — naměřeno: chybí ' || :'z11_chybi' || ', navíc: ' || :'z11_navic' || ', navíc až po seznamu: ' || :'z11_navic_az_po',
+  :'z11_chybi' = '0' and :'z11_navic' like '%stav_pred_uhradou%' and :'z11_navic_az_po');
+
+begin;
+alter table public.faktury add column k119_novy_sloupec text not null default 'nový';
+select z.otisk as z11_novy from pg_temp.k119_z11_faktury() z \gset
+rollback;
+begin;
+set local session_replication_role = replica;
+update public.faktury set poznamka_kontroly = 'krok119 změna' where id = :'f_jista';
+select z.otisk as z11_poznamka from pg_temp.k119_z11_faktury() z \gset
+rollback;
+begin;
+set local session_replication_role = replica;
+select (duzp is not null and splatnost is null)::text as z11_posun_pred from public.faktury where id = :'f_nula' \gset
+update public.faktury set duzp = null, splatnost = duzp where id = :'f_nula';
+select z.otisk as z11_posun from pg_temp.k119_z11_faktury() z \gset
+rollback;
+select z.otisk as z11_po_vraceni from pg_temp.k119_z11_faktury() z \gset
+
+select pg_temp.check('zkouška 11, otisk faktur: nový sloupec ho nezmění',
+  :'z11_novy' = :'z11_zaklad' and :'z11_po_vraceni' = :'z11_zaklad');
+select pg_temp.check('zkouška 11, otisk faktur: změna starého sloupce poznámka kontroly ho změní',
+  :'z11_poznamka' <> :'z11_zaklad');
+select pg_temp.check('zkouška 11, otisk faktur: posun hodnoty z duzp do prázdné splatnosti ho změní',
+  :'z11_posun_pred' = 'true' and :'z11_posun' <> :'z11_zaklad');
+
+-- Celý soubor zkoušky 11, jak ho pustí majitel na kopii (jen čtení).
+\ir ../../docs/hlaseni/finance-faze0-zkouska-11.sql
 
 \echo ''
 \echo '== KROK 119 HOTOV ========================================'

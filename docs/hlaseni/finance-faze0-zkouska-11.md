@@ -75,7 +75,7 @@ v pořadí razítek **všechny novější**:
 | 2 | `20261120100000_parovani_pravidla.sql` | 2 — pravidla párování | ne (nové sloupce prázdné, nová tabulka `faktury_rucni_uhrady`) |
 | 3 | `20261121100000_pobocky_ucty.sql` | 3 — pobočky a účty | ne |
 | 4 | `20261122…` | 4 — právo schvalovat (větev `finance-faze0-k4`, 26. 11. zatím bez migrace v gitu) | podle kroku 4 |
-| 5 | `20261123100000_nakladove_kategorie.sql` a další `20261123…–20261126…` | 5–8 (větev `finance-faze0-k5678`) | podle kroků 5–8 |
+| 5 | `20261123…`–`20261126…` | 5–8 (větev `finance-faze0-k5678`; jména souborů doplnit po sloučení) | podle kroků 5–8 |
 | 6 | `20261127100000_uklid_faktur_suchy_beh.sql` | 9 — suchý běh a hromadné označení | ne (jen funkce) |
 
 Přesné pořadí řádků 4 a 5 rozhodnou razítka po sloučení do
@@ -100,82 +100,44 @@ kontrolovat výstup po každém řádku.)
 
 ## 3. Dotazy PŘED a PO
 
-Všechny jen čtou. Pustit **na kopii** před migracemi (PŘED) a po nich
-(PO), výstup uložit do dvou souborů a porovnat (`fc /n pred.txt po.txt`):
+Všechny jen čtou a jsou v souboru
+[`docs/hlaseni/finance-faze0-zkouska-11.sql`](finance-faze0-zkouska-11.sql)
+(dotazy 3.1–3.7). Pustit **na kopii** před migracemi (PŘED) a po nich
+(PO), výstup uložit do dvou souborů a porovnat:
 
 ```bat
-psql "%KOPIE%" -X -A -F "|" -f C:\kopie\dotazy.sql -o C:\kopie\pred.txt
-rem … migrace …
-psql "%KOPIE%" -X -A -F "|" -f C:\kopie\dotazy.sql -o C:\kopie\po.txt
+cd /d C:\Users\vladi\foodtab
+psql "%KOPIE%" -X -A -F "|" -v ON_ERROR_STOP=1 -f docs\hlaseni\finance-faze0-zkouska-11.sql -o C:\kopie\pred.txt
+rem … migrace (oddíl 2) …
+psql "%KOPIE%" -X -A -F "|" -v ON_ERROR_STOP=1 -f docs\hlaseni\finance-faze0-zkouska-11.sql -o C:\kopie\po.txt
 fc /n C:\kopie\pred.txt C:\kopie\po.txt
 ```
 
-Dotazy (`C:\kopie\dotazy.sql`) používají jen sloupce, které jsou v obou
-stavech schématu.
+Co dotazy dělají:
 
-```sql
--- 3.1 Faktury po firmě, stavu a měně (počet, součet, archiv, duplicity)
-select f.tenant_id, f.stav, f.mena, count(*) as pocet, sum(f.castka_haleru) as castka_haleru,
-       count(*) filter (where f.archivovano) as archivovano,
-       count(*) filter (where f.duplicita) as duplicita,
-       count(*) filter (where f.splatnost is null) as bez_splatnosti,
-       count(*) filter (where f.castka_haleru = 0) as castka_0
-  from public.faktury f
- group by f.tenant_id, f.stav, f.mena
- order by f.tenant_id, f.stav, f.mena;
+* **3.1, 3.3, 3.5** — počty a součty faktur (po firmě, stavu a měně),
+  párování (po stavu a způsobu) a pohybů (po zdroji, směru a měně).
+* **3.2, 3.4, 3.6, 3.7** — otisk (md5) VŠECH řádků faktur, párování,
+  pohybů a kontaktů. Počítá se jen ze sloupců, které tabulka měla
+  v `88935dc` (ostrá databáze dnes) — **jménem**: faktury 28 sloupců,
+  párování 12, pohyby 18, kontakty 15. Každý řádek jako JSON
+  `{sloupec: hodnota}`, takže i prázdná hodnota má své místo: kdyby
+  migrace přesunula hodnotu mezi dvěma sloupci, které smějí být prázdné
+  (např. `duzp` → `splatnost`), otisk se změní. Sloupec, který Fáze 0
+  **přidá**, se do otisku nepočítá — jinak by se PO lišil vždycky.
+  Pohyby mají zdroj sjednocený (`fio_api` / `bankovni_agregator` →
+  `banka_api`): to je jediná změna starého sloupce, kterou Fáze 0 smí
+  udělat (migrace kroku 1).
+* U každého otisku navíc `chybi_sloupcu` (kolik sloupců z `88935dc`
+  v tabulce není) a `navic` (sloupce mimo ten seznam).
 
--- 3.2 Otisk všech faktur (sloupce, které existují před i po Fázi 0)
-select count(*) as faktur,
-       md5(string_agg(concat_ws('|', f.id, f.tenant_id, f.dodavatel, f.dodavatel_ico, f.cislo_faktury,
-                                f.variabilni_symbol, f.castka_haleru, f.mena, f.datum_vystaveni, f.duzp,
-                                f.splatnost, f.ucet_dodavatele, f.stav, f.ke_kontrole, f.duplicita,
-                                f.archivovano, f.prevedeno_kdy, f.vytvoreno_kdy, f.zmeneno_kdy,
-                                f.priloha_cesta, f.odkaz_pdf),
-                      E'\n' order by f.id)) as otisk
-  from public.faktury f;
+Že otisk faktur opravdu pozná změnu starého sloupce i posun prázdné
+hodnoty a nový sloupec ho nezmění, ověřuje scénář
+`supabase/tests/krok119_scenar.sql` (oddíl 8) nad kopií dotazu 3.2.
 
--- 3.3 Párování po firmě, stavu a způsobu
-select p.tenant_id, p.stav, p.zpusob, count(*) as pocet, sum(p.castka_haleru) as castka_haleru,
-       count(*) filter (where p.faktura is null) as bez_faktury_uuid
-  from public.platby_faktury p
- group by p.tenant_id, p.stav, p.zpusob
- order by p.tenant_id, p.stav, p.zpusob;
-
--- 3.4 Otisk párování
-select count(*) as parovani,
-       md5(string_agg(concat_ws('|', p.id, p.tenant_id, p.transakce_id, p.faktura_id, p.faktura,
-                                p.castka_haleru, p.jistota, p.stav, p.potvrdil, p.potvrzeno_kdy,
-                                p.zpusob, p.created_at),
-                      E'\n' order by p.id)) as otisk
-  from public.platby_faktury p;
-
--- 3.5 Pohyby po firmě, zdroji, směru a měně. Zdroj sjednocený tak, jak ho
---     přepíše migrace 1 (fio_api / bankovni_agregator → banka_api).
-select t.tenant_id,
-       case when t.zdroj in ('fio_api', 'bankovni_agregator') then 'banka_api' else t.zdroj end as zdroj,
-       t.smer, t.mena, count(*) as pocet, sum(t.castka_haleru) as castka_haleru,
-       count(*) filter (where t.storno_of is not null) as storna
-  from public.transakce t
- group by 1, 2, 3, 4
- order by 1, 2, 3, 4;
-
--- 3.6 Otisk pohybů (bez nových sloupců protiucet a otisk)
-select count(*) as pohybu,
-       md5(string_agg(concat_ws('|', t.id, t.tenant_id, t.ucet_id, t.smer, t.castka_haleru, t.mena, t.datum,
-                                t.protistrana, t.vs, t.poznamka,
-                                case when t.zdroj in ('fio_api', 'bankovni_agregator') then 'banka_api' else t.zdroj end,
-                                t.externi_id, t.import_davka_id, t.storno_of),
-                      E'\n' order by t.id)) as otisk
-  from public.transakce t;
-
--- 3.7 Kontakty a platební účty (zkouška 11 hlídá i je)
-select (select count(*) from public.kontakty) as kontaktu,
-       (select md5(string_agg(k::text, E'\n' order by k.id)) from public.kontakty k) as otisk_kontaktu,
-       (select count(*) from public.platebni_ucty) as uctu,
-       (select count(*) from public.platebni_ucty where aktivni) as aktivnich_uctu;
-```
-
-Jen **PO** (tabulky a sloupce, které vznikají ve Fázi 0):
+Jen **PO** (tabulky a sloupce, které vznikají ve Fázi 0 — kroky 1 a 2;
+co přidají kroky 4–8, se doplní po jejich sloučení podle sloupce
+`navic` z dotazů výš):
 
 ```sql
 -- 3.8 Nové tabulky prázdné, nové sloupce bez hodnot — všude 0
@@ -190,9 +152,9 @@ select (select count(*) from public.transakce_potvrzeni_banky) as potvrzeni_bank
 ```
 
 Po migracích jde na kopii pustit i suchý běh kroku 9
-(`docs/hlaseni/finance-sucha-uhrada.sql`, BLOK 1 a BLOK 2) a zkoušku 10
-zopakovat nad skutečnými daty: dotazy 3.2, 3.4 a 3.6 před suchým během
-a po něm musí dát totéž.
+(`docs/hlaseni/finance-sucha-uhrada.sql`, BLOK 1 a BLOK 2 — s vybranou
+firmou, viz hlavička souboru) a zkoušku 10 zopakovat nad skutečnými daty:
+otisky 3.2, 3.4 a 3.6 před suchým během a po něm musí dát totéž.
 
 ---
 
@@ -201,17 +163,66 @@ a po něm musí dát totéž.
 | Dotaz | PŘED = PO? | Smí se lišit |
 |---|---|---|
 | 3.1 faktury po stavu a měně | **stejně**, řádek po řádku | nic |
-| 3.2 otisk faktur | **stejně** (počet i md5) | nic — Fáze 0 faktury nepřepisuje; jakýkoli rozdíl = ztráta nebo změna faktury, zkouška NEPROŠLA |
+| 3.2 otisk faktur | **stejně** (počet i md5), `chybi_sloupcu` = 0 | jen `navic`: PO tam jsou sloupce, které Fáze 0 přidala (krok 2: `stav_pred_uhradou`; sloupce kroků 4–8 doplnit sem po jejich sloučení). Jiný rozdíl = ztráta nebo změna faktury, zkouška NEPROŠLA |
 | 3.3 párování po stavu a způsobu | **stejně** | nic |
-| 3.4 otisk párování | **stejně** | nic |
+| 3.4 otisk párování | **stejně**, `chybi_sloupcu` = 0 | jen `navic` (krok 2: `duvod`) |
 | 3.5 pohyby po zdroji | **stejně** (zdroj už sjednocený v dotazu) | nic |
-| 3.6 otisk pohybů | **stejně** | nic — nové sloupce `protiucet` a `otisk` v otisku nejsou |
-| 3.7 kontakty a účty | **stejně** | nic |
+| 3.6 otisk pohybů | **stejně**, `chybi_sloupcu` = 0 | jen `navic` (krok 1: `otisk`, `protiucet`) |
+| 3.7 kontakty a účty | **stejně**, `chybi_sloupcu` = 0 | jen `navic` (sloupce kroků 4–8, pokud nějaké přidají — doplnit po sloučení) |
 | 3.8 (jen PO) | všechno **0** | — |
+
+**PŘED** musí být u všech otisků `chybi_sloupcu` = 0 a `navic` prázdné.
+Kdyby nebylo, seznam sloupců v dotazu nesedí na ostrou databázi —
+zkoušku zastavit, seznam opravit a pustit znovu od PŘED. **PO** se smí
+lišit jen `navic`; sloupec, který existoval před Fází 0, se změnit nesmí
+(ani hodnotou, ani zmizet).
 
 Kdyby migrace na kopii spadla, zapsat soubor a hlášku do hlášení
 a NEnasazovat. Kdyby se lišil některý otisk, najít konkrétní řádky
 (stejný dotaz bez `md5(...)`, porovnat) — rozdíl je důvod nenasazovat.
+
+---
+
+## 5. Rychlost úklidu na kopii (před nasazením kroku 9)
+
+Hromadné označení je celé nebo nic a na Supabase má přihlášený limit
+dotazu 8 s. Strop jednoho volání (200 faktur, otázka 262) zatím stojí jen
+na měření v PGlite nad vymyšlenými daty (hlášení kroku 9). Na kopii se
+změří se skutečnými daty — **pod rolí přihlášeného majitele**, ne jako
+`postgres` (ten obchází RLS a měří jinak):
+
+```sql
+-- Na KOPII, po migracích. <uuid majitele> = auth.users.id majitele firmy.
+-- Limit 8 s se přihlášenému nastavuje při přihlášení; `set role` ho
+-- nepřevezme, proto ho tu nastavit ručně.
+begin;
+set local role authenticated;
+set local statement_timeout = '8s';
+select set_config('request.jwt.claims', '{"sub":"<uuid majitele>","role":"authenticated"}', true);
+\timing on
+select skupina, count(*) from public.uklid_faktur_suchy_beh('<uuid firmy>') group by 1;
+rollback;
+
+-- Hromadné označení prvních (nejvýš) 200 jistých — JEN NA KOPII a v transakci,
+-- která se na konci vrátí (rollback): nic nezůstane zapsané. Bez jistých
+-- faktur spadne hláškou „Seznam faktur je prázdný" — pak není co měřit.
+begin;
+set local role authenticated;
+set local statement_timeout = '8s';
+select set_config('request.jwt.claims', '{"sub":"<uuid majitele>","role":"authenticated"}', true);
+\timing on
+with d as (select array(select b.faktura from public.uklid_faktur_suchy_beh('<uuid firmy>') b
+                         where b.skupina = 'jiste' order by b.faktura limit 200) as id)
+select public.uklid_faktur_oznacit_uhrazene('<uuid firmy>', d.id, cardinality(d.id)) from d;
+rollback;
+```
+
+Banka v ostré databázi zatím nemá žádný pohyb, takže výsledek dnes bude
+jen „nezaplaceno" a rychlost bude nízká. Měřit znovu, až banka načte
+historii (KB přes ADAA). Když suchý běh nebo označení dávky trvá přes
+4 s, snížit strop (číslo v `app.uklid_faktur_oznacit_uhrazene`
+a `NEJVIC_NAJEDNOU` v `lib/finance-uklid-faktur.ts` — test hlídá, že se
+shodují) a zapsat to do hlášení.
 
 Po zkoušce: zastavit a smazat kopii (`supabase stop --no-backup`
 v `C:\kopie\projekt`) a smazat `C:\kopie\*.sql` a `C:\kopie\*.txt` —

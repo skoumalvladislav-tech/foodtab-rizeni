@@ -11,9 +11,13 @@
  *   * čtecí dotaz jen čte a nepotřebuje funkce Fáze 0;
  *   * migrace kroku 9 nesahá na tabulky (zkouška 11), nic neredefinuje
  *     a páruje přes app.sparovat_platbu_s_fakturou;
+ *   * kopie otisku faktur zkoušky 11 ve scénáři krok119 je přesně
+ *     docs/hlaseni/finance-faze0-zkouska-11.sql; dotazy zkoušky 11 jen
+ *     čtou a otisky počítají po vyjmenovaných sloupcích;
  *   * scripts/finance-sucha-uhrada.mjs: načtení exportu v různých
- *     podobách, odmítnutí cizího, součty po měnách (prázdná zvlášť),
- *     hlášení, datum v pásmu firmy, příkazová řádka.
+ *     podobách, odmítnutí cizího, exportu bez vybrané firmy a s jinou
+ *     než jednou firmou, součty po měnách (prázdná zvlášť), hlášení,
+ *     datum v pásmu firmy, příkazová řádka.
  */
 
 import { readFileSync, mkdtempSync, writeFileSync, existsSync, rmSync } from 'node:fs'
@@ -43,9 +47,11 @@ const DOCS = 'docs/hlaseni/finance-sucha-uhrada.sql'
 const SCENAR = 'supabase/tests/krok119_scenar.sql'
 const MIGRACE = 'supabase/migrations/20261127100000_uklid_faktur_suchy_beh.sql'
 
-function blok(text, jmeno) {
-  const zac = `-- SUCHA_UHRADA_${jmeno}_ZACATEK`
-  const kon = `-- SUCHA_UHRADA_${jmeno}_KONEC`
+const ZKOUSKA11 = 'docs/hlaseni/finance-faze0-zkouska-11.sql'
+
+function blok(text, jmeno, predpona = 'SUCHA_UHRADA') {
+  const zac = `-- ${predpona}_${jmeno}_ZACATEK`
+  const kon = `-- ${predpona}_${jmeno}_KONEC`
   if (text.split(zac).length !== 2 || text.split(kon).length !== 2) return null
   const a = text.indexOf(zac)
   const b = text.indexOf(kon)
@@ -69,6 +75,29 @@ console.log('\n== Kopie čtecího dotazu ve scénáři krok119 = docs ==')
     ok(`blok ${jm} je v docs i ve scénáři právě jednou`, d != null && s != null)
     ok(`blok ${jm}: kopie ve scénáři je znak po znaku jako v docs`, d != null && s != null && d === s && d.length > 200)
   }
+  const d11 = blok(cist(ZKOUSKA11), 'OTISK_FAKTUR', 'ZKOUSKA11')
+  const s11 = blok(scen, 'OTISK_FAKTUR', 'ZKOUSKA11')
+  ok('zkouška 11: kopie otisku faktur ve scénáři je znak po znaku jako v docs',
+    d11 != null && s11 != null && d11 === s11 && d11.length > 300)
+}
+
+/* --- zkouška 11: dotazy PŘED a PO ------------------------------------------- */
+
+console.log('\n== Zkouška 11: dotazy PŘED a PO jen čtou, otisky po sloupcích ==')
+{
+  const z11 = cist(ZKOUSKA11)
+  const holy = bezKomentaruARetezcu(z11)
+  const zakazane = holy.match(/\b(insert|update|delete|merge|create|alter|drop|grant|revoke|truncate|copy|call|do|perform|lock|vacuum|comment|set_config|nextval|setval|pg_advisory\w*)\b/gi) ?? []
+  ok(`zkouška 11: žádný zápis ani změna schématu — nalezeno: ${zakazane.length ? [...new Set(zakazane)].join(', ') : 'nic'}`,
+    zakazane.length === 0)
+  ok(`zkouška 11: žádná funkce app.* ani pg_temp.* — nalezeno: ${(holy.match(/\b(app|pg_temp)\./gi) ?? []).length}`,
+    !/\b(app|pg_temp)\./i.test(holy))
+  // Otisk jako JSON jen ze sloupců 88935dc (prázdná hodnota na svém
+  // místě), ne concat_ws (vynechá NULL) ani celý řádek (nový sloupec
+  // by změnil každý řádek).
+  const poSloupcich = (z11.match(/where e\.key = any\(s\.sloupce\)/g) ?? []).length
+  ok(`zkouška 11: čtyři otisky po vyjmenovaných sloupcích, žádný concat_ws ani celý řádek — naměřeno: ${poSloupcich}`,
+    poSloupcich === 4 && !/concat_ws/i.test(holy) && !/string_agg\(\s*[a-z_]+::text/i.test(holy))
 }
 
 /* --- čtecí dotaz jen čte ---------------------------------------------------- */
@@ -156,6 +185,14 @@ console.log('\n== Načtení exportu ==')
   ok('text bez JSON se odmítne', spadne(() => S.nacistExport('(0 rows)'), 'není JSON'))
   ok('JSON bez exportu se odmítne', spadne(() => S.nacistExport('{"a": 1}'), 'není export'))
   ok('špatné datum splatnosti se odmítne', spadne(() => S.nacistExport(JSON.stringify(exportZ([radek({ splatnost: '15.1.2026' })]))), 'RRRR-MM-DD'))
+  const bezFirmy = { druh: 'finance-sucha-uhrada', verze: 1, chyba: 'Není vybraná firma — nastavte foodtab.uklid_faktur_firma.' }
+  ok('export s hláškou místo dat (dotaz bez vybrané firmy) se odmítne s její hláškou',
+    spadne(() => S.nacistExport(JSON.stringify([{ export: bezFirmy }])), 'nevrátil data: Není vybraná firma'))
+  const dve = exportZ([radek()])
+  dve.firmy.push({ ...dve.firmy[0], tenant_id: 'tttttttt-0000-0000-0000-000000000002', nazev: 'Cizí s.r.o.' })
+  ok('export se dvěma firmami se odmítne — hlášení je vždy za jednu',
+    spadne(() => S.nacistExport(JSON.stringify(dve)), 'právě jednu firmu, je jich 2'))
+  ok('export bez firmy se odmítne', spadne(() => S.nacistExport(JSON.stringify({ ...e, firmy: [] })), 'právě jednu firmu, je jich 0'))
 }
 
 /* --- součty ------------------------------------------------------------------ */
@@ -239,8 +276,13 @@ console.log('\n== Hlášení ==')
   ok('roura ve jméně dodavatele nerozbije tabulku', md.includes('Firma \\| s rourou'))
   ok('dny po splatnosti k datu hlášení', /\| 2026-11-01 \| 24 \|/.test(md))
   ok('bez splatnosti: 2, z toho s částkou 0: 2', md.includes('### 5. Bez splatnosti (otázka 107): 2, z toho s částkou 0: 2'))
-  ok('souhrn: prázdná měna zvlášť od Kč', /\| Pravděpodobné — návrh ke kontrole \| 1 \| bez měny \(počítá se jako Kč\) \| 1 000,00 \| 1 000,00 \|/.test(md)
+  ok('souhrn: prázdná měna zvlášť od Kč', /\| Pravděpodobné — návrh ke kontrole \| 1 \| bez měny \(při párování jako Kč\) \| 1 000,00 \| 1 000,00 \|/.test(md)
     && /\| Pravděpodobné — návrh ke kontrole \| 1 \| Kč \| 1 000,00 \| 1 000,00 \|/.test(md))
+  ok('poznámka pod souhrnem: bez měny se sčítá zvlášť, jako Kč jen pro párování a stav',
+    md.includes('faktury bez měny se sčítají zvlášť (jako Kč se berou jen pro párování a stav') && !md.includes('pro součty'))
+  ok('pravděpodobné: Návrhy párování s Najít návrhy, ruční párování jen nejnovější pohyby',
+    md.includes('Návrhy párování') && md.includes('Najít návrhy projde všechny pohyby z banky, i staré')
+      && md.includes('Ruční párování v Platbách nabízí jen nejnovější pohyby'))
   ok('platba u jisté faktury', md.includes('2026-01-20, 1 000,00 Kč'))
   ok('při 12 pohybech v bance žádné „Banka zatím nemá žádný pohyb"', !md.includes('Banka zatím nemá žádný pohyb'))
   const prazdna = S.vytvoritHlaseni(S.nacistExport(JSON.stringify(exportZ([radek()], { pohybu_celkem: 0 }))), { datum: '2026-11-25' })

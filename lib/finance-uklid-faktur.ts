@@ -151,9 +151,28 @@ export function formatCastky(setiny: number): string {
   return `${zapor ? '-' : ''}${cele},${des}`
 }
 
+/**
+ * Poznámka pod souhrnem (obrazovka i hlášení): faktury bez měny se
+ * SČÍTAJÍ zvlášť — jako Kč se berou jen pro párování a stav po párování,
+ * které potvrdil člověk (otázka 111).
+ */
+export const POZNAMKA_BEZ_MENY =
+  'Částky jsou v měně faktury; faktury bez měny se sčítají zvlášť (jako Kč se berou jen pro párování a stav, jistou shodu ale nikdy nemají).'
+
+/**
+ * Kam s pravděpodobnými (obrazovka i hlášení). Ruční párování v Platbách
+ * nabízí jen nejnovější pohyby (stránka Plateb jich načítá 30) — starou
+ * platbu v něm člověk nenajde; Návrhy párování („Najít návrhy") projdou
+ * všechny pohyby, ale mají vlastní pravidlo, takže tam každá faktura
+ * odsud být nemusí. ROZHODNOUT (otázka 266): tlačítko „Spárovat s touto
+ * platbou" přímo u řádku.
+ */
+export const PRAVDEPODOBNE_KAM =
+  'Tlačítko Najít návrhy projde všechny pohyby z banky, i staré; Návrhy párování mají ale vlastní pravidlo, takže tam nemusí být každá faktura odsud. Ruční párování v Platbách nabízí jen nejnovější pohyby — starou platbu v něm nenajdete.'
+
 export function nazevMeny(mena: string | null | undefined): string {
   const m = menaSouctu(mena)
-  if (m === '') return 'bez měny (počítá se jako Kč)'
+  if (m === '') return 'bez měny (při párování jako Kč)'
   if (m === 'CZK') return 'Kč'
   return m
 }

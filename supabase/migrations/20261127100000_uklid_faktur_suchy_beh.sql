@@ -72,10 +72,13 @@
 -- 1. Jistá platba faktury — JEDNO místo pro suchý běh i hromadné označení
 -- ---------------------------------------------------------------------
 -- Pohyb, který jistá shoda kroku 2 (app.posoudit_jistou_shodu, bez dávky
--- výpisu) přijme pro tuhle fakturu; NULL = žádný. Předvýběr (výdaj, stejná
--- částka, stejný VS) jen zmenšuje počet volání — posoudit_jistou_shodu
--- totéž ověří znovu a firmu pohybu si filtruje sama (proto tu na pohybu
--- filtr firmy schválně není: druhý by nešel shodit).
+-- výpisu) přijme pro tuhle fakturu; NULL = žádný. Předvýběr (firma, výdaj,
+-- stejná částka, stejný VS) jen zmenšuje počet volání — posoudit_jistou_
+-- shodu totéž ověří znovu. Filtr firmy pohybu je tu JEN kvůli rychlosti
+-- (bez něj by každé volání prošlo pohyby všech firem — hromadné označení
+-- volá tuhle funkci dvakrát na fakturu); o firmě rozhoduje dál
+-- posoudit_jistou_shodu (kód 'platba'). Je nadbytečný, takže ho žádná
+-- kontrola shodit neumí — a to je v pořádku, nic na něm nestojí.
 -- Dvě jisté platby k jedné faktuře by znamenaly chybu jednoznačnosti
 -- v kroku 2 — skalární poddotaz pak spadne nahlas („more than one row"),
 -- nevybere tiše jednu.
@@ -87,7 +90,8 @@ as $$
     select t.id
       from public.faktury f
       join public.transakce t
-        on t.smer = 'vydaj'
+        on t.tenant_id = p_tenant
+       and t.smer = 'vydaj'
        and t.castka_haleru = f.castka_haleru
        and app.normalizovat_vs(t.vs) = app.normalizovat_vs(f.variabilni_symbol)
      where f.id = p_faktura and f.tenant_id = p_tenant
@@ -253,6 +257,15 @@ revoke all on function app.uklid_faktur_suchy_beh_radky(uuid) from public, anon,
 -- ROZHODNOUT (otázka 264): suchý běh vidí jen majitel — je to podklad
 -- pro hromadné označení, které smí jen on. PO KROKU 4: app.smi_schvalit
 -- (a zvážit, jestli na čtení nestačí „Vidět přijaté faktury").
+--
+-- Uvnitř SECURITY DEFINER neplatí RLS, takže to, co by přihlášenému
+-- skryla, hlídá funkce sama: app.is_owner se na modul neptá, proto ještě
+-- app.has_access na Faktury i Finance za celou firmu — ten hlídá i aktivní
+-- modul a platnost předplatného (politiky faktury_select a transakce_read
+-- se ptají právě jím). Pro majitele jsou obě práva dnes totéž (obě jsou
+-- v modulu finance); rozejdou se až po kroku 4 u nemajitele s právem
+-- schvalovat. A jako u hromadného označení: Faktury musí být otevřené
+-- (převod dokončený).
 create function app.uklid_faktur_suchy_beh(p_tenant uuid)
 returns table (
   faktura                 uuid,
@@ -281,6 +294,14 @@ begin
   if not app.is_owner(p_tenant) then
     raise exception 'Suchý běh úklidu faktur smí pustit jen majitel firmy.'
       using errcode = 'insufficient_privilege';
+  end if;
+  if not (coalesce(app.has_access(p_tenant, 'faktury.read', null), false)
+          and coalesce(app.has_access(p_tenant, 'finance.read', null), false)) then
+    raise exception 'Finance nebo Faktury teď pro tuto firmu nejsou dostupné (modul vypnutý nebo bez práva za celou firmu) — suchý běh nejde pustit.'
+      using errcode = 'insufficient_privilege';
+  end if;
+  if app.faktury_stav_prevodu(p_tenant) is distinct from 'dokonceno' then
+    raise exception 'Faktury pro tuto firmu nejsou otevřené — suchý běh nejde pustit.' using errcode = 'insufficient_privilege';
   end if;
   return query select * from app.uklid_faktur_suchy_beh_radky(p_tenant);
 end $$;
@@ -356,6 +377,13 @@ begin
   -- PO KROKU 4: app.smi_schvalit
   if not app.is_owner(p_tenant) then
     raise exception 'Hromadně označit faktury jako zaplacené podle banky smí jen majitel firmy.'
+      using errcode = 'insufficient_privilege';
+  end if;
+  -- Jako u suchého běhu: modul a práva za celou firmu výslovně (párování
+  -- by je odmítlo taky, ale až uprostřed dávky a s jinou hláškou).
+  if not (coalesce(app.has_access(p_tenant, 'faktury.read', null), false)
+          and coalesce(app.has_access(p_tenant, 'finance.read', null), false)) then
+    raise exception 'Finance nebo Faktury teď pro tuto firmu nejsou dostupné (modul vypnutý nebo bez práva za celou firmu) — nic se neoznačilo.'
       using errcode = 'insufficient_privilege';
   end if;
   if app.faktury_stav_prevodu(p_tenant) is distinct from 'dokonceno' then

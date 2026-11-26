@@ -44,9 +44,25 @@
 -- JEN ČTENÍ: žádný zápis, žádná funkce, žádná dočasná tabulka. Bez okna
 -- 180 dní automatiky (staré faktury taky).
 --
--- Jedna firma: před dotazem jde (nepovinně) nastavit
---   select set_config('foodtab.uklid_faktur_firma', '<uuid firmy>', true);
--- (v téže transakci). Bez nastavení dotaz vezme všechny firmy.
+-- FIRMA JE POVINNÁ. Dotaz vždy vezme JEDNU firmu, vybranou proměnnou
+-- foodtab.uklid_faktur_firma. Bez ní (nebo s firmou, která v databázi
+-- není) BLOK 2 nevrátí žádná data, jen export s polem „chyba" — a skript
+-- hlášení ho odmítne. Proměnnou nastavit V TÉŽE TRANSAKCI jako BLOK 2
+-- (set_config(…, true) platí jen do konce transakce):
+--   * psql — vše jako jedna transakce (-1):
+--       psql "<připojení>" -1 -v ON_ERROR_STOP=1 -X -A -t ^
+--         -c "select set_config('foodtab.uklid_faktur_firma', '<uuid firmy>', true)" ^
+--         -f docs/hlaseni/finance-sucha-uhrada.sql
+--   * SQL editor nebo jiný nástroj, který pošle celý text najednou: na
+--     začátek dát
+--       select set_config('foodtab.uklid_faktur_firma', '<uuid firmy>', true);
+--     a pustit všechno jedním během.
+-- Nikdy ne `set …` na celé spojení — přes sdílený pooler by zůstalo
+-- viset pro dalšího.
+--
+-- Hlášení (.md) z exportu obsahuje ostrá data té jedné firmy (dodavatelé,
+-- čísla faktur, VS, částky, platby) — patří jen do soukromého repozitáře
+-- a jen té firmy, nikam dál.
 --
 -- Jak se pouští (ostrá DB, jen čtení): pustí orchestrátor sám. NE z appky,
 -- NE jako součást migrace.
@@ -102,7 +118,7 @@ fak as (
          end as predem
     from public.faktury f
     cross join parametr pa
-   where (pa.firma is null or f.tenant_id = pa.firma)
+   where f.tenant_id = pa.firma
      and not f.archivovano
      and f.stav not in ('Uhrazeno', 'Ke schválení', 'Odmítnuto')
 ),
@@ -316,7 +332,16 @@ radky2 as (
     from radky r
     left join public.transakce t on t.id = r.transakce
 )
-select jsonb_build_object(
+select case
+  when pa.firma is null then jsonb_build_object(
+         'druh', 'finance-sucha-uhrada',
+         'verze', 1,
+         'chyba', 'Není vybraná firma — nastavte foodtab.uklid_faktur_firma v téže transakci (viz hlavička souboru). Bez firmy dotaz nic nevrací.')
+  when not exists (select 1 from public.tenants tn where tn.id = pa.firma) then jsonb_build_object(
+         'druh', 'finance-sucha-uhrada',
+         'verze', 1,
+         'chyba', 'Vybraná firma ' || pa.firma::text || ' v databázi není.')
+  else jsonb_build_object(
          'druh', 'finance-sucha-uhrada',
          'verze', 1,
          'vytvoreno', now(),
@@ -343,7 +368,8 @@ select jsonb_build_object(
                        where r.tenant_id = tn.id))
                   order by tn.name, tn.id)
              from public.tenants tn
-            where tn.id in (select r.tenant_id from radky2 r)), '[]'::jsonb)
-       ) as export
+            where tn.id = pa.firma), '[]'::jsonb))
+end as export
+  from parametr pa
 -- SUCHA_UHRADA_DOTAZ_KONEC
 ;

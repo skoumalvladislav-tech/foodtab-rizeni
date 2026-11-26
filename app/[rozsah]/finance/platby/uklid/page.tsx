@@ -12,6 +12,8 @@ import { formatDatum } from '@/lib/faktury-format'
 import {
   NAZVY_SKUPIN_UKLIDU,
   NEJVIC_NAJEDNOU,
+  POZNAMKA_BEZ_MENY,
+  PRAVDEPODOBNE_KAM,
   SKUPINY_UKLIDU,
   castkaSMenou,
   citelnaHlaska,
@@ -132,8 +134,7 @@ function Souhrn({ radky }: { radky: RadekUklidu[] }) {
         </tbody>
       </table>
       <p style={{ margin: 0, padding: '10px 12px', borderTop: '1px solid var(--line)', fontSize: '12.5px', color: 'var(--muted)' }}>
-        Částky jsou v měně faktury; faktury bez měny se sčítají zvlášť (pro součty se berou jako Kč, jistou shodu ale
-        nikdy nemají). Bez splatnosti: {bez.length}, z toho s částkou 0: {bez.filter((r) => r.castka_haleru === 0).length}.
+        {POZNAMKA_BEZ_MENY} Bez splatnosti: {bez.length}, z toho s částkou 0: {bez.filter((r) => r.castka_haleru === 0).length}.
       </p>
     </section>
   )
@@ -221,8 +222,8 @@ function Pravdepodobne({ rozsah, radky }: { rozsah: string; radky: RadekUklidu[]
       <div>
         <h2 style={{ margin: 0, fontSize: '15px' }}>{NAZVY_SKUPIN_UKLIDU.pravdepodobne} ({prav.length})</h2>
         <p style={{ margin: '4px 0 0', fontSize: '12.5px', color: 'var(--muted)' }}>
-          Hromadně se neoznačují. Projděte je po jedné v <Link href={`/${rozsah}/finance/platby`}>Platbách</Link> (ruční
-          párování) nebo v <Link href={`/${rozsah}/finance/platby/navrhy`}>Návrzích párování</Link>.
+          Hromadně se neoznačují — každou je potřeba posoudit zvlášť, nejlépe
+          v <Link href={`/${rozsah}/finance/platby/navrhy`}>Návrzích párování</Link>. {PRAVDEPODOBNE_KAM}
         </p>
       </div>
       {ukazat.length === 0 ? (

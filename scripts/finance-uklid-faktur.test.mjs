@@ -242,8 +242,18 @@ await zkus('stránka: majitel za celou firmu', async () => {
   ok('souhrn: prázdná měna zvlášť od Kč, EUR zvlášť',
     souhrn.includes('Jisté — banka potvrzuje úhradu 2 Kč 1 500,00 1 500,00')
       && souhrn.includes('Jisté — banka potvrzuje úhradu 1 EUR 25,00 25,00')
-      && souhrn.includes('Pravděpodobné — návrh ke kontrole 1 bez měny (počítá se jako Kč) 770,00 770,00'))
+      && souhrn.includes('Pravděpodobné — návrh ke kontrole 1 bez měny (při párování jako Kč) 770,00 770,00'))
   ok('souhrn: bez splatnosti 1, z toho s částkou 0: 1', text(html).includes('Bez splatnosti: 1, z toho s částkou 0: 1'))
+  ok('poznámka pod souhrnem: bez měny se sčítá zvlášť, jako Kč jen pro párování a stav',
+    souhrn.includes('faktury bez měny se sčítají zvlášť (jako Kč se berou jen pro párování a stav, jistou shodu ale nikdy nemají)')
+      && !souhrn.includes('pro součty'))
+  // Odstavec u pravděpodobných: kam s nimi, a že ruční párování v Platbách
+  // starou platbu nenabídne (načítá jen nejnovější pohyby).
+  const a = html.indexOf('Pravděpodobné — návrh ke kontrole (')
+  const odst = a >= 0 ? html.slice(a, html.indexOf('</p>', a)) : ''
+  ok('pravděpodobné: odkaz na Návrhy párování, Najít návrhy, ruční párování jen nejnovější pohyby',
+    odst.includes('href="/firma/finance/platby/navrhy"') && text(odst).includes('Najít návrhy projde všechny pohyby z banky, i staré')
+      && text(odst).includes('Ruční párování v Platbách nabízí jen nejnovější pohyby') && !odst.includes('href="/firma/finance/platby"'))
 })
 
 await zkus('stránka: 201 jistých', async () => {
