@@ -12,6 +12,7 @@ import { formatCastku, formatDatum } from '@/lib/faktury-format'
 import { STAV_CASTECNE, STAV_ODMITNUTO, STAV_UHRAZENO } from '@/lib/faktury-types'
 import { menaNeboCzk, smiOznacitUhrazenou, STAVY_PRO_RUCNI_UHRAZENI, zbyvaZaplatit } from '@/lib/finance-parovani'
 import { pouzitFiltry, type FakturyFiltry } from '@/lib/faktury-filtry'
+import { PROC_NESMI_RUCNE, smiSchvalit } from '@/lib/schvalovani'
 import Sdeleni from '@/app/sdeleni'
 import Ikona from '../../../ikona'
 import Nadpis from '../../../nadpis'
@@ -124,6 +125,13 @@ export default async function FakturySeznam({
     return <Sdeleni nadpis={h.nadpis}>{h.text}</Sdeleni>
   }
   const od = (pozadovanaStrana - 1) * NA_STRANU
+  // Krok 4: ruční úhrada, započtení dobropisu, jejich zrušení i „Vrátit
+  // mezi neuhrazené" pouští databáze (app.smi_rucne_uhradit) jen tomu,
+  // kdo schvaluje bez limitu a za celou firmu — částka ručně zapsané
+  // úhrady se nedá svázat s limitem (ROZHODNOUT, otázka 162).
+  const smiRucne = smiSpravovat
+    ? await smiSchvalit(pristupFaktury.supabase, tenantId, { castkaHaleru: null, mena: null, pobockaId: null })
+    : false
 
   let dotazDat = fakturyFirmy(pristupFaktury, SLOUPCE_FAKTURY)
     .order('duzp', { ascending: false, nullsFirst: false }).order('id', { ascending: true })
@@ -343,11 +351,17 @@ export default async function FakturySeznam({
                             <Ikona klic="tecky" />
                           </summary>
                           <div className="ft-kebab-panel">
+                            {!smiRucne && (f.status === STAV_UHRAZENO || f.status === STAV_CASTECNE || smiOznacitUhrazenou(f.status)
+                              || (aktivniUhrady.get(f.id) ?? []).length > 0) ? (
+                              <small style={{ display: 'block', padding: '6px 10px', fontSize: '12px', color: 'var(--mosaz)', maxWidth: '260px' }}>
+                                {PROC_NESMI_RUCNE}
+                              </small>
+                            ) : null}
                             {f.status === STAV_UHRAZENO || f.status === STAV_CASTECNE ? (
                               <form action={vratitNeuhrazenou}>
                                 <input type="hidden" name="rozsah" value={rozsah} />
                                 <input type="hidden" name="id" value={f.id} />
-                                <button type="submit" className="ft-kebab-polozka" style={tlacitkoNabidky}>
+                                <button type="submit" className="ft-kebab-polozka" style={tlacitkoNabidky} disabled={!smiRucne} title={smiRucne ? undefined : PROC_NESMI_RUCNE}>
                                   Vrátit mezi neuhrazené
                                 </button>
                               </form>
@@ -377,7 +391,7 @@ export default async function FakturySeznam({
                                   aria-label="Důvod ruční úhrady"
                                   style={polickoNabidky}
                                 />
-                                <button type="submit" className="ft-kebab-polozka" style={tlacitkoNabidky}>
+                                <button type="submit" className="ft-kebab-polozka" style={tlacitkoNabidky} disabled={!smiRucne} title={smiRucne ? undefined : PROC_NESMI_RUCNE}>
                                   {f.castka_haleru < 0 ? 'Označit dobropis jako vyrovnaný' : 'Označit jako uhrazenou'}
                                 </button>
                               </form>
@@ -413,7 +427,7 @@ export default async function FakturySeznam({
                                   aria-label="Důvod započtení dobropisu"
                                   style={polickoNabidky}
                                 />
-                                <button type="submit" className="ft-kebab-polozka" style={tlacitkoNabidky}>
+                                <button type="submit" className="ft-kebab-polozka" style={tlacitkoNabidky} disabled={!smiRucne} title={smiRucne ? undefined : PROC_NESMI_RUCNE}>
                                   Započíst proti faktuře
                                 </button>
                               </form>
@@ -436,7 +450,7 @@ export default async function FakturySeznam({
                                   aria-label="Důvod zrušení ruční úhrady"
                                   style={polickoNabidky}
                                 />
-                                <button type="submit" className="ft-kebab-polozka" style={tlacitkoNabidky}>
+                                <button type="submit" className="ft-kebab-polozka" style={tlacitkoNabidky} disabled={!smiRucne} title={smiRucne ? undefined : PROC_NESMI_RUCNE}>
                                   {u.zapocet_id ? 'Zrušit započtení' : 'Zrušit ruční úhradu'}
                                 </button>
                               </form>

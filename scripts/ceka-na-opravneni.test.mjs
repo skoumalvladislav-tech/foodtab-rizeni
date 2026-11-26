@@ -410,17 +410,22 @@ const { ZrusitPozvanku } = await nactiModul('app/[rozsah]/nastaveni/lide/cekajic
 ])
 
 const AKCE_LIDE = adresaModulu('app/[rozsah]/nastaveni/lide/akce.ts', SPOLECNE)
+// Limit schvalování (Finance Fáze 0, krok 4) — sdílený formulář Lidí
+// a Zařazení. Skutečný kód; podstrčené jsou jen moduly ze SPOLECNE.
+const AKCE_SCHVALOVANI = adresaModulu('app/[rozsah]/nastaveni/schvalovani-akce.ts', SPOLECNE)
 const StrankaLide = (await nactiModul('app/[rozsah]/nastaveni/lide/page.tsx', [
   ...SPOLECNE, ['./akce', AKCE_LIDE], ['./ceka-akce', CEKA_AKCE], ['./pozvanky-akce', POZVANKY_AKCE],
+  ['./schvalovani-akce', AKCE_SCHVALOVANI],
 ])).default
 const StrankaLideZachyt = (await nactiModul('app/[rozsah]/nastaveni/lide/page.tsx', [
   ...SPOLECNE, ['./akce', AKCE_LIDE], ['./ceka-akce', CEKA_AKCE], ['./pozvanky-akce', POZVANKY_AKCE],
+  ['./schvalovani-akce', AKCE_SCHVALOVANI],
   ['./vystaveni', STUB_VYSTAVENI],
 ])).default
 const AKCE_ROLE = adresaModulu('app/[rozsah]/nastaveni/role/akce.ts', SPOLECNE)
 const NABIDKA = adresaModulu('app/[rozsah]/nabidka.ts', SPOLECNE)
 const StrankaRole = (await nactiModul('app/[rozsah]/nastaveni/role/page.tsx', [
-  ...SPOLECNE, ['./akce', AKCE_ROLE], ['../../nabidka', NABIDKA],
+  ...SPOLECNE, ['./akce', AKCE_ROLE], ['../../nabidka', NABIDKA], ['./schvalovani-akce', AKCE_SCHVALOVANI],
 ])).default
 const { PoznamkaKUctu } = await nactiModul('app/[rozsah]/nastaveni/lide/vystaveni.tsx', [
   ...SPOLECNE, ['./akce', AKCE_LIDE],

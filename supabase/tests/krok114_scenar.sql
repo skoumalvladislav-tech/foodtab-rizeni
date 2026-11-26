@@ -1,0 +1,1002 @@
+-- Scénář pro krok 114 — Finance Fáze 0, krok 4: právo „Schvalovat nákupy
+-- a platby" (finance.approve), limit, pobočky, záznam schválení.
+--
+-- Migrace: 20261122100000_pravo_schvalovat_platby.sql.
+-- Zadání: docs/finance-faze0-zadani.md, oddíl Krok 4, zkoušky 5 a 6.
+--
+-- Pokrývá:
+--   1. katalog: právo s popiskem, nová firma ho nikomu nedá (bez dosazení);
+--   2. app.smi_schvalit: majitel vždy (i jen na pobočce), bez práva ne,
+--      limit pod/na/nad, jiná měna a neznámá částka jen bez limitu,
+--      prázdná měna = Kč, omezení na pobočky (faktura a firemní účet bez
+--      pobočky ne), výjimka u člověka přebíjí zařazení, cizí firma ne;
+--   3. faktura: bez práva neschválí (funkcí ani přímým zápisem přes REST),
+--      schválenou nezaloží (funkce uloží „Ke schválení", přímý INSERT
+--      odmítnut), doklad bez IČO projde; s limitem pod ano, nad / EUR /
+--      nepřečtená částka ne; ven ze schváleného stavu přímo dál jde;
+--      příloha jen z vlastní složky firmy;
+--   4. párování: bez práva ani ručně, ani návrh, ani ruční úhrada; limit;
+--      pobočka účtu; firemní účet bez pobočky jen bez omezení; rušení;
+--      přímý zápis párování — granty;
+--   5. dávka výpisu: bez práva jen návrhy (nic jistě), s limitem taky
+--      (otázka 164), bez limitu ano;
+--   6. přidělování: správce s limitem právo nikomu nedá (ani sobě), limit
+--      nezvedne ani nezruší (funkcí ani REST), přeřazení a rozsah;
+--      majitel smí; vlastní limit nikdo; pobočka cizí firmy ne;
+--   7. záznam schválení: kdo, kolik, co, podle čeho; čte jen majitel;
+--   8. zkouška 6 — RLS nových tabulek: jiná firma ani pobočka nevidí;
+--   9. objednávky: „schvaleno" jen funkcí s právem;
+--  10. zkouška 11: živé tvary faktur projdou beze změny;
+--  11. granty a katalog funkcí.
+--
+-- Vlastní firmy a vlastní id — CI pouští všechny scénáře v jedné databázi.
+
+\set ON_ERROR_STOP on
+
+create or replace function pg_temp.check(p_name text, p_ok boolean)
+returns void language plpgsql as $$
+begin
+  if p_ok then raise notice '  OK    %', p_name;
+  else raise exception 'SELHALO: %', p_name; end if;
+end $$;
+
+create or replace function pg_temp.spadne_hlaskou(p_sql text, p_stav text, p_hlaska text)
+returns boolean language plpgsql as $$
+begin
+  execute p_sql;
+  return false;
+exception when others then
+  if not (sqlstate = p_stav and sqlerrm like '%' || p_hlaska || '%') then
+    raise notice '  (spadlo jinak: % %)', sqlstate, sqlerrm;
+  end if;
+  return sqlstate = p_stav and sqlerrm like '%' || p_hlaska || '%';
+end $$;
+
+create or replace function pg_temp.projde(p_sql text)
+returns boolean language plpgsql as $$
+begin
+  execute p_sql;
+  return true;
+exception when others then
+  raise notice '  (neprošlo: % %)', sqlstate, sqlerrm;
+  return false;
+end $$;
+
+create or replace function pg_temp.hodnota(p_sql text)
+returns text language plpgsql as $$
+declare
+  v text;
+begin
+  execute p_sql into v;
+  return coalesce(v, '(NULL)');
+exception when others then
+  return 'chyba ' || sqlstate || ': ' || sqlerrm;
+end $$;
+
+create or replace function pg_temp.zmeneno(p_sql text)
+returns integer language plpgsql as $$
+declare
+  n integer;
+begin
+  execute p_sql;
+  get diagnostics n = row_count;
+  return n;
+exception when others then
+  raise notice '  (spadlo: % %)', sqlstate, sqlerrm;
+  return -1;
+end $$;
+
+-- Faktura (superuživatel = služba).
+create or replace function pg_temp.faktura(
+  p_tenant uuid, p_cislo text, p_vs text, p_castka integer,
+  p_mena text default 'CZK', p_stav text default 'Ke kontrole úhrady', p_ucet text default null)
+returns uuid language plpgsql as $$
+declare
+  v uuid;
+  d date := current_date - 5;
+begin
+  insert into public.faktury (tenant_id, dodavatel, cislo_faktury, variabilni_symbol, castka_haleru,
+                              mena, datum_vystaveni, duzp, splatnost, ucet_dodavatele, stav)
+  values (p_tenant, 'Dodavatel 114 s.r.o.', p_cislo, p_vs, p_castka, p_mena, d, d, d + 14, p_ucet, p_stav)
+  returning id into v;
+  return v;
+end $$;
+
+-- Pohyb z banky (superuživatel).
+create or replace function pg_temp.pohyb(
+  p_tenant uuid, p_ucet uuid, p_castka integer, p_vs text, p_mena text default 'CZK')
+returns uuid language plpgsql as $$
+declare
+  v uuid;
+begin
+  insert into public.transakce (tenant_id, ucet_id, smer, castka_haleru, mena, datum, protistrana, protiucet, vs,
+                                zdroj, externi_id)
+  values (p_tenant, p_ucet, 'vydaj', p_castka, p_mena, current_date - 2, 'Dodavatel 114 s.r.o.',
+          '19-2000145399/0800', p_vs, 'banka_api', 'k114-' || gen_random_uuid()::text)
+  returning id into v;
+  return v;
+end $$;
+
+create or replace function pg_temp.radek(p_castka integer, p_vs text)
+returns jsonb language sql as $$
+  select jsonb_build_object(
+    'datum', to_char(current_date - 3, 'YYYY-MM-DD'), 'smer', 'vydaj',
+    'castka_haleru', p_castka, 'mena', 'CZK', 'protistrana', 'Dodavatel 114 s.r.o.',
+    'protiucet', '19-2000145399/0800', 'vs', p_vs, 'poznamka', '')
+$$;
+
+create or replace function pg_temp.nahrat(p_tenant uuid, p_ucet uuid, p_hash text, p_radky jsonb)
+returns uuid language plpgsql as $$
+declare
+  v uuid;
+begin
+  select x.davka_id into v
+    from public.importovat_vypis(p_tenant, p_ucet, 'csv_banka', 'krok114.csv', p_hash, p_radky) x;
+  return v;
+exception when others then
+  raise notice '  (import spadl: % %)', sqlstate, sqlerrm;
+  return null;
+end $$;
+
+-- Ruční párování v roli, která právě platí: stav faktury, nebo chyba.
+create or replace function pg_temp.sparuj(p_tenant uuid, p_t uuid, p_f uuid, p_castka integer)
+returns text language plpgsql as $$
+declare
+  v record;
+begin
+  select * into v from public.sparovat_platbu_s_fakturou(p_tenant, p_t, p_f, p_castka, null);
+  return coalesce(v.stav_faktury, '(beze změny)');
+exception when others then
+  return 'chyba ' || sqlstate || ': ' || sqlerrm;
+end $$;
+
+create or replace function pg_temp.schval(p_tenant uuid, p_f uuid)
+returns text language plpgsql as $$
+begin
+  return public.schvalit_fakturu(p_tenant, p_f);
+exception when others then
+  return 'chyba ' || sqlstate || ': ' || sqlerrm;
+end $$;
+
+-- Ruční založení funkcí: stav nové faktury, nebo chyba.
+create or replace function pg_temp.zaloz(p_tenant uuid, p_cislo text, p_castka integer, p_mena text default 'CZK',
+                                         p_ico text default null, p_priloha text default null)
+returns text language plpgsql as $$
+declare
+  v record;
+begin
+  select * into v from public.zalozit_fakturu(p_tenant, 'Ruční 114 s.r.o.', p_ico, p_cislo, null, p_castka, p_mena,
+                                              current_date, null, current_date + 14, null, null, p_priloha);
+  return v.stav_faktury;
+exception when others then
+  return 'chyba ' || sqlstate || ': ' || sqlerrm;
+end $$;
+
+create or replace function pg_temp.stav(p_f uuid)
+returns text language sql as $$
+  select coalesce((select f.stav from public.faktury f where f.id = p_f), '(žádná)')
+$$;
+
+-- app.smi_schvalit přihlášeného jako t/f.
+create or replace function pg_temp.smi(p_tenant uuid, p_castka bigint, p_mena text, p_branch uuid)
+returns text language plpgsql as $$
+begin
+  return case when app.smi_schvalit(p_tenant, p_castka, p_mena, p_branch) then 't' else 'f' end;
+exception when others then
+  return 'chyba ' || sqlstate;
+end $$;
+
+reset role;
+select set_config('test.user_id', '', false);
+
+
+-- =====================================================================
+-- PŘÍPRAVA
+--
+-- Firma A (Finance, Provoz, Objednávky; Faktury otevřené), pobočky PA, PB:
+--   Marie — majitelka, celá firma;
+--   Ota   — majitel, členství JEN na PA;
+--   Bára  — finance + Faktury + nastavení + nákup, BEZ finance.approve;
+--   Lukáš — totéž + finance.approve, výjimka: limit 10 000 Kč;
+--   Nina  — totéž + finance.approve, bez limitu (smí udělovat);
+--   Pavel — finance + Faktury + finance.approve, zařazení s omezením jen na PA;
+--   Vít   — stejné zařazení jako Pavel, výjimka: limit 5 000 Kč, bez poboček.
+-- Firma B (cizí): Bohdan — majitel, pobočka PG.
+-- =====================================================================
+
+\set maj   11140000-0000-0000-0000-000000000001
+\set ota   11140000-0000-0000-0000-000000000002
+\set bara  11140000-0000-0000-0000-000000000003
+\set luk   11140000-0000-0000-0000-000000000004
+\set nina  11140000-0000-0000-0000-000000000005
+\set pavel 11140000-0000-0000-0000-000000000006
+\set vit   11140000-0000-0000-0000-000000000007
+\set cizi  11140000-0000-0000-0000-000000000008
+\set novy  11140000-0000-0000-0000-000000000009
+
+insert into auth.users (id, email, raw_user_meta_data) values
+  (:'maj',   'marie114@foodtab.cz', '{"full_name":"Marie Stočtrnáctá"}'),
+  (:'ota',   'ota114@foodtab.cz',   '{"full_name":"Ota Stočtrnáctý"}'),
+  (:'bara',  'bara114@foodtab.cz',  '{"full_name":"Bára Stočtrnáctá"}'),
+  (:'luk',   'lukas114@foodtab.cz', '{"full_name":"Lukáš Stočtrnáctý"}'),
+  (:'nina',  'nina114@foodtab.cz',  '{"full_name":"Nina Stočtrnáctá"}'),
+  (:'pavel', 'pavel114@foodtab.cz', '{"full_name":"Pavel Stočtrnáctý"}'),
+  (:'vit',   'vit114@foodtab.cz',   '{"full_name":"Vít Stočtrnáctý"}'),
+  (:'cizi',  'bohdan114@foodtab.cz','{"full_name":"Bohdan Stočtrnáctý"}'),
+  (:'novy',  'novy114@foodtab.cz',  '{"full_name":"Nový Stočtrnáctý"}');
+
+insert into public.tenants (name, legal_name, currency, timezone)
+values ('Krok114 Alfa s.r.o.', 'Krok114 Alfa s.r.o.', 'CZK', 'Europe/Prague') returning id as firma \gset
+insert into public.tenant_modules (tenant_id, module_key)
+values (:'firma', 'provoz'), (:'firma', 'finance'), (:'firma', 'objednavky')
+on conflict do nothing;
+insert into public.faktury_prevod (tenant_id, stav, zdroj, dokonceno_kdy)
+values (:'firma', 'dokonceno', 'krok114.test', now());
+insert into public.branches (tenant_id, name, slug) values (:'firma', 'Krok114 PA', 'krok114-pa') returning id as pa \gset
+insert into public.branches (tenant_id, name, slug) values (:'firma', 'Krok114 PB', 'krok114-pb') returning id as pb \gset
+
+insert into public.tenants (name, legal_name, currency, timezone)
+values ('Krok114 Cizí s.r.o.', 'Krok114 Cizí s.r.o.', 'CZK', 'Europe/Prague') returning id as firma_b \gset
+insert into public.tenant_modules (tenant_id, module_key) values (:'firma_b', 'provoz'), (:'firma_b', 'finance')
+on conflict do nothing;
+insert into public.branches (tenant_id, name, slug) values (:'firma_b', 'Krok114 PG', 'krok114-pg') returning id as pg \gset
+
+insert into public.positions (tenant_id, key, label, department, active)
+values (:'firma', 'krok114_bez', 'Krok114 — bez schvalování', 'provoz', true) returning id as z_bez \gset
+insert into public.positions (tenant_id, key, label, department, active)
+values (:'firma', 'krok114_schv', 'Krok114 — schvaluje', 'provoz', true) returning id as z_schv \gset
+insert into public.positions (tenant_id, key, label, department, active)
+values (:'firma', 'krok114_pob', 'Krok114 — schvaluje jen PA', 'provoz', true) returning id as z_pob \gset
+insert into public.positions (tenant_id, key, label, department, active)
+values (:'firma', 'krok114_nova', 'Krok114 — nové zařazení', 'provoz', true) returning id as z_nova \gset
+insert into public.position_permissions (tenant_id, position_id, permission_key)
+select :'firma', z.id, k.klic
+  from (values (:'z_bez'::uuid), (:'z_schv'::uuid)) z(id)
+ cross join (values ('finance.read'), ('finance.manage'), ('faktury.read'), ('faktury.manage'),
+                    ('settings.manage'), ('purchasing.read'), ('purchasing.manage')) k(klic);
+insert into public.position_permissions (tenant_id, position_id, permission_key)
+select :'firma', :'z_pob', k.klic
+  from (values ('finance.read'), ('finance.manage'), ('faktury.read'), ('faktury.manage')) k(klic);
+insert into public.position_permissions (tenant_id, position_id, permission_key) values
+  (:'firma', :'z_schv', 'finance.approve'),
+  (:'firma', :'z_pob', 'finance.approve');
+
+insert into public.employees (tenant_id, user_id, full_name, employment_type, je_majitel)
+values (:'firma', :'maj', 'Marie Stočtrnáctá', 'hpp', true) returning id as e_maj \gset
+insert into public.employees (tenant_id, branch_id, user_id, full_name, employment_type, je_majitel)
+values (:'firma', :'pa', :'ota', 'Ota Stočtrnáctý', 'hpp', true) returning id as e_ota \gset
+insert into public.employees (tenant_id, user_id, position_id, full_name, employment_type)
+values (:'firma', :'bara', :'z_bez', 'Bára Stočtrnáctá', 'hpp') returning id as e_bara \gset
+insert into public.employees (tenant_id, user_id, position_id, full_name, employment_type)
+values (:'firma', :'luk', :'z_schv', 'Lukáš Stočtrnáctý', 'hpp') returning id as e_luk \gset
+insert into public.employees (tenant_id, user_id, position_id, full_name, employment_type)
+values (:'firma', :'nina', :'z_schv', 'Nina Stočtrnáctá', 'hpp') returning id as e_nina \gset
+insert into public.employees (tenant_id, user_id, position_id, full_name, employment_type)
+values (:'firma', :'pavel', :'z_pob', 'Pavel Stočtrnáctý', 'hpp') returning id as e_pavel \gset
+insert into public.employees (tenant_id, user_id, position_id, full_name, employment_type)
+values (:'firma', :'vit', :'z_pob', 'Vít Stočtrnáctý', 'hpp') returning id as e_vit \gset
+insert into public.memberships (tenant_id, user_id, role_id, scope, status) values
+  (:'firma', :'maj',   null, 'tenant', 'active'),
+  (:'firma', :'ota',   null, 'branch', 'active'),
+  (:'firma', :'bara',  null, 'tenant', 'active'),
+  (:'firma', :'luk',   null, 'tenant', 'active'),
+  (:'firma', :'nina',  null, 'tenant', 'active'),
+  (:'firma', :'pavel', null, 'tenant', 'active'),
+  (:'firma', :'vit',   null, 'tenant', 'active');
+insert into public.membership_branches (membership_id, branch_id)
+select m.id, :'pa'::uuid from public.memberships m where m.tenant_id = :'firma' and m.user_id = :'ota';
+
+insert into public.employees (tenant_id, branch_id, user_id, full_name, employment_type, je_majitel)
+values (:'firma_b', :'pg', :'cizi', 'Bohdan Stočtrnáctý', 'hpp', true) returning id as e_cizi \gset
+insert into public.memberships (tenant_id, user_id, role_id, scope, status)
+values (:'firma_b', :'cizi', null, 'tenant', 'active');
+
+insert into public.platebni_ucty (tenant_id, branch_id, nazev, typ)
+values (:'firma', null, 'Krok114 firemní účet', 'banka') returning id as u_firma \gset
+insert into public.platebni_ucty (tenant_id, branch_id, nazev, typ)
+values (:'firma', :'pa', 'Krok114 účet PA', 'banka') returning id as u_pa \gset
+insert into public.platebni_ucty (tenant_id, branch_id, nazev, typ)
+values (:'firma', :'pb', 'Krok114 účet PB', 'banka') returning id as u_pb \gset
+
+-- Limity nastaví majitelka funkcí (zároveň zkouška „majitel smí").
+set role authenticated;
+select set_config('test.user_id', :'maj', false);
+select pg_temp.hodnota(format('select public.nastavit_schvalovaci_limit(%L, %L, null, 1000000, false, null)',
+  :'firma', :'e_luk')) as lim_luk \gset
+select pg_temp.hodnota(format('select public.nastavit_schvalovaci_limit(%L, null, %L, null, true, array[%L]::uuid[])',
+  :'firma', :'z_pob', :'pa')) as lim_pob \gset
+select pg_temp.hodnota(format('select public.nastavit_schvalovaci_limit(%L, %L, null, 500000, false, null)',
+  :'firma', :'e_vit')) as lim_vit \gset
+reset role;
+select set_config('test.user_id', '', false);
+select pg_temp.check('příprava: majitelka nastavila limity funkcí — Lukáš 10 000 Kč, zařazení Pavla jen PA, Vít 5 000 Kč — naměřeno: '
+    || :'lim_luk' || ' / ' || :'lim_pob' || ' / ' || :'lim_vit',
+  (select limit_haleru from public.schvalovaci_limity where employee_id = :'e_luk') = 1000000
+  and (select jen_pobocky from public.schvalovaci_limity where position_id = :'z_pob')
+  and (select array_agg(branch_id) from public.schvalovaci_limity_pobocky
+        where limit_id = (select id from public.schvalovaci_limity where position_id = :'z_pob')) = array[:'pa'::uuid]
+  and (select limit_haleru from public.schvalovaci_limity where employee_id = :'e_vit') = 500000);
+
+
+\echo ''
+\echo '== 1. Katalog: právo bez zpětného dosazení =============================='
+
+select pg_temp.check('katalog: finance.approve v modulu finance s popiskem Schvalovat nákupy a platby',
+  exists (select 1 from public.permissions
+           where key = 'finance.approve' and module_key = 'finance' and label = 'Schvalovat nákupy a platby'));
+
+-- Nová firma (app.create_tenant ze šablon): zařazení právo nedostanou,
+-- má ho jen majitel.
+set role authenticated;
+select set_config('test.user_id', :'novy', false);
+select app.create_tenant('Krok114 Nová s.r.o.', 'Nový Stočtrnáctý') as firma_n \gset
+reset role;
+select set_config('test.user_id', '', false);
+insert into public.tenant_modules (tenant_id, module_key) values (:'firma_n', 'finance') on conflict do nothing;
+select pg_temp.check('nová firma: žádné zařazení ani výjimka finance.approve nemá — naměřeno: '
+    || (select count(*) from public.position_permissions where tenant_id = :'firma_n' and permission_key = 'finance.approve')
+    || ' / ' || (select count(*) from public.position_permissions where tenant_id = :'firma_n'),
+  (select count(*) from public.position_permissions where tenant_id = :'firma_n') > 0
+  and not exists (select 1 from public.position_permissions where tenant_id = :'firma_n' and permission_key = 'finance.approve')
+  and not exists (select 1 from public.employee_permissions where tenant_id = :'firma_n' and permission_key = 'finance.approve'));
+set role authenticated;
+select set_config('test.user_id', :'novy', false);
+select pg_temp.smi(:'firma_n', 100000000, 'EUR', null) as v \gset
+reset role;
+select set_config('test.user_id', '', false);
+select pg_temp.check('nová firma: zakladatel jako majitel schvaluje cokoli — naměřeno: ' || :'v', :'v' = 't');
+
+
+\echo ''
+\echo '== 2. Kdo smí schválit: app.smi_schvalit ================================'
+
+set role authenticated;
+select set_config('test.user_id', :'maj', false);
+select pg_temp.smi(:'firma', 100000000, 'EUR', null) || pg_temp.smi(:'firma', null, null, null)
+    || pg_temp.smi(:'firma', 1, 'CZK', :'pb') as v \gset
+select pg_temp.check('majitelka: cokoli, i bez částky a měny, i na pobočce — naměřeno: ' || :'v', :'v' = 'ttt');
+
+select set_config('test.user_id', :'ota', false);
+select pg_temp.smi(:'firma', 100000000, 'CZK', null) || pg_temp.smi(:'firma', 100, 'CZK', :'pb') as v \gset
+select pg_temp.check('majitel jen na pobočce PA: schvaluje i fakturu bez pobočky a platbu PB — naměřeno: ' || :'v', :'v' = 'tt');
+
+-- Limit, který člověku zůstal z doby, kdy ještě nebyl majitelem: majitele
+-- neomezuje (app.smi_schvalit se na majitele ptá dřív než na limit).
+reset role;
+select set_config('test.user_id', '', false);
+insert into public.schvalovaci_limity (tenant_id, employee_id, limit_haleru, jen_pobocky)
+values (:'firma', :'e_ota', 100, true) returning id as lim_ota \gset
+set role authenticated;
+select set_config('test.user_id', :'ota', false);
+select pg_temp.smi(:'firma', 100000000, 'CZK', null) || pg_temp.smi(:'firma', 100, 'EUR', :'pb') as v \gset
+reset role;
+select set_config('test.user_id', '', false);
+delete from public.schvalovaci_limity where id = :'lim_ota';
+select pg_temp.check('majitel s limitem z doby před jmenováním: limit ani pobočky ho neomezují — naměřeno: ' || :'v', :'v' = 'tt');
+set role authenticated;
+select set_config('test.user_id', :'ota', false);
+-- ROZHODNOUT (otázka 161): data mu dál otevírá jen has_access — Faktury
+-- čte jen za celou firmu, takže párovat nemůže.
+select case when app.smi_potvrdit_parovani(:'firma', :'pa', 100, 'CZK') then 't' else 'f' end as v \gset
+select pg_temp.check('majitel jen na pobočce: párovat na PA nemůže — Faktury vidí jen za celou firmu — naměřeno: ' || :'v', :'v' = 'f');
+
+select set_config('test.user_id', :'bara', false);
+select pg_temp.smi(:'firma', 1, 'CZK', null) || pg_temp.smi(:'firma', 1, 'CZK', :'pa') || pg_temp.smi(:'firma', null, null, null) as v \gset
+select pg_temp.check('Bára bez práva: nic, ani korunu — naměřeno: ' || :'v', :'v' = 'fff');
+
+select set_config('test.user_id', :'luk', false);
+select pg_temp.smi(:'firma', 999999, 'CZK', null) || pg_temp.smi(:'firma', 1000000, 'CZK', null)
+    || pg_temp.smi(:'firma', 1000001, 'CZK', null) || pg_temp.smi(:'firma', 100, 'EUR', null)
+    || pg_temp.smi(:'firma', null, 'CZK', null) || pg_temp.smi(:'firma', 100, null, null)
+    || pg_temp.smi(:'firma', 500, '', null) || pg_temp.smi(:'firma', -999999, 'czk', :'pb') as v \gset
+select pg_temp.check('Lukáš s limitem 10 000 Kč: pod a na limitu ano, nad ne, EUR ne, neznámá částka i měna ne, prázdná měna = Kč, dobropis v absolutní hodnotě — naměřeno: ' || :'v',
+  :'v' = 'ttfffftt');
+
+select set_config('test.user_id', :'pavel', false);
+select pg_temp.smi(:'firma', 100000000, 'CZK', :'pa') || pg_temp.smi(:'firma', 100, 'CZK', :'pb')
+    || pg_temp.smi(:'firma', 100, 'CZK', null) || pg_temp.smi(:'firma', 100, 'EUR', :'pa') as v \gset
+select pg_temp.check('Pavel jen PA bez limitu: PA cokoli i v EUR, PB ne, bez pobočky — faktura, firemní účet — ne — naměřeno: ' || :'v',
+  :'v' = 'tfft');
+
+select set_config('test.user_id', :'vit', false);
+select pg_temp.smi(:'firma', 400000, 'CZK', null) || pg_temp.smi(:'firma', 600000, 'CZK', null)
+    || pg_temp.smi(:'firma', 400000, 'CZK', :'pb') as v \gset
+select pg_temp.check('Vít: výjimka u člověka přebíjí zařazení — limit 5 000 Kč, pobočky neomezené — naměřeno: ' || :'v',
+  :'v' = 'tft');
+
+select set_config('test.user_id', :'nina', false);
+select pg_temp.smi(:'firma', null, null, null) || pg_temp.smi(:'firma', 100000000, 'EUR', :'pb') as v \gset
+select pg_temp.check('Nina bez limitu: cokoli — naměřeno: ' || :'v', :'v' = 'tt');
+
+select set_config('test.user_id', :'cizi', false);
+select pg_temp.smi(:'firma', 1, 'CZK', null) || pg_temp.smi(:'firma_b', 1, 'CZK', null) as v \gset
+select pg_temp.check('majitel cizí firmy: ve firmě A nic, ve své ano — naměřeno: ' || :'v', :'v' = 'ft');
+
+-- Obrazovky: smi_schvalit_vice = totéž po položkách.
+select set_config('test.user_id', :'luk', false);
+select array_to_string(public.smi_schvalit_vice(:'firma', array[500000, 2000000, 100]::bigint[],
+                                                array['CZK', 'CZK', 'EUR'], array[null, null, null]::uuid[]), ',') as v \gset
+select pg_temp.check('smi_schvalit_vice pro Lukáše: 5 000 Kč ano, 20 000 Kč ne, EUR ne — naměřeno: ' || :'v', :'v' = 't,f,f');
+select case when public.smi_potvrdit_parovani(:'firma', null) then 't' else 'f' end
+    || case when public.smi_udelit_schvalovani(:'firma') then 't' else 'f' end as v \gset
+select pg_temp.check('Lukáš: párovat aspoň něco smí, udělovat schvalování ne — naměřeno: ' || :'v', :'v' = 'tf');
+select set_config('test.user_id', :'bara', false);
+select case when public.smi_potvrdit_parovani(:'firma', null) then 't' else 'f' end as v \gset
+select pg_temp.check('Bára: tlačítka párování nevidí — naměřeno: ' || :'v', :'v' = 'f');
+reset role;
+select set_config('test.user_id', '', false);
+
+
+\echo ''
+\echo '== 3. Faktura: schválení a ruční založení ==============================='
+
+select pg_temp.faktura(:'firma', 'K114-S1', '11401', 500000, 'CZK', 'Ke schválení') as f_s1 \gset
+select pg_temp.faktura(:'firma', 'K114-S2', '11402', 2000000, 'CZK', 'Ke schválení') as f_s2 \gset
+select pg_temp.faktura(:'firma', 'K114-S3', '11403', 10000, 'EUR', 'Ke schválení') as f_s3 \gset
+select pg_temp.faktura(:'firma', 'K114-S4', '11404', 0, 'CZK', 'Ke schválení') as f_s4 \gset
+select pg_temp.faktura(:'firma', 'K114-S5', '11405', 300000, 'CZK', 'Ke schválení') as f_s5 \gset
+select pg_temp.faktura(:'firma', 'K114-S6', '11406', 100000, 'CZK', 'Nutná ruční kontrola (chybí VS)') as f_s6 \gset
+select pg_temp.faktura(:'firma', 'K114-S7', '11407', 100000, 'CZK', 'Ke kontrole úhrady') as f_s7 \gset
+select pg_temp.faktura(:'firma', 'K114-S8', '11408', 100000, 'CZK', 'Odmítnuto') as f_s8 \gset
+select pg_temp.faktura(:'firma', 'K114-S9', '11409', 100000, 'CZK', 'Ke schválení') as f_s9 \gset
+
+set role authenticated;
+select set_config('test.user_id', :'bara', false);
+select pg_temp.schval(:'firma', :'f_s5') as v \gset
+select pg_temp.check('Bára: funkcí fakturu neschválí — 42501 — naměřeno: ' || :'v' || ' / ' || pg_temp.stav(:'f_s5'),
+  :'v' like 'chyba 42501:%Nemáte oprávnění schválit%' and pg_temp.stav(:'f_s5') = 'Ke schválení');
+select pg_temp.check('Bára: přímým zápisem přes REST Ke schválení → Ke kontrole úhrady ne',
+  pg_temp.spadne_hlaskou(format($s$update public.faktury set stav = 'Ke kontrole úhrady' where id = %L$s$, :'f_s5'),
+                         '42501', 'posune jen schválení'));
+select pg_temp.check('Bára: přímým zápisem Ke schválení → Neuhrazeno ne',
+  pg_temp.spadne_hlaskou(format($s$update public.faktury set stav = 'Neuhrazeno' where id = %L$s$, :'f_s5'),
+                         '42501', 'posune jen schválení'));
+select pg_temp.check('Bára: přímým zápisem Nutná ruční kontrola → Ke kontrole úhrady ne',
+  pg_temp.spadne_hlaskou(format($s$update public.faktury set stav = 'Ke kontrole úhrady' where id = %L$s$, :'f_s6'),
+                         '42501', 'posune jen schválení'));
+select pg_temp.check('Bára: přímým zápisem mezi schválenými stavy Ke kontrole úhrady → Neuhrazeno ne',
+  pg_temp.spadne_hlaskou(format($s$update public.faktury set stav = 'Neuhrazeno' where id = %L$s$, :'f_s7'),
+                         '42501', 'posune jen schválení'));
+select pg_temp.check('Bára: přímým zápisem Odmítnuto → Ke kontrole úhrady ne',
+  pg_temp.spadne_hlaskou(format($s$update public.faktury set stav = 'Ke kontrole úhrady' where id = %L$s$, :'f_s8'),
+                         '42501', 'posune jen schválení'));
+select pg_temp.check('Bára: přímý INSERT schválené faktury ne — Ke kontrole úhrady, Neuhrazeno i výchozí stav',
+  pg_temp.spadne_hlaskou(format($s$insert into public.faktury (tenant_id, dodavatel, cislo_faktury, castka_haleru, stav)
+                                    values (%L, 'Podvrh 114', 'K114-P1', 1000, 'Ke kontrole úhrady')$s$, :'firma'),
+                         '42501', 'nejde založit rovnou')
+  and pg_temp.spadne_hlaskou(format($s$insert into public.faktury (tenant_id, dodavatel, cislo_faktury, castka_haleru, stav)
+                                    values (%L, 'Podvrh 114', 'K114-P2', 1000, 'Neuhrazeno')$s$, :'firma'),
+                         '42501', 'nejde založit rovnou')
+  and pg_temp.spadne_hlaskou(format($s$insert into public.faktury (tenant_id, dodavatel, cislo_faktury, castka_haleru)
+                                    values (%L, 'Podvrh 114', 'K114-P3', 1000)$s$, :'firma'),
+                         '42501', 'nejde založit rovnou'));
+-- Archivace (Faktury → Archivovat, akce.ts archivovatFakturu) stav nemění —
+-- u schválené faktury přímo projde dál.
+select pg_temp.check('Bára: archivace schválené faktury přímým zápisem projde — stav se nemění',
+  pg_temp.zmeneno(format($s$update public.faktury set archivovano = true where id = %L$s$, :'f_s7')) = 1
+  and pg_temp.zmeneno(format($s$update public.faktury set archivovano = false where id = %L$s$, :'f_s7')) = 1
+  and pg_temp.stav(:'f_s7') = 'Ke kontrole úhrady');
+-- Vyřazení souvisejících dokumentů (akce.ts vyradSouvisejiciFaktury): stav
+-- Odmítnuto + archiv + poznámka — ven ze schváleného stavu, smí.
+select pg_temp.check('Bára: ven ze schváleného stavu přímo dál smí — Ke kontrole úhrady → Odmítnuto i s archivem, nová Ke schválení',
+  pg_temp.zmeneno(format($s$update public.faktury set stav = 'Odmítnuto', poznamka_kontroly = 'Automaticky vyřazeno 114', archivovano = true
+                            where id = %L$s$, :'f_s7')) = 1
+  and pg_temp.projde(format($s$insert into public.faktury (tenant_id, dodavatel, cislo_faktury, castka_haleru, stav)
+                               values (%L, 'Podvrh 114', 'K114-P4', 1000, 'Ke schválení')$s$, :'firma')));
+-- „Je to upomínka“ ve Schvalování (oznacitJakoUpominku) je přímý zápis
+-- Ke schválení → Upomínka - zkontrolovat — neschvaluje, smí i bez práva.
+select pg_temp.zmeneno(format($s$update public.faktury set stav = 'Upomínka - zkontrolovat', poznamka_kontroly = null, archivovano = false
+                                 where id = %L and stav = 'Ke schválení'$s$, :'f_s9')) as v \gset
+select pg_temp.check('Bára: Ke schválení → Upomínka - zkontrolovat přímo smí (tlačítko „Je to upomínka“) — naměřeno: '
+    || :'v' || ' / ' || pg_temp.stav(:'f_s9'),
+  :'v' = '1' and pg_temp.stav(:'f_s9') = 'Upomínka - zkontrolovat');
+select pg_temp.zaloz(:'firma', 'K114-R1', 100000, 'CZK', null) as v \gset
+select pg_temp.check('Bára: ruční založení funkcí uloží Ke schválení — i doklad bez IČO — naměřeno: ' || :'v',
+  :'v' = 'Ke schválení'
+  and (select dodavatel_ico is null and variabilni_symbol is null from public.faktury
+        where tenant_id = :'firma' and cislo_faktury = 'K114-R1'));
+select pg_temp.zaloz(:'firma', 'K114-R2', 100000, 'CZK', null, :'firma_b' || '/rucne/' || gen_random_uuid() || '.pdf') as v \gset
+select pg_temp.zaloz(:'firma', 'K114-R3', 100000, 'CZK', null, :'firma' || '/rucne/../' || gen_random_uuid() || '.pdf') as v2 \gset
+select pg_temp.zaloz(:'firma', 'K114-R4', 100000, 'CZK', null, :'firma' || '/rucne/' || gen_random_uuid() || '.pdf') as v3 \gset
+select pg_temp.check('ruční založení: příloha cizí firmy i s .. ne, z vlastní složky ano — naměřeno: '
+    || :'v' || ' / ' || :'v2' || ' / ' || :'v3',
+  :'v' like 'chyba 23514:%Příloha musí být%' and :'v2' like 'chyba 23514:%Příloha musí být%' and :'v3' = 'Ke schválení');
+
+select set_config('test.user_id', :'luk', false);
+select pg_temp.schval(:'firma', :'f_s1') || ' / ' || pg_temp.schval(:'firma', :'f_s2') || ' / '
+    || pg_temp.schval(:'firma', :'f_s3') || ' / ' || pg_temp.schval(:'firma', :'f_s4') as v \gset
+select pg_temp.check('Lukáš: 5 000 Kč schválí, 20 000 Kč, EUR a nepřečtenou částku ne — naměřeno: ' || :'v',
+  :'v' like 'Ke kontrole úhrady / chyba 42501:%Nemáte oprávnění schválit% / chyba 42501:%Nemáte oprávnění schválit% / chyba 42501:%Nemáte oprávnění schválit%'
+  and pg_temp.stav(:'f_s1') = 'Ke kontrole úhrady' and pg_temp.stav(:'f_s2') = 'Ke schválení'
+  and pg_temp.stav(:'f_s3') = 'Ke schválení' and pg_temp.stav(:'f_s4') = 'Ke schválení');
+select pg_temp.zaloz(:'firma', 'K114-L1', 500000) || ' / ' || pg_temp.zaloz(:'firma', 'K114-L2', 5000000)
+    || ' / ' || pg_temp.zaloz(:'firma', 'K114-L3', 100, 'EUR') as v \gset
+select pg_temp.check('Lukáš: ruční založení v limitu schválené, nad limitem a v EUR Ke schválení — naměřeno: ' || :'v',
+  :'v' = 'Ke kontrole úhrady / Ke schválení / Ke schválení');
+select pg_temp.schval(:'firma', :'f_s1') as v \gset
+select pg_temp.check('už schválenou fakturu znovu neschválí — naměřeno: ' || :'v', :'v' like 'chyba 23514:%už je schválená%');
+
+select set_config('test.user_id', :'pavel', false);
+select pg_temp.schval(:'firma', :'f_s5') as v \gset
+select pg_temp.check('Pavel jen PA: fakturu bez pobočky neschválí — naměřeno: ' || :'v', :'v' like 'chyba 42501:%Nemáte oprávnění schválit%');
+
+select set_config('test.user_id', :'cizi', false);
+select pg_temp.schval(:'firma', :'f_s5') as v \gset
+select pg_temp.check('majitel cizí firmy: fakturu firmy A neschválí — naměřeno: ' || :'v', :'v' like 'chyba 42501:%');
+
+select set_config('test.user_id', :'maj', false);
+select pg_temp.schval(:'firma', :'f_s2') || ' / ' || pg_temp.schval(:'firma', :'f_s3') as v \gset
+select pg_temp.check('majitelka: 20 000 Kč i EUR schválí — naměřeno: ' || :'v', :'v' = 'Ke kontrole úhrady / Ke kontrole úhrady');
+
+select set_config('test.user_id', :'nina', false);
+select pg_temp.schval(:'firma', :'f_s6') || ' / ' || pg_temp.schval(:'firma', :'f_s8') as v \gset
+select pg_temp.check('Nina bez limitu: schválí i Nutnou ruční kontrolu a Odmítnutou — naměřeno: ' || :'v',
+  :'v' = 'Ke kontrole úhrady / Ke kontrole úhrady');
+reset role;
+select set_config('test.user_id', '', false);
+
+
+\echo ''
+\echo '== 4. Párování, návrhy, ruční úhrada ==================================='
+
+select pg_temp.faktura(:'firma', 'K114-P10', '11410', 300000) as f_p1 \gset
+select pg_temp.pohyb(:'firma', :'u_firma', 300000, '11410') as t_p1 \gset
+select pg_temp.faktura(:'firma', 'K114-P11', '11411', 2000000) as f_p2 \gset
+select pg_temp.pohyb(:'firma', :'u_firma', 2000000, '11411') as t_p2 \gset
+select pg_temp.faktura(:'firma', 'K114-P12', '11412', 10000, 'EUR') as f_p3 \gset
+select pg_temp.pohyb(:'firma', :'u_firma', 10000, '11412', 'EUR') as t_p3 \gset
+select pg_temp.faktura(:'firma', 'K114-P13', '11413', 100000000) as f_p4 \gset
+select pg_temp.pohyb(:'firma', :'u_pa', 100000000, '11413') as t_p4 \gset
+select pg_temp.faktura(:'firma', 'K114-P14', '11414', 1000) as f_p5 \gset
+select pg_temp.pohyb(:'firma', :'u_pb', 1000, '11414') as t_p5 \gset
+select pg_temp.faktura(:'firma', 'K114-P15', '11415', 1000) as f_p6 \gset
+select pg_temp.pohyb(:'firma', :'u_firma', 1000, '11415') as t_p6 \gset
+select pg_temp.faktura(:'firma', 'K114-P16', '11416', 400000) as f_p7 \gset
+select pg_temp.pohyb(:'firma', :'u_pb', 400000, '11416') as t_p7 \gset
+select pg_temp.faktura(:'firma', 'K114-P17', '11417', 250000) as f_p8 \gset
+select pg_temp.pohyb(:'firma', :'u_firma', 250000, '11417') as t_p8 \gset
+
+set role authenticated;
+select set_config('test.user_id', :'bara', false);
+select pg_temp.sparuj(:'firma', :'t_p1', :'f_p1', 300000) as v \gset
+select pg_temp.check('Bára bez práva: ručně nespáruje — naměřeno: ' || :'v' || ' / ' || pg_temp.stav(:'f_p1'),
+  :'v' like 'chyba 42501: Nemáte oprávnění párovat%' and pg_temp.stav(:'f_p1') = 'Ke kontrole úhrady');
+select pg_temp.hodnota(format($s$select public.rucne_uhradit_fakturu(%L, %L, 300000, 'Zaplaceno hotově')$s$, :'firma', :'f_p1')) as v \gset
+select pg_temp.check('Bára bez práva: ruční zaplaceno s důvodem nezapíše — naměřeno: ' || :'v',
+  :'v' like 'chyba 42501:%spravuje přijaté faktury%' and pg_temp.stav(:'f_p1') = 'Ke kontrole úhrady');
+select pg_temp.check('Bára: párování přímo přes REST nezapíše — grant, 42501',
+  pg_temp.spadne_hlaskou(format($s$insert into public.platby_faktury (tenant_id, transakce_id, faktura, castka_haleru, stav)
+                                    values (%L, %L, %L, 300000, 'potvrzeno')$s$, :'firma', :'t_p1', :'f_p1'),
+                         '42501', '')
+  and pg_temp.spadne_hlaskou(format($s$insert into public.faktury_rucni_uhrady (tenant_id, faktura, castka_haleru, duvod)
+                                    values (%L, %L, 300000, 'Podvrh úhrady')$s$, :'firma', :'f_p1'),
+                         '42501', ''));
+
+select set_config('test.user_id', :'luk', false);
+select pg_temp.sparuj(:'firma', :'t_p1', :'f_p1', 300000) || ' / ' || pg_temp.sparuj(:'firma', :'t_p2', :'f_p2', 2000000)
+    || ' / ' || pg_temp.sparuj(:'firma', :'t_p3', :'f_p3', 10000) as v \gset
+select pg_temp.check('Lukáš: 3 000 Kč z firemního účtu spáruje, 20 000 Kč a EUR ne — naměřeno: ' || :'v',
+  :'v' like 'Uhrazeno / chyba 42501: Nemáte oprávnění párovat% / chyba 42501: Nemáte oprávnění párovat%'
+  and pg_temp.stav(:'f_p2') = 'Ke kontrole úhrady' and pg_temp.stav(:'f_p3') = 'Ke kontrole úhrady');
+select pg_temp.hodnota(format($s$select public.rucne_uhradit_fakturu(%L, %L, 100, 'Zaplaceno hotově')$s$, :'firma', :'f_p2')) as v \gset
+select pg_temp.check('Lukáš s limitem: ruční zaplaceno nezapíše ani malou částku — otázka 162 — naměřeno: ' || :'v',
+  :'v' like 'chyba 42501:%');
+select pg_temp.hodnota(format($s$select public.vratit_fakturu_mezi_neuhrazene(%L, %L, 'zkouška')$s$, :'firma', :'f_p1')) as v \gset
+select pg_temp.check('Lukáš s limitem: Vrátit mezi neuhrazené ne — naměřeno: ' || :'v',
+  :'v' like 'chyba 42501:%' and pg_temp.stav(:'f_p1') = 'Uhrazeno');
+
+select set_config('test.user_id', :'pavel', false);
+select pg_temp.sparuj(:'firma', :'t_p4', :'f_p4', 100000000) || ' / ' || pg_temp.sparuj(:'firma', :'t_p5', :'f_p5', 1000)
+    || ' / ' || pg_temp.sparuj(:'firma', :'t_p6', :'f_p6', 1000) as v \gset
+select pg_temp.check('Pavel jen PA: platbu z účtu PA spáruje i 1 000 000 Kč, z PB ne, z firemního účtu bez pobočky ne — naměřeno: ' || :'v',
+  :'v' like 'Uhrazeno / chyba 42501: Nemáte oprávnění párovat% / chyba 42501: Nemáte oprávnění párovat%');
+
+select set_config('test.user_id', :'vit', false);
+select pg_temp.sparuj(:'firma', :'t_p7', :'f_p7', 400000) as v \gset
+select pg_temp.check('Vít: výjimka přebíjí pobočky zařazení — 4 000 Kč z PB spáruje — naměřeno: ' || :'v', :'v' = 'Uhrazeno');
+
+-- Rušení: kdo by párování smel potvrdit (otázka 163).
+select id as alok_p1 from public.platby_faktury where faktura = :'f_p1' and stav = 'potvrzeno' \gset
+select set_config('test.user_id', :'bara', false);
+select pg_temp.hodnota(format($s$select public.zrusit_parovani_faktury(%L, %L, 'zkouška')$s$, :'firma', :'alok_p1')) as v \gset
+select pg_temp.check('Bára: párování nezruší — naměřeno: ' || :'v',
+  :'v' like 'chyba 42501: Rušit párování s fakturami%' and pg_temp.stav(:'f_p1') = 'Uhrazeno');
+select set_config('test.user_id', :'luk', false);
+select pg_temp.hodnota(format($s$select public.zrusit_parovani_faktury(%L, %L, 'zkouška')$s$, :'firma', :'alok_p1')) as v \gset
+select pg_temp.check('Lukáš: své párování v limitu zruší — naměřeno: ' || :'v', :'v' = 'Ke kontrole úhrady');
+reset role;
+select set_config('test.user_id', '', false);
+
+-- Návrhy (zapisuje služba).
+select pg_temp.hodnota(format($s$select public.zapsat_navrhy_parovani(%L, %L::jsonb)$s$, :'firma',
+  jsonb_build_array(
+    jsonb_build_object('transakce', :'t_p2', 'faktura', :'f_p2', 'castka_haleru', 2000000, 'duvod', 'vs+castka', 'jistota', 0.8),
+    jsonb_build_object('transakce', :'t_p8', 'faktura', :'f_p8', 'castka_haleru', 250000, 'duvod', 'vs+castka', 'jistota', 0.8)))) as v \gset
+select id as n_velky from public.platby_faktury where faktura = :'f_p2' and stav = 'navrzeno' \gset
+select id as n_maly from public.platby_faktury where faktura = :'f_p8' and transakce_id = :'t_p8' and stav = 'navrzeno' \gset
+select pg_temp.check('návrhy: příprava — dva otevřené návrhy — naměřeno: ' || :'v', :'v' = '2');
+
+set role authenticated;
+select set_config('test.user_id', :'bara', false);
+select pg_temp.hodnota(format('select stav_faktury from public.potvrdit_navrh_parovani(%L, %L)', :'firma', :'n_maly')) as v \gset
+select pg_temp.check('Bára: návrh nepotvrdí — naměřeno: ' || :'v', :'v' like 'chyba 42501:%potvrzovat párování plateb s fakturami%');
+select pg_temp.hodnota(format('select public.odmitnout_navrh_parovani(%L, %L)', :'firma', :'n_maly')) as v \gset
+select pg_temp.check('Bára: návrh neodmítne — naměřeno: ' || :'v', :'v' like 'chyba 42501:%odmítat návrhy%');
+select set_config('test.user_id', :'luk', false);
+select pg_temp.hodnota(format('select stav_faktury from public.potvrdit_navrh_parovani(%L, %L)', :'firma', :'n_velky')) as v \gset
+select pg_temp.check('Lukáš: návrh nad limit nepotvrdí — naměřeno: ' || :'v' || ' / ' || pg_temp.stav(:'f_p2'),
+  :'v' like 'chyba 42501:%potvrzovat párování plateb s fakturami%' and pg_temp.stav(:'f_p2') = 'Ke kontrole úhrady');
+select pg_temp.hodnota(format('select public.odmitnout_navrh_parovani(%L, %L)', :'firma', :'n_velky')) as v \gset
+select pg_temp.check('Lukáš: návrh nad limit ani neodmítne — naměřeno: ' || :'v', :'v' like 'chyba 42501:%odmítat návrhy%');
+select pg_temp.hodnota(format('select stav_faktury from public.potvrdit_navrh_parovani(%L, %L)', :'firma', :'n_maly')) as v \gset
+select pg_temp.check('Lukáš: návrh v limitu potvrdí — naměřeno: ' || :'v', :'v' = 'Uhrazeno');
+select set_config('test.user_id', :'maj', false);
+select pg_temp.hodnota(format('select stav_faktury from public.potvrdit_navrh_parovani(%L, %L)', :'firma', :'n_velky')) as v \gset
+select pg_temp.check('majitelka: návrh 20 000 Kč potvrdí — naměřeno: ' || :'v', :'v' = 'Uhrazeno');
+
+select set_config('test.user_id', :'nina', false);
+select pg_temp.hodnota(format($s$select public.rucne_uhradit_fakturu(%L, %L, 10000, 'Zaplaceno z jiného účtu v EUR')$s$, :'firma', :'f_p3')) as v \gset
+select pg_temp.check('Nina bez limitu: ruční zaplaceno s důvodem zapíše — naměřeno: ' || :'v', :'v' = 'Uhrazeno');
+reset role;
+select id as uhr_p3 from public.faktury_rucni_uhrady where faktura = :'f_p3' and zruseno_kdy is null \gset
+set role authenticated;
+select set_config('test.user_id', :'luk', false);
+select pg_temp.hodnota(format($s$select public.zrusit_rucni_uhradu(%L, %L, 'Zkouška zrušení 114')$s$, :'firma', :'uhr_p3')) as v \gset
+select pg_temp.check('Lukáš s limitem: cizí ruční úhradu nezruší — naměřeno: ' || :'v' || ' / ' || pg_temp.stav(:'f_p3'),
+  :'v' like 'chyba 42501:%' and pg_temp.stav(:'f_p3') = 'Uhrazeno');
+reset role;
+select set_config('test.user_id', '', false);
+
+
+\echo ''
+\echo '== 5. Dávka výpisu: bez práva jen návrhy ================================'
+
+select pg_temp.faktura(:'firma', 'K114-D1', '11421', 210000, 'CZK', 'Ke kontrole úhrady', '19-2000145399/0800') as f_d1 \gset
+select pg_temp.faktura(:'firma', 'K114-D2', '11422', 220000, 'CZK', 'Ke kontrole úhrady', '19-2000145399/0800') as f_d2 \gset
+select pg_temp.faktura(:'firma', 'K114-D3', '11423', 230000, 'CZK', 'Ke kontrole úhrady', '19-2000145399/0800') as f_d3 \gset
+select pg_temp.faktura(:'firma', 'K114-D4', '11424', 2400000, 'CZK', 'Ke kontrole úhrady', '19-2000145399/0800') as f_d4 \gset
+select pg_temp.faktura(:'firma', 'K114-D5', '11425', 250000, 'CZK', 'Ke kontrole úhrady', '19-2000145399/0800') as f_d5 \gset
+select pg_temp.faktura(:'firma', 'K114-D6', '11426', 260000, 'CZK', 'Ke kontrole úhrady', '19-2000145399/0800') as f_d6 \gset
+
+set role authenticated;
+select set_config('test.user_id', :'bara', false);
+select coalesce(pg_temp.nahrat(:'firma', :'u_firma', 'k114-d1', jsonb_build_array(pg_temp.radek(210000, '11421')))::text, 'žádná') as davka_d1 \gset
+select pg_temp.hodnota(format('select public.sparovat_jiste_z_davky(%L, %L)', :'firma', :'davka_d1')) as v \gset
+-- Posouzení je vnitřní funkce (přihlášený ji nespustí); auth.uid() zůstává Bára.
+reset role;
+select coalesce(app.posoudit_jistou_shodu(:'firma', (select id from public.transakce where import_davka_id::text = :'davka_d1'),
+                                          :'f_d1', :'davka_d1'::uuid), 'jistá') as kod \gset
+select set_config('test.user_id', '', false);
+select pg_temp.check('Bára bez práva: z vlastní dávky jistě nespáruje nic, posouzení řekne zdroj — naměřeno: '
+    || :'v' || ' / ' || :'kod' || ' / ' || pg_temp.stav(:'f_d1'),
+  :'davka_d1' <> 'žádná' and :'v' = '0' and :'kod' = 'zdroj' and pg_temp.stav(:'f_d1') = 'Ke kontrole úhrady');
+
+-- Dávka se posuzuje PO PLATBÁCH (otázka 164): Lukáš (limit 10 000 Kč)
+-- nahraje 2 200 Kč a 24 000 Kč — v limitu se spáruje jistě, nad limit ne
+-- (zůstane pro návrh).
+set role authenticated;
+select set_config('test.user_id', :'luk', false);
+select coalesce(pg_temp.nahrat(:'firma', :'u_firma', 'k114-d2',
+  jsonb_build_array(pg_temp.radek(220000, '11422'), pg_temp.radek(2400000, '11424')))::text, 'žádná') as davka_d2 \gset
+select pg_temp.hodnota(format('select public.sparovat_jiste_z_davky(%L, %L)', :'firma', :'davka_d2')) as v \gset
+reset role;
+select coalesce(app.posoudit_jistou_shodu(:'firma', (select id from public.transakce
+                                                      where import_davka_id::text = :'davka_d2' and castka_haleru = 2400000),
+                                          :'f_d4', :'davka_d2'::uuid), 'jistá') as kod \gset
+set role authenticated;
+select set_config('test.user_id', :'nina', false);
+select coalesce(pg_temp.nahrat(:'firma', :'u_firma', 'k114-d3', jsonb_build_array(pg_temp.radek(230000, '11423')))::text, 'žádná') as davka_d3 \gset
+select pg_temp.hodnota(format('select public.sparovat_jiste_z_davky(%L, %L)', :'firma', :'davka_d3')) as v2 \gset
+reset role;
+select set_config('test.user_id', '', false);
+select pg_temp.check('dávka: Lukáš s limitem spáruje jistě jen platbu v limitu, nad limit ne — otázka 164 — naměřeno: '
+    || :'v' || ' / ' || :'kod' || ' / ' || pg_temp.stav(:'f_d2') || ' / ' || pg_temp.stav(:'f_d4'),
+  :'davka_d2' <> 'žádná' and :'v' = '1' and :'kod' = 'zdroj'
+  and pg_temp.stav(:'f_d2') = 'Uhrazeno' and pg_temp.stav(:'f_d4') = 'Ke kontrole úhrady');
+select pg_temp.check('dávka: Nina bez limitu spáruje jistě — naměřeno: ' || :'v2' || ' / ' || pg_temp.stav(:'f_d3'),
+  :'v2' = '1' and pg_temp.stav(:'f_d3') = 'Uhrazeno');
+
+-- Pavel (zařazení jen PA): dávka z firemního účtu bez pobočky jistě nic,
+-- dávka z účtu PA ano.
+set role authenticated;
+select set_config('test.user_id', :'pavel', false);
+select coalesce(pg_temp.nahrat(:'firma', :'u_firma', 'k114-d5', jsonb_build_array(pg_temp.radek(250000, '11425')))::text, 'žádná') as davka_d5 \gset
+select pg_temp.hodnota(format('select public.sparovat_jiste_z_davky(%L, %L)', :'firma', :'davka_d5')) as v \gset
+select coalesce(pg_temp.nahrat(:'firma', :'u_pa', 'k114-d6', jsonb_build_array(pg_temp.radek(260000, '11426')))::text, 'žádná') as davka_d6 \gset
+select pg_temp.hodnota(format('select public.sparovat_jiste_z_davky(%L, %L)', :'firma', :'davka_d6')) as v2 \gset
+reset role;
+select coalesce(app.posoudit_jistou_shodu(:'firma', (select id from public.transakce where import_davka_id::text = :'davka_d5'),
+                                          :'f_d5', :'davka_d5'::uuid), 'jistá') as kod \gset
+select set_config('test.user_id', '', false);
+select pg_temp.check('dávka: Pavel jen PA — z firemního účtu bez pobočky jistě nic, z účtu PA ano — naměřeno: '
+    || :'v' || ' / ' || :'kod' || ' / ' || :'v2' || ' / ' || pg_temp.stav(:'f_d5') || ' / ' || pg_temp.stav(:'f_d6'),
+  :'davka_d5' <> 'žádná' and :'davka_d6' <> 'žádná' and :'v' = '0' and :'kod' = 'zdroj' and :'v2' = '1'
+  and pg_temp.stav(:'f_d5') = 'Ke kontrole úhrady' and pg_temp.stav(:'f_d6') = 'Uhrazeno');
+
+
+\echo ''
+\echo '== 6. Kdo smí právo přidělit a měnit limity ============================'
+
+set role authenticated;
+select set_config('test.user_id', :'luk', false);
+select pg_temp.check('Lukáš s limitem: finance.approve jinému zařazení nepřidá — RLS',
+  pg_temp.spadne_hlaskou(format($s$insert into public.position_permissions (tenant_id, position_id, permission_key)
+                                    values (%L, %L, 'finance.approve')$s$, :'firma', :'z_nova'), '42501', ''));
+select pg_temp.check('Lukáš s limitem: výjimku finance.approve nedá sobě ani Báře — RLS',
+  pg_temp.spadne_hlaskou(format($s$insert into public.employee_permissions (tenant_id, employee_id, permission_key, granted)
+                                    values (%L, %L, 'finance.approve', true)$s$, :'firma', :'e_luk'), '42501', '')
+  and pg_temp.spadne_hlaskou(format($s$insert into public.employee_permissions (tenant_id, employee_id, permission_key, granted)
+                                    values (%L, %L, 'finance.approve', true)$s$, :'firma', :'e_bara'), '42501', ''));
+select pg_temp.check('Lukáš s limitem: jiné právo, které sám má, zařazení přidá dál',
+  pg_temp.projde(format($s$insert into public.position_permissions (tenant_id, position_id, permission_key)
+                           values (%L, %L, 'finance.read')$s$, :'firma', :'z_nova')));
+select pg_temp.hodnota(format('select public.nastavit_schvalovaci_limit(%L, %L, null, null, false, null)', :'firma', :'e_luk')) as v \gset
+select pg_temp.hodnota(format('select public.zrusit_schvalovaci_limit(%L, %L, null)', :'firma', :'e_luk')) as v2 \gset
+select pg_temp.hodnota(format('select public.nastavit_schvalovaci_limit(%L, %L, null, 99999999, false, null)', :'firma', :'e_vit')) as v3 \gset
+select pg_temp.check('Lukáš s limitem: funkcí si limit nezvedne ani nezruší, Vítovi taky ne — naměřeno: '
+    || :'v' || ' / ' || :'v2' || ' / ' || :'v3',
+  :'v' like 'chyba 42501: Limity schvalování nastavuje jen%' and :'v2' like 'chyba 42501: Limity schvalování nastavuje jen%'
+  and :'v3' like 'chyba 42501: Limity schvalování nastavuje jen%');
+select pg_temp.check('Lukáš: limit přímo přes REST nezmění ani nesmaže — grant, 42501',
+  pg_temp.spadne_hlaskou(format('update public.schvalovaci_limity set limit_haleru = null where employee_id = %L', :'e_luk'), '42501', '')
+  and pg_temp.spadne_hlaskou(format('delete from public.schvalovaci_limity where employee_id = %L', :'e_luk'), '42501', '')
+  and pg_temp.spadne_hlaskou(format($s$insert into public.schvalovaci_limity (tenant_id, employee_id, limit_haleru)
+                                    values (%L, %L, null)$s$, :'firma', :'e_bara'), '42501', ''));
+select (case when app.smi_pridelit(:'firma', :'z_schv', 'tenant') then 't' else 'f' end)
+    || (case when app.smi_pridelit(:'firma', :'z_bez', 'tenant') then 't' else 'f' end)
+    || (case when app.smi_pridelit_zamestnance(:'firma', :'e_pavel', 'tenant') then 't' else 'f' end) as v \gset
+select pg_temp.check('Lukáš s limitem: zařazení se schvalováním nepřidělí, bez něj ano, rozsah schvalovateli nemění — naměřeno: ' || :'v',
+  :'v' = 'ftf');
+
+select set_config('test.user_id', :'nina', false);
+select (case when app.smi_pridelit(:'firma', :'z_schv', 'tenant') then 't' else 'f' end)
+    || (case when app.smi_pridelit_zamestnance(:'firma', :'e_pavel', 'tenant') then 't' else 'f' end) as v \gset
+select pg_temp.check('Nina bez limitu: zařazení se schvalováním přidělí a rozsah změní — naměřeno: ' || :'v', :'v' = 'tt');
+select pg_temp.hodnota(format('select public.nastavit_schvalovaci_limit(%L, %L, null, null, false, null)', :'firma', :'e_nina')) as v \gset
+select pg_temp.hodnota(format('select public.nastavit_schvalovaci_limit(%L, null, %L, 100, false, null)', :'firma', :'z_schv')) as v2 \gset
+select pg_temp.check('Nina: vlastní limit ani limit vlastního zařazení nezmění — naměřeno: ' || :'v' || ' / ' || :'v2',
+  :'v' like 'chyba 42501: Vlastní limit%' and :'v2' like 'chyba 42501: Limit vlastního zařazení%');
+select pg_temp.check('Nina bez limitu: finance.approve novému zařazení přidá',
+  pg_temp.projde(format($s$insert into public.position_permissions (tenant_id, position_id, permission_key)
+                           values (%L, %L, 'finance.approve')$s$, :'firma', :'z_nova')));
+
+select set_config('test.user_id', :'maj', false);
+select pg_temp.hodnota(format('select public.nastavit_schvalovaci_limit(%L, %L, null, 1000000, true, array[%L]::uuid[])',
+  :'firma', :'e_bara', :'pg')) as v \gset
+select pg_temp.check('majitelka: pobočku cizí firmy do omezení nedá — 23514 — naměřeno: ' || :'v',
+  :'v' like 'chyba 23514: Pobočka nepatří této firmě%'
+  and not exists (select 1 from public.schvalovaci_limity where employee_id = :'e_bara'));
+select pg_temp.hodnota(format('select public.nastavit_schvalovaci_limit(%L, %L, null, 3000000, false, null)', :'firma', :'e_luk')) as v \gset
+select pg_temp.smi(:'firma', 2500000, 'CZK', null) as v2 \gset
+select set_config('test.user_id', :'luk', false);
+select pg_temp.smi(:'firma', 2500000, 'CZK', null) || pg_temp.smi(:'firma', 3000001, 'CZK', null) as v3 \gset
+select set_config('test.user_id', :'cizi', false);
+select pg_temp.hodnota(format('select public.nastavit_schvalovaci_limit(%L, %L, null, null, false, null)', :'firma', :'e_luk')) as v4 \gset
+reset role;
+select set_config('test.user_id', '', false);
+select pg_temp.check('majitelka: Lukášovi limit zvedne na 30 000 Kč a platí hned; cizí majitel ne — naměřeno: '
+    || :'v' || ' / ' || :'v3' || ' / ' || :'v4',
+  :'v' <> '(NULL)' and :'v' not like 'chyba%' and :'v3' = 'tf' and :'v4' like 'chyba 42501:%'
+  and (select limit_haleru from public.schvalovaci_limity where employee_id = :'e_luk') = 3000000);
+-- Druhá linie: pobočka cizí firmy neprojde ani zápisem mimo funkci (složený klíč).
+select pg_temp.check('složený klíč: pobočka cizí firmy k limitu firmy A neprojde ani superuživateli — 23503',
+  pg_temp.spadne_hlaskou(format('insert into public.schvalovaci_limity_pobocky (tenant_id, limit_id, branch_id) values (%L, %L, %L)',
+    :'firma', (select id from public.schvalovaci_limity where position_id = :'z_pob'), :'pg'), '23503', ''));
+select pg_temp.check('složený klíč: limit nejde přivěsit člověku cizí firmy — 23503',
+  pg_temp.spadne_hlaskou(format('insert into public.schvalovaci_limity (tenant_id, employee_id, limit_haleru) values (%L, %L, 1)',
+    :'firma', :'e_cizi'), '23503', ''));
+
+
+\echo ''
+\echo '== 7. Záznam schválení: kdo, kolik, co, podle čeho ======================='
+
+select pg_temp.check('záznam: Lukáš schválil fakturu 5 000 Kč podle limitu 10 000 Kč — naměřeno: '
+    || coalesce((select string_agg(concat_ws('|', akce, kdo, castka_haleru, mena, podle, limit_haleru), ',')
+                   from public.schvalovaci_zaznamy where faktura_id = :'f_s1'), 'nic'),
+  exists (select 1 from public.schvalovaci_zaznamy
+           where tenant_id = :'firma' and faktura_id = :'f_s1' and akce = 'faktura_schvalena' and kdo = :'luk'
+             and castka_haleru = 500000 and mena = 'CZK' and podle = 'limit' and limit_haleru = 1000000
+             and kdy > now() - interval '1 hour'));
+select pg_temp.check('záznam: majitelka schválila 20 000 Kč jako majitelka',
+  exists (select 1 from public.schvalovaci_zaznamy
+           where faktura_id = :'f_s2' and akce = 'faktura_schvalena' and kdo = :'maj' and podle = 'majitel'
+             and castka_haleru = 2000000 and limit_haleru is null));
+select pg_temp.check('záznam: ruční založení Lukášem v limitu — faktura_zalozena podle limitu',
+  exists (select 1 from public.schvalovaci_zaznamy z join public.faktury f on f.id = z.faktura_id
+           where f.tenant_id = :'firma' and f.cislo_faktury = 'K114-L1' and z.akce = 'faktura_zalozena'
+             and z.kdo = :'luk' and z.podle = 'limit' and z.castka_haleru = 500000));
+select pg_temp.check('záznam: založení Ke schválení se nezapíše jako schválení',
+  not exists (select 1 from public.schvalovaci_zaznamy z join public.faktury f on f.id = z.faktura_id
+               where f.tenant_id = :'firma' and f.cislo_faktury in ('K114-L2', 'K114-L3', 'K114-R1')));
+select pg_temp.check('záznam: Pavel spároval platbu z PA podle práva bez limitu s omezením na pobočky',
+  exists (select 1 from public.schvalovaci_zaznamy
+           where faktura_id = :'f_p4' and akce = 'parovani_potvrzeno' and kdo = :'pavel' and podle = 'bez_limitu'
+             and jen_pobocky and branch_id = :'pa' and castka_haleru = 100000000 and mena = 'CZK'));
+select pg_temp.check('záznam: Lukášovo párování i jeho zrušení, s částkou a limitem — naměřeno: '
+    || coalesce((select string_agg(akce || '|' || podle || '|' || castka_haleru, ',' order by kdy, akce)
+                   from public.schvalovaci_zaznamy where faktura_id = :'f_p1'), 'nic'),
+  exists (select 1 from public.schvalovaci_zaznamy
+           where faktura_id = :'f_p1' and kdo = :'luk' and podle = 'limit' and limit_haleru = 1000000
+             and castka_haleru = 300000 and akce = 'parovani_potvrzeno')
+  and exists (select 1 from public.schvalovaci_zaznamy
+               where faktura_id = :'f_p1' and kdo = :'luk' and podle = 'limit'
+                 and castka_haleru = 300000 and akce = 'parovani_zruseno'));
+select pg_temp.check('záznam: Lukáš potvrdil návrh 2 500 Kč podle limitu',
+  exists (select 1 from public.schvalovaci_zaznamy
+           where faktura_id = :'f_p8' and kdo = :'luk' and podle = 'limit' and castka_haleru = 250000
+             and akce = 'parovani_potvrzeno' and mena = 'CZK' and branch_id is null));
+select pg_temp.check('záznam: Ninina ruční úhrada a jistá shoda z její dávky',
+  exists (select 1 from public.schvalovaci_zaznamy where faktura_id = :'f_p3' and akce = 'rucni_uhrada' and kdo = :'nina'
+             and podle = 'bez_limitu' and mena = 'EUR' and castka_haleru = 10000)
+  and exists (select 1 from public.schvalovaci_zaznamy where faktura_id = :'f_d3' and akce = 'parovani_potvrzeno'
+                 and kdo = :'nina' and castka_haleru = 230000));
+select pg_temp.check('záznam: jistá shoda z Lukášovy dávky v limitu, podle limitu',
+  exists (select 1 from public.schvalovaci_zaznamy where faktura_id = :'f_d2' and akce = 'parovani_potvrzeno'
+             and kdo = :'luk' and podle = 'limit' and limit_haleru = 1000000 and castka_haleru = 220000));
+select pg_temp.check('záznam: odmítnuté pokusy Báry a Lukáše nad limit se nezapsaly',
+  not exists (select 1 from public.schvalovaci_zaznamy where kdo = :'bara')
+  and not exists (select 1 from public.schvalovaci_zaznamy where kdo = :'luk' and faktura_id in (:'f_s2', :'f_s3', :'f_s4', :'f_p2', :'f_p3', :'f_d4'))
+  and not exists (select 1 from public.schvalovaci_zaznamy where faktura_id = :'f_d5'));
+
+set role authenticated;
+select set_config('test.user_id', :'maj', false);
+select count(*) as v from public.schvalovaci_zaznamy where tenant_id = :'firma' \gset
+select set_config('test.user_id', :'nina', false);
+select count(*) as v2 from public.schvalovaci_zaznamy where tenant_id = :'firma' \gset
+select set_config('test.user_id', :'cizi', false);
+select count(*) as v3 from public.schvalovaci_zaznamy where tenant_id = :'firma' \gset
+select set_config('test.user_id', :'ota', false);
+select count(*) as v4 from public.schvalovaci_zaznamy where tenant_id = :'firma' \gset
+select pg_temp.check('záznam čte jen majitel: Marie i Ota ano, Nina a cizí majitel nic — ověří CI — naměřeno: '
+    || :'v' || ' / ' || :'v2' || ' / ' || :'v3' || ' / ' || :'v4',
+  :'v'::int > 5 and :'v2' = '0' and :'v3' = '0' and :'v4' = :'v');
+select set_config('test.user_id', :'maj', false);
+select pg_temp.check('záznam: ani majitelka ho přímo nezapíše — grant, 42501',
+  pg_temp.spadne_hlaskou(format($s$insert into public.schvalovaci_zaznamy (tenant_id, kdo, akce, podle) values (%L, %L, 'faktura_schvalena', 'majitel')$s$,
+    :'firma', :'maj'), '42501', ''));
+reset role;
+select set_config('test.user_id', '', false);
+
+
+\echo ''
+\echo '== 8. Zkouška 6: RLS limitů — jiná firma ani pobočka nevidí =============='
+
+set role authenticated;
+select set_config('test.user_id', :'maj', false);
+select count(*) as v from public.schvalovaci_limity where tenant_id = :'firma' \gset
+select count(*) as vp from public.schvalovaci_limity_pobocky where tenant_id = :'firma' \gset
+select set_config('test.user_id', :'cizi', false);
+select count(*) as v2 from public.schvalovaci_limity where tenant_id = :'firma' \gset
+select count(*) as v2p from public.schvalovaci_limity_pobocky where tenant_id = :'firma' \gset
+select set_config('test.user_id', :'ota', false);
+select count(*) as v3 from public.schvalovaci_limity where tenant_id = :'firma' \gset
+select set_config('test.user_id', :'pavel', false);
+select count(*) as v4 from public.schvalovaci_limity where tenant_id = :'firma' \gset
+reset role;
+select set_config('test.user_id', '', false);
+select pg_temp.check('RLS limitů: majitelka vidí 3 a pobočku PA, cizí majitel nic, majitel jen pobočky nic, Pavel bez správy nic — ověří CI — naměřeno: '
+    || :'v' || '/' || :'vp' || ' / ' || :'v2' || '/' || :'v2p' || ' / ' || :'v3' || ' / ' || :'v4',
+  :'v' = '3' and :'vp' = '1' and :'v2' = '0' and :'v2p' = '0' and :'v3' = '0' and :'v4' = '0');
+
+
+\echo ''
+\echo '== 9. Objednávky: schválení jen funkcí s právem ========================='
+
+insert into public.kontakty (tenant_id, nazev, je_dodavatel) values (:'firma', 'Dodavatel 114', true) returning id as kontakt \gset
+
+set role authenticated;
+select set_config('test.user_id', :'bara', false);
+select pg_temp.check('Bára: objednávku nezaloží rovnou jako schválenou ani s cizím schvalovatelem',
+  pg_temp.spadne_hlaskou(format($s$insert into public.objednavky_dodavatelum (tenant_id, kontakt_id, cislo, stav)
+                                    values (%L, %L, 'K114-OBJ-X', 'schvaleno')$s$, :'firma', :'kontakt'), '42501', 'nejde založit jako schválenou')
+  and pg_temp.spadne_hlaskou(format($s$insert into public.objednavky_dodavatelum (tenant_id, kontakt_id, cislo, schvalil)
+                                    values (%L, %L, 'K114-OBJ-Y', %L)$s$, :'firma', :'kontakt', :'maj'), '42501', 'nejde založit jako schválenou'));
+select pg_temp.projde(format($s$insert into public.objednavky_dodavatelum (tenant_id, kontakt_id, cislo) values (%L, %L, 'K114-OBJ-1')$s$,
+  :'firma', :'kontakt'))
+  and pg_temp.projde(format($s$insert into public.objednavky_dodavatelum (tenant_id, kontakt_id, cislo) values (%L, %L, 'K114-OBJ-2')$s$,
+  :'firma', :'kontakt')) as v \gset
+reset role;
+select id as obj1 from public.objednavky_dodavatelum where tenant_id = :'firma' and cislo = 'K114-OBJ-1' \gset
+select id as obj2 from public.objednavky_dodavatelum where tenant_id = :'firma' and cislo = 'K114-OBJ-2' \gset
+insert into public.objednavky_polozky (tenant_id, objednavka_id, nazev, mnozstvi_objednano, cena_za_jednotku_haleru) values
+  (:'firma', :'obj1', 'Mouka', 10, 30000),
+  (:'firma', :'obj2', 'Víno', 100, 50000);
+set role authenticated;
+select set_config('test.user_id', :'bara', false);
+select pg_temp.check('Bára: koncept objednávky založí, přímým zápisem ho neschválí ani nepodstrčí schvalovatele',
+  :'v'::boolean
+  and pg_temp.spadne_hlaskou(format($s$update public.objednavky_dodavatelum set stav = 'schvaleno' where id = %L$s$, :'obj1'), '42501', 'přímým zápisem ne')
+  and pg_temp.spadne_hlaskou(format($s$update public.objednavky_dodavatelum set schvalil = %L, schvaleno_kdy = now() where id = %L$s$, :'maj', :'obj1'), '42501', 'přímým zápisem ne'));
+select pg_temp.hodnota(format('select public.schvalit_objednavku(%L, %L)', :'firma', :'obj1')) as v \gset
+select pg_temp.check('Bára bez práva: funkcí objednávku neschválí — naměřeno: ' || :'v', :'v' like 'chyba 42501: Nemáte oprávnění schválit tuto objednávku%');
+select set_config('test.user_id', :'luk', false);
+select pg_temp.hodnota(format('select public.schvalit_objednavku(%L, %L)', :'firma', :'obj2')) as v \gset
+select pg_temp.hodnota(format('select public.schvalit_objednavku(%L, %L)', :'firma', :'obj1')) as v2 \gset
+reset role;
+select set_config('test.user_id', '', false);
+select pg_temp.check('Lukáš: objednávku za 3 000 Kč schválí, za 50 000 Kč nad limit ne — naměřeno: ' || :'v' || ' / ' || :'v2',
+  :'v' like 'chyba 42501: Nemáte oprávnění schválit tuto objednávku%' and :'v2' not like 'chyba%'
+  and (select stav || '|' || schvalil from public.objednavky_dodavatelum where id = :'obj1') = 'schvaleno|' || :'luk'
+  and (select stav from public.objednavky_dodavatelum where id = :'obj2') = 'koncept'
+  and exists (select 1 from public.schvalovaci_zaznamy where predmet_id = :'obj1' and akce = 'objednavka_schvalena'
+                and kdo = :'luk' and castka_haleru = 300000 and podle = 'limit'));
+
+
+\echo ''
+\echo '== 10. Zkouška 11: živé tvary faktur projdou beze změny ================='
+
+-- Služba: duplicitní tvar, prázdná měna, schválený stav.
+insert into public.faktury (tenant_id, dodavatel, cislo_faktury, castka_haleru, mena, stav)
+values (:'firma', 'Živý 114 a', 'K114-Z1', 1000, '', 'Duplicitní - zkontrolovat (Ke kontrole úhrady)') returning id as z1 \gset
+insert into public.faktury (tenant_id, dodavatel, cislo_faktury, castka_haleru, mena, stav)
+values (:'firma', 'Živý 114 b', 'K114-Z2', 1000, '', 'Ke kontrole úhrady') returning id as z2 \gset
+set role authenticated;
+select set_config('test.user_id', :'bara', false);
+select pg_temp.projde(format($s$insert into public.faktury (tenant_id, dodavatel, cislo_faktury, castka_haleru, mena, stav)
+                                values (%L, 'Živý 114 c', 'K114-Z3', 1000, '', 'Nutná ruční kontrola (chybí VS)')$s$, :'firma'))
+  and pg_temp.projde(format($s$insert into public.faktury (tenant_id, dodavatel, cislo_faktury, castka_haleru, mena, stav)
+                                values (%L, 'Živý 114 d', 'K114-Z4', 1000, '', 'Upomínka - zkontrolovat')$s$, :'firma')) as v \gset
+reset role;
+select set_config('test.user_id', '', false);
+select pg_temp.check('zkouška 11: živé tvary projdou beze změny stavu i měny — naměřeno: '
+    || coalesce((select string_agg(stav || '|' || mena, ', ' order by cislo_faktury) from public.faktury
+                  where tenant_id = :'firma' and cislo_faktury like 'K114-Z%'), 'nic'),
+  :'v'::boolean
+  and (select stav || '|' || mena from public.faktury where id = :'z1') = 'Duplicitní - zkontrolovat (Ke kontrole úhrady)|'
+  and (select stav || '|' || mena from public.faktury where id = :'z2') = 'Ke kontrole úhrady|'
+  and (select stav || '|' || mena from public.faktury where tenant_id = :'firma' and cislo_faktury = 'K114-Z3') = 'Nutná ruční kontrola (chybí VS)|'
+  and (select stav || '|' || mena from public.faktury where tenant_id = :'firma' and cislo_faktury = 'K114-Z4') = 'Upomínka - zkontrolovat|');
+select pg_temp.check('zkouška 11: služba zapisuje dál bez záznamu schválení',
+  not exists (select 1 from public.schvalovaci_zaznamy where faktura_id in (:'z1', :'z2')));
+
+
+\echo ''
+\echo '== 11. Granty a katalog funkcí ========================================='
+
+select pg_temp.check('granty: limity a záznamy přihlášený jen čte, anon nic',
+  has_table_privilege('authenticated', 'public.schvalovaci_limity', 'select')
+  and not has_table_privilege('authenticated', 'public.schvalovaci_limity', 'insert')
+  and not has_table_privilege('authenticated', 'public.schvalovaci_limity', 'update')
+  and not has_table_privilege('authenticated', 'public.schvalovaci_limity', 'delete')
+  and not has_table_privilege('authenticated', 'public.schvalovaci_limity_pobocky', 'insert')
+  and not has_table_privilege('authenticated', 'public.schvalovaci_limity_pobocky', 'delete')
+  and not has_table_privilege('authenticated', 'public.schvalovaci_zaznamy', 'insert')
+  and not has_table_privilege('authenticated', 'public.schvalovaci_zaznamy', 'update')
+  and not has_table_privilege('authenticated', 'public.schvalovaci_zaznamy', 'delete')
+  and not has_table_privilege('anon', 'public.schvalovaci_limity', 'select')
+  and not has_table_privilege('anon', 'public.schvalovaci_zaznamy', 'select')
+  and not has_table_privilege('authenticated', 'public.schvalovaci_zaznamy', 'truncate'));
+select pg_temp.check('granty: anon žádnou novou funkci nespustí, přihlášený ano; vnitřní ani přihlášený',
+  not has_function_privilege('anon', 'public.schvalit_fakturu(uuid, uuid)', 'execute')
+  and not has_function_privilege('anon', 'public.zalozit_fakturu(uuid, text, text, text, text, integer, text, date, date, date, text, text, text)', 'execute')
+  and not has_function_privilege('anon', 'public.nastavit_schvalovaci_limit(uuid, uuid, uuid, bigint, boolean, uuid[])', 'execute')
+  and not has_function_privilege('anon', 'public.zrusit_schvalovaci_limit(uuid, uuid, uuid)', 'execute')
+  and not has_function_privilege('anon', 'public.smi_schvalit_vice(uuid, bigint[], text[], uuid[])', 'execute')
+  and not has_function_privilege('anon', 'public.smi_udelit_schvalovani(uuid)', 'execute')
+  and not has_function_privilege('anon', 'public.schvalit_objednavku(uuid, uuid)', 'execute')
+  and not has_function_privilege('anon', 'app.smi_schvalit(uuid, bigint, text, uuid)', 'execute')
+  and has_function_privilege('authenticated', 'public.schvalit_fakturu(uuid, uuid)', 'execute')
+  and has_function_privilege('authenticated', 'public.zalozit_fakturu(uuid, text, text, text, text, integer, text, date, date, date, text, text, text)', 'execute')
+  and has_function_privilege('authenticated', 'app.smi_schvalit(uuid, bigint, text, uuid)', 'execute')
+  and not has_function_privilege('authenticated', 'app.zapsat_schvaleni(uuid, text, uuid, uuid, bigint, text, uuid)', 'execute')
+  and not has_function_privilege('authenticated', 'app.schvalovaci_pravidlo(uuid)', 'execute')
+  and not has_function_privilege('authenticated', 'app.hlidat_schvalovaci_limit(uuid, uuid, uuid)', 'execute'));
+select pg_temp.check('katalog: spouště o roli rozhodují s právy volajícího, smi_schvalit s přesným podpisem, stará smi_potvrdit_parovani se 3 parametry zmizela',
+  not (select prosecdef from pg_proc where oid = 'app.faktury_hlida_uhradu()'::regprocedure)
+  and not (select prosecdef from pg_proc where oid = 'app.objednavky_hlida_schvaleni()'::regprocedure)
+  and (select prorettype = 'boolean'::regtype from pg_proc where oid = 'app.smi_schvalit(uuid, bigint, text, uuid)'::regprocedure)
+  and to_regprocedure('app.smi_potvrdit_parovani(uuid, uuid, bigint)') is null
+  and to_regprocedure('app.smi_potvrdit_parovani(uuid, uuid, bigint, text)') is not null
+  and exists (select 1 from pg_trigger where tgrelid = 'public.objednavky_dodavatelum'::regclass
+                and tgname = 'trg_objednavky_hlida_schvaleni' and not tgisinternal and tgenabled <> 'D')
+  and exists (select 1 from pg_trigger where tgrelid = 'public.faktury'::regclass
+                and tgname = 'trg_faktury_hlida_uhradu' and not tgisinternal and tgenabled <> 'D'));
+select pg_temp.check('politiky: zápis práv zařazení i výjimek se ptá app.smi_udelit_schvalovani',
+  (select count(*) from pg_policies
+    where schemaname = 'public' and tablename in ('position_permissions', 'employee_permissions')
+      and policyname in ('position_permissions_insert', 'position_permissions_update',
+                         'employee_permissions_insert', 'employee_permissions_update')
+      and with_check like '%smi_udelit_schvalovani%') = 4);
+
+\echo ''
+\echo '== KROK 114 HOTOV ========================================'

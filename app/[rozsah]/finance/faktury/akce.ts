@@ -7,8 +7,9 @@ import { getCurrentTenantId, zkusPristup } from '@/lib/firma'
 import { fakturyFirmy, pristupKFakturam, type PristupKFakturam } from '@/lib/faktury-pristup'
 import { halereZFormulare } from '@/lib/faktury-sloupce'
 import { typPrilohy, MAX_VELIKOST_PRILOHY } from '@/lib/faktury-prevod'
-import { MENY_RUCNIHO_ZADANI, STAV_CASTECNE, STAV_KE_SCHVALENI, STAV_UHRAZENO, STAVY_RUCNIHO_ZADANI } from '@/lib/faktury-types'
+import { MENY_RUCNIHO_ZADANI, STAV_CASTECNE, STAV_KE_SCHVALENI, STAV_UHRAZENO } from '@/lib/faktury-types'
 import { TENANT_SCOPE_SEGMENT } from '@/lib/authz'
+import { PROC_NESMI_RUCNE, smiSchvalit } from '@/lib/schvalovani'
 
 /**
  * Server akce modulu Faktury.
@@ -80,12 +81,13 @@ export async function zalozitFakturu(formData: FormData): Promise<void> {
   if (!dodavatel || castkaHaleru === null) {
     chyba('Vyplňte dodavatele a částku (nejvýš dvě desetinná místa).')
   }
-  // Stav a měna jen z nabídky formuláře — podvržený formulář by jinak
-  // založil fakturu rovnou „Uhrazeno" s libovolnou měnou.
-  const stav = nepovinnePole(formData, 'status') || 'Ke kontrole úhrady'
+  // Měna jen z nabídky formuláře. Stav formulář NEURČUJE (Finance Fáze 0,
+  // krok 4): rozhodne databáze (zalozit_fakturu) — kdo má právo
+  // „Schvalovat nákupy a platby" a vejde se do limitu, založí fakturu
+  // schválenou („Ke kontrole úhrady"), ostatní „Ke schválení".
   const mena = nepovinnePole(formData, 'currency') || 'CZK'
-  if (!STAVY_RUCNIHO_ZADANI.includes(stav) || !MENY_RUCNIHO_ZADANI.includes(mena)) {
-    chyba('Neplatný stav nebo měna faktury.')
+  if (!MENY_RUCNIHO_ZADANI.includes(mena)) {
+    chyba('Neplatná měna faktury.')
   }
 
   // Fotka/PDF do SOUKROMÉHO kbelíku (dřív veřejný faktury-pdf ve staré
@@ -108,32 +110,34 @@ export async function zalozitFakturu(formData: FormData): Promise<void> {
     prilohaCesta = cesta
   }
 
-  const { error } = await p.supabase.from('faktury').insert({
-    tenant_id: p.tenantId,
-    prijato_kdy: new Date().toISOString(),
-    email_odesilatel: null,
-    email_predmet: 'Ručně zadáno v appce',
-    dodavatel,
-    dodavatel_ico: nepovinnePole(formData, 'supplier_ico'),
-    cislo_faktury: nepovinnePole(formData, 'invoice_number'),
-    variabilni_symbol: nepovinnePole(formData, 'variable_symbol'),
-    castka_haleru: castkaHaleru,
-    mena,
-    datum_vystaveni: nepovinnePole(formData, 'issue_date'),
-    duzp: nepovinnePole(formData, 'duzp'),
-    splatnost: nepovinnePole(formData, 'due_date'),
-    ucet_dodavatele: nepovinnePole(formData, 'supplier_account'),
-    stav,
-    ke_kontrole: false,
-    odkaz_onedrive: nepovinnePole(formData, 'onedrive_url'),
-    priloha_cesta: prilohaCesta,
-    archivovano: false,
+  // Jen funkcí: přímý INSERT do schváleného stavu databáze přihlášenému
+  // odmítne (spoušť trg_faktury_hlida_uhradu). IČO, VS i číslo faktury
+  // jsou nepovinné — doklad bez IČO se uloží stejně.
+  const { data, error } = await p.supabase.rpc('zalozit_fakturu', {
+    p_tenant: p.tenantId,
+    p_dodavatel: dodavatel,
+    p_dodavatel_ico: nepovinnePole(formData, 'supplier_ico'),
+    p_cislo_faktury: nepovinnePole(formData, 'invoice_number'),
+    p_variabilni_symbol: nepovinnePole(formData, 'variable_symbol'),
+    p_castka_haleru: castkaHaleru,
+    p_mena: mena,
+    p_datum_vystaveni: nepovinnePole(formData, 'issue_date'),
+    p_duzp: nepovinnePole(formData, 'duzp'),
+    p_splatnost: nepovinnePole(formData, 'due_date'),
+    p_ucet_dodavatele: nepovinnePole(formData, 'supplier_account'),
+    p_odkaz_onedrive: nepovinnePole(formData, 'onedrive_url'),
+    p_priloha_cesta: prilohaCesta,
   })
 
-  if (error) chyba(error.message)
+  if (error) chyba(hlaskaProLidi(error, 'Fakturu se nepodařilo uložit — zkuste to znovu.'))
 
   revalidatePath(`/${rozsah}/finance/faktury`)
-  redirect(`/${rozsah}/finance/faktury/seznam`)
+  // Bez práva schvalovat (nebo nad limit) skončí ve frontě ke schválení —
+  // tam ji člověk uvidí i s vysvětlením.
+  const stav = (Array.isArray(data) ? data[0] : data) as { stav_faktury?: string } | null
+  redirect(stav?.stav_faktury === STAV_KE_SCHVALENI
+    ? `/${rozsah}/finance/faktury/schvaleni?zalozeno=ke-schvaleni`
+    : `/${rozsah}/finance/faktury/seznam`)
 }
 
 /** Upomínky — poznamená, že se dodavateli ozvalo (telefonem/mailem mimo appku).
@@ -178,6 +182,20 @@ function hlaskaProLidi(error: { code?: string; message: string }, zalozni: strin
 }
 
 /**
+ * Ruční úhradu, započtení dobropisu, jejich zrušení a „Vrátit mezi
+ * neuhrazené" pouští databáze (app.smi_rucne_uhradit, Finance Fáze 0,
+ * krok 4) jen správci Faktur, který zároveň schvaluje bez limitu a za
+ * celou firmu. Její hláška jmenuje jen správu Faktur — tomu, kdo ji má
+ * a chybí mu právo schvalovat, by nedávala smysl.
+ */
+async function hlaskaRucnichUhrad(p: OtevreneFaktury, error: { code?: string; message: string }, zalozni: string): Promise<string> {
+  if (error.code === '42501' && !(await smiSchvalit(p.supabase, p.tenantId, { castkaHaleru: null, mena: null, pobockaId: null }))) {
+    return PROC_NESMI_RUCNE
+  }
+  return hlaskaProLidi(error, zalozni)
+}
+
+/**
  * Ručně „Uhrazeno" — zaplaceno mimo výpis (hotově, kartou, z jiného účtu).
  * Šéfík 8. 10. 2026: „…a nebo přesunout ručně". Finance Fáze 0, krok 2:
  * „Ruční zaplaceno zůstává, ale s důvodem a autorem" — zapisuje se
@@ -202,7 +220,7 @@ export async function oznacitUhrazenou(formData: FormData): Promise<void> {
     p_tenant: p.tenantId, p_faktura: id, p_castka_haleru: castkaHaleru, p_duvod: duvod,
   })
   revalidatePath(`/${rozsah}/finance/faktury`)
-  if (error) chyba(hlaskaProLidi(error, 'Úhradu se nepodařilo zapsat — zkuste to znovu.'))
+  if (error) chyba(await hlaskaRucnichUhrad(p, error, 'Úhradu se nepodařilo zapsat — zkuste to znovu.'))
   redirect(`/${rozsah}/finance/faktury/seznam`)
 }
 
@@ -231,7 +249,7 @@ export async function vratitNeuhrazenou(formData: FormData): Promise<void> {
   })
   revalidatePath(`/${rozsah}/finance/faktury`)
   if (error) {
-    const zprava = hlaskaProLidi(error, 'Fakturu se nepodařilo vrátit mezi neuhrazené — zkuste to znovu.')
+    const zprava = await hlaskaRucnichUhrad(p, error, 'Fakturu se nepodařilo vrátit mezi neuhrazené — zkuste to znovu.')
     // Zaplacená celá nebo zčásti jen ručně potvrzenou platbou → do Plateb
     // (kdo je vidí). Obě hlášky píše vratit_fakturu_mezi_neuhrazene.
     const vidiPlatby = /zaplacená celá|zčásti zaplacená/.test(zprava) &&(await zkusPristup(p.tenantId, 'finance.read', TENANT_SCOPE_SEGMENT)).stav === 'ok'
@@ -263,7 +281,7 @@ export async function zrusitRucniUhradu(formData: FormData): Promise<void> {
     p_tenant: p.tenantId, p_uhrada: uhradaId, p_duvod: duvod,
   })
   revalidatePath(`/${rozsah}/finance/faktury`)
-  if (error) chyba(hlaskaProLidi(error, 'Ruční úhradu se nepodařilo zrušit — zkuste to znovu.'))
+  if (error) chyba(await hlaskaRucnichUhrad(p, error, 'Ruční úhradu se nepodařilo zrušit — zkuste to znovu.'))
   redirect(`/${rozsah}/finance/faktury/seznam`)
 }
 
@@ -292,7 +310,7 @@ export async function zapocitatDobropis(formData: FormData): Promise<void> {
     p_tenant: p.tenantId, p_dobropis: dobropisId, p_faktura: fakturaId, p_castka_haleru: castkaHaleru, p_duvod: duvod,
   })
   revalidatePath(`/${rozsah}/finance/faktury`)
-  if (error) chyba(hlaskaProLidi(error, 'Dobropis se nepodařilo započíst — zkuste to znovu.'))
+  if (error) chyba(await hlaskaRucnichUhrad(p, error, 'Dobropis se nepodařilo započíst — zkuste to znovu.'))
   redirect(`/${rozsah}/finance/faktury/seznam`)
 }
 
@@ -312,18 +330,24 @@ export async function smazatFakturu(formData: FormData): Promise<void> {
   redirect(`/${rozsah}/finance/faktury/seznam`)
 }
 
-/** Potvrzení dokumentu čekajícího na schválení (AI klasifikace si nebyla jistá, člověk
- * potvrdil, že jde o fakturu) — přeřadí do běžného stavu „Ke kontrole úhrady". */
+/** Schválení dokumentu čekajícího ve frontě (AI klasifikace si nebyla jistá, ruční
+ * zadání bez práva nebo nad limit) — přeřadí do běžného stavu „Ke kontrole úhrady".
+ *
+ * Finance Fáze 0, krok 4: jen funkcí `schvalit_fakturu`. Právo „Schvalovat
+ * nákupy a platby", limit, měnu i to, že faktura ještě schválená není a nemá
+ * platbu, ověří databáze; cílový stav určuje ona, ne formulář. Přímý zápis
+ * stavu přihlášenému databáze odmítne. */
 export async function potvrditFakturu(formData: FormData): Promise<void> {
   const rozsah = String(formData.get('rozsah') ?? '')
   const id = String(formData.get('id') ?? '')
   const p = await pripravit(rozsah, 'faktury.manage')
 
-  // Jen dokument z fronty ke schválení — podvržený formulář by jinak vrátil
-  // do „Ke kontrole úhrady" i fakturu uhrazenou párováním plateb.
-  await p.supabase.from('faktury').update({ stav: 'Ke kontrole úhrady', poznamka_kontroly: null })
-    .eq('tenant_id', p.tenantId).eq('id', id).eq('stav', STAV_KE_SCHVALENI)
+  if (!VZOR_UUID.test(id)) redirect(`/${rozsah}/finance/faktury/schvaleni?chyba=${encodeURIComponent('Faktura se nenašla.')}`)
+  const { error } = await p.supabase.rpc('schvalit_fakturu', { p_tenant: p.tenantId, p_faktura: id })
   revalidatePath(`/${rozsah}/finance/faktury`)
+  if (error) {
+    redirect(`/${rozsah}/finance/faktury/schvaleni?chyba=${encodeURIComponent(hlaskaProLidi(error, 'Fakturu se nepodařilo schválit — zkuste to znovu.'))}`)
+  }
   redirect(`/${rozsah}/finance/faktury/schvaleni`)
 }
 

@@ -713,9 +713,10 @@ select pg_temp.check('přímý zápis: přihlášený nepřepne stav na Uhrazeno
 select pg_temp.check('přímý zápis: přihlášený nevrátí zaplacenou fakturu na Neuhrazeno',
   pg_temp.spadne_hlaskou(format($s$update public.faktury set stav = 'Neuhrazeno' where id = %L$s$, :'f_a1'),
                          '42501', 'mění jen párování'));
+-- Krok 4: do schváleného stavu přihlášený přímo nezaloží (krok114), proto „Ke schválení".
 select pg_temp.projde(format(
   $s$insert into public.faktury (tenant_id, dodavatel, cislo_faktury, castka_haleru, stav, stav_pred_uhradou)
-     values (%L, 'Podvrh s.r.o.', 'K112-G1', 1000, 'Ke kontrole úhrady', 'Neuhrazeno')$s$, :'firma')) as v \gset
+     values (%L, 'Podvrh s.r.o.', 'K112-G1', 1000, 'Ke schválení', 'Neuhrazeno')$s$, :'firma')) as v \gset
 reset role;
 select set_config('test.user_id', '', false);
 select pg_temp.check('přímý zápis: stav před úhradou se při založení vynuluje',
@@ -1144,7 +1145,9 @@ values (:'firma', 'krok112_parovani', 'Krok112 — párování bez správy faktu
 insert into public.position_permissions (tenant_id, position_id, permission_key) values
   (:'firma', :'z_han', 'finance.read'),
   (:'firma', :'z_han', 'finance.manage'),
-  (:'firma', :'z_han', 'faktury.read');
+  (:'firma', :'z_han', 'faktury.read'),
+  -- Krok 4: párovat = schvalovat platby (bez limitu; limity zkouší krok114).
+  (:'firma', :'z_han', 'finance.approve');
 insert into public.employees (tenant_id, user_id, position_id, full_name, employment_type)
 values (:'firma', :'han', :'z_han', 'Hana Stodvanáctá', 'hpp');
 insert into public.memberships (tenant_id, user_id, role_id, scope, status)

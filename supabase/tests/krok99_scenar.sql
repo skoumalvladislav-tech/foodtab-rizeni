@@ -562,12 +562,13 @@ reset role;
 
 set role authenticated;
 select set_config('test.user_id', :'majitel', false);
-insert into public.faktury (id, tenant_id, dodavatel, cislo_faktury, castka_haleru)
-values ('a0000000-0000-4000-8000-0000000000ff', :'tenant', 'Dodavatel s.r.o.', 'FV2026/0815', 1000)
+-- Krok 4: do schváleného stavu přihlášený přímo nezaloží (krok114) — „Ke schválení".
+insert into public.faktury (id, tenant_id, dodavatel, cislo_faktury, castka_haleru, stav)
+values ('a0000000-0000-4000-8000-0000000000ff', :'tenant', 'Dodavatel s.r.o.', 'FV2026/0815', 1000, 'Ke schválení')
 returning id as nova, stav as nova_stav, duplicita as nova_duplicita \gset
 select pg_temp.check('přihlášený si id nevybírá (dostal náhodné)', :'nova' <> 'a0000000-0000-4000-8000-0000000000ff');
 select pg_temp.check('stejný dodavatel + číslo: označená duplicita se stavem „Duplicitní - zkontrolovat (…)"',
-  :'nova_duplicita'::boolean and :'nova_stav' = 'Duplicitní - zkontrolovat (Ke kontrole úhrady)');
+  :'nova_duplicita'::boolean and :'nova_stav' = 'Duplicitní - zkontrolovat (Ke schválení)');
 select pg_temp.check('nová faktura je v auditu',
   exists (select 1 from public.audit_log where entity_type = 'faktura' and entity_id = :'nova' and action = 'faktura.insert'));
 -- Úpravu značky a firmy přihlášenému zavře už grant (jen 4 sloupce);
@@ -597,8 +598,8 @@ select pg_temp.check('vzor odmítnutí s puvodni_id přihlášený nezapíše',
 -- Audit bez obsahu dokladu: audit_log čte i správce bez práva na Faktury.
 -- Text dokladu, e-mail a účet dodavatele se nesmí objevit ani u vložení,
 -- ani u změny, ani u smazání (a ani u vzoru odmítnutí).
-insert into public.faktury (tenant_id, dodavatel, castka_haleru, vytah_textu, email_predmet, email_odesilatel, ucet_dodavatele, odkaz_pdf, odkaz_onedrive)
-values (:'tenant', 'Auditní dodavatel', 100, 'TAJNE-99 text', 'TAJNE-99 předmět', 'tajne99@x.cz', 'TAJNE-99/0100',
+insert into public.faktury (tenant_id, dodavatel, castka_haleru, stav, vytah_textu, email_predmet, email_odesilatel, ucet_dodavatele, odkaz_pdf, odkaz_onedrive)
+values (:'tenant', 'Auditní dodavatel', 100, 'Ke schválení', 'TAJNE-99 text', 'TAJNE-99 předmět', 'tajne99@x.cz', 'TAJNE-99/0100',
         'https://ctqtwahlzhyjerqulqyn.supabase.co/storage/v1/object/public/faktury-pdf/TAJNE-99.pdf', 'https://onedrive.live.com/TAJNE-99')
 returning id as tajna \gset
 insert into public.faktury_vzory_odmitnuti (tenant_id, druh, vytah, email_predmet) values (:'tenant', 'not_invoice', 'TAJNE-99 vzor', 'TAJNE-99');
@@ -731,8 +732,8 @@ reset role;
 select set_config('test.user_id', '', false);
 
 -- Automatické párování (úloha): faktura 777,00 Kč a platba 777,00 Kč z banky.
-set role authenticated;
-select set_config('test.user_id', :'majitel', false);
+-- Krok 4: schválenou fakturu přihlášený přímo nezaloží — zakládá služba.
+set role service_role;
 -- Od kroku 2 jistá shoda chce i účet dodavatele (platný IBAN) a datum
 -- faktury (okno); VS faktury v EUR je jiný, ať jí faktura v Kč není soupeřem.
 insert into public.faktury (tenant_id, dodavatel, cislo_faktury, variabilni_symbol, castka_haleru, ucet_dodavatele, datum_vystaveni)
@@ -898,8 +899,8 @@ select pg_temp.check('majitel cizí firmy nezruší párování Foodtabu (pod sv
     '23514', 'nepatří této firmě'));
 -- Faktura cizí firmy se stejným dodavatelem a číslem jako u Foodtabu: duplicita
 -- se hledá jen ve vlastní firmě (jinak by označení prozradilo cizí fakturu).
-insert into public.faktury (tenant_id, dodavatel, cislo_faktury, castka_haleru)
-values (:'tenant_b', 'Dodavatel s.r.o.', 'FV2026/0815', 100) returning duplicita as cizi_dup, stav as cizi_stav \gset
+insert into public.faktury (tenant_id, dodavatel, cislo_faktury, castka_haleru, stav)
+values (:'tenant_b', 'Dodavatel s.r.o.', 'FV2026/0815', 100, 'Ke schválení') returning duplicita as cizi_dup, stav as cizi_stav \gset
 reset role;
 select set_config('test.user_id', '', false);
 select pg_temp.check('… párování Foodtabu zůstalo potvrzené',

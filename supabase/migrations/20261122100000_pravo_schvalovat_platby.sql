@@ -1,0 +1,1554 @@
+-- =====================================================================
+-- Finance Fáze 0, krok 4: právo „Schvalovat nákupy a platby"
+-- (finance.approve), limit částky, omezení na pobočky a záznam schválení
+--
+-- CO SE MĚNÍ
+--
+-- 1. Nové právo `finance.approve` v katalogu. ŽÁDNÉ zpětné dosazení:
+--    po nasazení ho má jen majitel (otázka 99). Ostatním ho přidělí
+--    majitel (nebo kdo sám schvaluje bez limitu) v Nastavení.
+-- 2. `app.smi_schvalit(firma, částka, měna, pobočka)` — JEDINÉ místo,
+--    které rozhoduje, jestli přihlášený smí schválit. Majitel vždy
+--    (i s členstvím jen na pobočce). Ostatní: právo `finance.approve`
+--    (rozsah členství rozhoduje jako všude: pobočka, nebo celá firma)
+--    a případný LIMIT a OMEZENÍ NA POBOČKY z tabulky
+--    `schvalovaci_limity` (výjimka u člověka přebíjí zařazení; žádný
+--    řádek = bez limitu). Limit platí jen pro částku v Kč: jiná měna
+--    nebo neznámá částka (NULL, u faktury i nula = nepřečtená) projde
+--    jen tomu, kdo limit nemá.
+--    Pruhy B a C (kroky 5–9) se na ni přepnou z `app.is_owner`.
+-- 3. Párování a ruční úhrady jdou přes `app.smi_potvrdit_parovani`
+--    (nově s měnou) a `app.smi_rucne_uhradit` — obě se ptají
+--    `app.smi_schvalit`. Faktura nemá pobočku, takže ruční úhradu,
+--    započtení dobropisu, „Vrátit mezi neuhrazené" a zrušení ruční
+--    úhrady smí jen ten, kdo schvaluje bez limitu a bez omezení poboček
+--    (ROZHODNOUT, otázka 162).
+-- 4. Schválený stav faktury ({Ke kontrole úhrady, Neuhrazeno, Částečně
+--    uhrazeno, Uhrazeno}) přímým zápisem přihlášený nezaloží ani do něj
+--    fakturu nepřesune (spoušť trg_faktury_hlida_uhradu). Schválit jde
+--    jen funkcí `schvalit_fakturu`, ručně založit funkcí
+--    `zalozit_fakturu` (bez práva → „Ke schválení").
+-- 5. Kdo smí PŘIDĚLIT `finance.approve` (zařazení, výjimka u člověka,
+--    přeřazení na zařazení s tímhle právem, rozšíření rozsahu člověka,
+--    který ho má) a nastavit limit: majitel, nebo kdo sám schvaluje bez
+--    limitu a bez omezení poboček za celou firmu. Vlastní limit si nikdo
+--    nemění.
+-- 6. Každé schválení (a zrušení, které právo vyžaduje) se zapíše do
+--    `schvalovaci_zaznamy`: kdo, kdy, kolik, co a podle čeho (majitel,
+--    bez limitu, limit X). Čte jen majitel (Finance → Schválení).
+-- 7. Objednávky dodavatelům: stav „schvaleno" a schvalovatele přímým
+--    zápisem nikdo nenastaví; jen `schvalit_objednavku` s novým právem.
+--    Modul je vypnutý — nic dalšího se nestaví.
+--
+-- REDEFINICE EXISTUJÍCÍCH OBJEKTŮ (z posledních definic):
+--   politiky position_permissions_insert/_update,
+--   employee_permissions_insert/_update (20260909100000);
+--   app.smi_pridelit, app.smi_pridelit_zamestnance (20260909100000);
+--   app.smi_potvrdit_parovani (DROP 3 param. → nová se 4),
+--   public.smi_potvrdit_parovani, app.smi_rucne_uhradit,
+--   app.sparovat_platbu_s_fakturou, app.zrusit_parovani_faktury,
+--   app.potvrdit_navrh_parovani, app.odmitnout_navrh_parovani,
+--   app.posoudit_jistou_shodu, app.faktury_hlida_uhradu (20261120100000);
+--   politika employee_permissions_delete (20260909100000).
+--   Těla párovacích funkcí jsou přesná kopie z 20261120100000, změněné
+--   jen řádky s právem (částka + měna) a hlášky.
+-- =====================================================================
+
+
+-- ---------------------------------------------------------------------
+-- 1. Právo v katalogu
+-- ---------------------------------------------------------------------
+
+insert into public.permissions (key, module_key, label, sensitive, sort_order) values
+  ('finance.approve', 'finance', 'Schvalovat nákupy a platby', true, 202)
+on conflict (key) do update
+  set module_key = excluded.module_key,
+      label      = excluded.label,
+      sensitive  = excluded.sensitive,
+      sort_order = excluded.sort_order;
+
+
+-- ---------------------------------------------------------------------
+-- 2. Cíle složených cizích klíčů (tenant_id, id)
+-- ---------------------------------------------------------------------
+-- `id` je primární klíč, takže dvojice je jedinečná vždycky — index nic
+-- neodmítne, jen dovolí odkaz „řádek TÉŽE firmy" deklarativně.
+
+create unique index if not exists branches_firma_id  on public.branches  (tenant_id, id);
+create unique index if not exists employees_firma_id on public.employees (tenant_id, id);
+create unique index if not exists positions_firma_id on public.positions (tenant_id, id);
+
+
+-- ---------------------------------------------------------------------
+-- 3. Limity schvalování (zařazení nebo člověk) a omezení na pobočky
+-- ---------------------------------------------------------------------
+-- Řádek NEPŘIDĚLUJE právo — to dělá position_permissions /
+-- employee_permissions. Jen ho zužuje: limit částky v Kč (NULL = bez
+-- limitu) a `jen_pobocky` (true = jen platby z účtů vyjmenovaných
+-- poboček; faktury pobočku nemají, takže je takový člověk neschválí).
+-- Výslovný příznak místo „má řádky poboček": smazaná pobočka tak nikdy
+-- omezení nezruší.
+
+create table public.schvalovaci_limity (
+  id            uuid primary key default gen_random_uuid(),
+  tenant_id     uuid not null references public.tenants(id) on delete cascade,
+  employee_id   uuid,
+  position_id   uuid,
+  limit_haleru  bigint,
+  jen_pobocky   boolean not null default false,
+  zmenil        uuid,
+  zmeneno_kdy   timestamptz not null default now(),
+  constraint schvalovaci_limity_komu check ((employee_id is null) <> (position_id is null)),
+  constraint schvalovaci_limity_kladny check (limit_haleru is null or limit_haleru >= 0),
+  constraint schvalovaci_limity_firma_id unique (tenant_id, id),
+  constraint schvalovaci_limity_zamestnanec_fk
+    foreign key (tenant_id, employee_id) references public.employees (tenant_id, id) on delete cascade,
+  constraint schvalovaci_limity_zarazeni_fk
+    foreign key (tenant_id, position_id) references public.positions (tenant_id, id) on delete cascade
+);
+
+create unique index schvalovaci_limity_zamestnanec on public.schvalovaci_limity (employee_id) where employee_id is not null;
+create unique index schvalovaci_limity_zarazeni on public.schvalovaci_limity (position_id) where position_id is not null;
+create index schvalovaci_limity_firma on public.schvalovaci_limity (tenant_id);
+
+comment on table public.schvalovaci_limity is
+  'Limit a omezení na pobočky k právu finance.approve (zařazení nebo výjimka '
+  'u člověka; člověk přebíjí zařazení, žádný řádek = bez limitu). Zapisují jen '
+  'funkce nastavit_schvalovaci_limit a zrusit_schvalovaci_limit.';
+
+create table public.schvalovaci_limity_pobocky (
+  tenant_id  uuid not null,
+  limit_id   uuid not null,
+  branch_id  uuid not null,
+  primary key (limit_id, branch_id),
+  constraint schvalovaci_limity_pobocky_limit_fk
+    foreign key (tenant_id, limit_id) references public.schvalovaci_limity (tenant_id, id) on delete cascade,
+  constraint schvalovaci_limity_pobocky_pobocka_fk
+    foreign key (tenant_id, branch_id) references public.branches (tenant_id, id) on delete cascade
+);
+
+create index schvalovaci_limity_pobocky_firma on public.schvalovaci_limity_pobocky (tenant_id);
+
+alter table public.schvalovaci_limity enable row level security;
+alter table public.schvalovaci_limity_pobocky enable row level security;
+
+-- Čte jen správce nastavení za celou firmu (stejný, kdo vidí práva lidí
+-- a zařazení). Jiná firma ani správce jen pobočky nevidí nic.
+create policy schvalovaci_limity_read on public.schvalovaci_limity
+  for select to authenticated
+  using (app.has_access(tenant_id, 'settings.manage', null));
+
+create policy schvalovaci_limity_pobocky_read on public.schvalovaci_limity_pobocky
+  for select to authenticated
+  using (app.has_access(tenant_id, 'settings.manage', null));
+
+revoke all on public.schvalovaci_limity from anon, authenticated, service_role;
+revoke all on public.schvalovaci_limity_pobocky from anon, authenticated, service_role;
+grant select on public.schvalovaci_limity to authenticated, service_role;
+grant select on public.schvalovaci_limity_pobocky to authenticated, service_role;
+
+create trigger trg_audit_schvalovaci_limity
+  after insert or update or delete on public.schvalovaci_limity
+  for each row execute function app.audit_zmenu('schvalovaci_limit');
+create trigger trg_audit_schvalovaci_limity_pobocky
+  after insert or update or delete on public.schvalovaci_limity_pobocky
+  for each row execute function app.audit_zmenu('schvalovaci_limit_pobocka');
+
+
+-- ---------------------------------------------------------------------
+-- 4. Záznam schválení
+-- ---------------------------------------------------------------------
+-- Bez cizích klíčů na fakturu a předmět: záznam musí přežít smazání
+-- faktury i párování. Zapisují jen funkce níž (spouště a RPC).
+
+create table public.schvalovaci_zaznamy (
+  id            uuid primary key default gen_random_uuid(),
+  tenant_id     uuid not null references public.tenants(id) on delete cascade,
+  kdy           timestamptz not null default now(),
+  kdo           uuid not null,
+  akce          text not null,
+  faktura_id    uuid,
+  predmet_id    uuid,
+  castka_haleru bigint,
+  mena          text,
+  branch_id     uuid,
+  podle         text not null,
+  limit_haleru  bigint,
+  jen_pobocky   boolean not null default false,
+  constraint schvalovaci_zaznamy_akce check (akce in (
+    'faktura_zalozena', 'faktura_schvalena', 'parovani_potvrzeno', 'parovani_zruseno',
+    'rucni_uhrada', 'rucni_uhrada_zrusena', 'objednavka_schvalena')),
+  constraint schvalovaci_zaznamy_podle check (podle in ('majitel', 'bez_limitu', 'limit', 'bez_prava'))
+);
+
+create index schvalovaci_zaznamy_firma_kdy on public.schvalovaci_zaznamy (tenant_id, kdy desc);
+
+alter table public.schvalovaci_zaznamy enable row level security;
+
+create policy schvalovaci_zaznamy_read on public.schvalovaci_zaznamy
+  for select to authenticated
+  using (app.is_owner(tenant_id));
+
+revoke all on public.schvalovaci_zaznamy from anon, authenticated, service_role;
+grant select on public.schvalovaci_zaznamy to authenticated, service_role;
+
+
+-- ---------------------------------------------------------------------
+-- 5. Kdo smí schválit — JEDNO místo
+-- ---------------------------------------------------------------------
+
+-- Pravidlo přihlášeného: výjimka u člověka, jinak řádek jeho zařazení.
+-- Firma a `deleted_at` jen v app.zamestnanec (definer — druhá linie tu
+-- není); řádek limitu patří firmě zaměstnance přes spojení na tenant_id.
+create function app.schvalovaci_pravidlo(p_tenant uuid)
+returns table (limit_id uuid, limit_haleru bigint, jen_pobocky boolean)
+language sql stable security definer set search_path = ''
+as $$
+  select o.id, o.limit_haleru, o.jen_pobocky
+    from public.employees e
+    join public.schvalovaci_limity o
+      on o.tenant_id = e.tenant_id
+     and (o.employee_id = e.id or (o.employee_id is null and o.position_id = e.position_id))
+   where e.id = app.zamestnanec(p_tenant, (select auth.uid()))
+   order by (o.employee_id is not null) desc
+   limit 1
+$$;
+
+-- Má přihlášený právo vůbec (bez ohledu na částku)? Majitel vždy, když
+-- firma má modul Finance; jinak has_access — včetně rozsahu členství.
+create function app.ma_pravo_schvalovat(p_tenant uuid, p_branch_id uuid default null)
+returns boolean
+language sql stable security definer set search_path = ''
+as $$
+  select case
+    when app.is_owner(p_tenant) then app.pravo_zive(p_tenant, 'finance.approve')
+    else coalesce(app.has_access(p_tenant, 'finance.approve', p_branch_id), false)
+  end
+$$;
+
+-- Smí přihlášený schválit tuhle částku (v nejmenší jednotce měny),
+-- v téhle měně, na téhle pobočce (NULL = věc bez pobočky: faktura,
+-- firemní účet)? Prázdná měna = CZK; NULL měna nebo NULL částka =
+-- neznámé → projde jen bez limitu.
+create function app.smi_schvalit(p_tenant uuid, p_castka_haleru bigint, p_mena text, p_branch_id uuid)
+returns boolean
+language sql stable security definer set search_path = ''
+as $$
+  select app.ma_pravo_schvalovat(p_tenant, p_branch_id)
+     and (app.is_owner(p_tenant)
+          or coalesce((
+               select (r.limit_haleru is null
+                       or (p_castka_haleru is not null and p_mena is not null
+                           and app.mena_nebo_czk(p_mena) = 'CZK'
+                           and abs(p_castka_haleru) <= r.limit_haleru))
+                  and (not r.jen_pobocky
+                       or exists (select 1 from public.schvalovaci_limity_pobocky b
+                                   where b.limit_id = r.limit_id and b.branch_id = p_branch_id))
+                 from app.schvalovaci_pravidlo(p_tenant) r), true))
+$$;
+
+comment on function app.smi_schvalit(uuid, bigint, text, uuid) is
+  'Jediné místo práva „Schvalovat nákupy a platby": majitel vždy, jinak '
+  'finance.approve (rozsah členství) a limit/pobočky ze schvalovaci_limity. '
+  'Limit jen pro Kč; NULL částka/měna = neznámé → jen bez limitu.';
+
+-- Kdo smí právo a limity PŘIDĚLOVAT: majitel, nebo kdo sám schvaluje bez
+-- limitu a bez omezení poboček za celou firmu.
+create function app.smi_udelit_schvalovani(p_tenant uuid)
+returns boolean
+language sql stable security definer set search_path = ''
+as $$
+  select app.is_owner(p_tenant) or app.smi_schvalit(p_tenant, null, null, null)
+$$;
+
+revoke all on function app.schvalovaci_pravidlo(uuid) from public, anon, authenticated, service_role;
+revoke all on function app.ma_pravo_schvalovat(uuid, uuid) from public, anon, authenticated, service_role;
+revoke all on function app.smi_schvalit(uuid, bigint, text, uuid) from public, anon, authenticated, service_role;
+revoke all on function app.smi_udelit_schvalovani(uuid) from public, anon, authenticated, service_role;
+grant execute on function app.ma_pravo_schvalovat(uuid, uuid) to authenticated, service_role;
+grant execute on function app.smi_schvalit(uuid, bigint, text, uuid) to authenticated, service_role;
+grant execute on function app.smi_udelit_schvalovani(uuid) to authenticated, service_role;
+
+-- Pro obrazovky: smí přihlášený schválit tyhle položky? Pole stejně
+-- dlouhá; rozhoduje app.smi_schvalit (appka si pravidlo neopisuje).
+create function public.smi_schvalit_vice(p_tenant uuid, p_castky bigint[], p_meny text[], p_pobocky uuid[])
+returns boolean[]
+language sql stable security invoker set search_path = ''
+as $$
+  select coalesce(array_agg(app.smi_schvalit(p_tenant, c.castka, c.mena, c.pobocka) order by c.n), '{}')
+    from unnest(p_castky, p_meny, p_pobocky) with ordinality as c(castka, mena, pobocka, n)
+$$;
+
+create function public.smi_udelit_schvalovani(p_tenant uuid)
+returns boolean
+language sql stable security invoker set search_path = ''
+as $$
+  select app.smi_udelit_schvalovani(p_tenant)
+$$;
+
+revoke all on function public.smi_schvalit_vice(uuid, bigint[], text[], uuid[]) from public, anon, authenticated, service_role;
+revoke all on function public.smi_udelit_schvalovani(uuid) from public, anon, authenticated, service_role;
+grant execute on function public.smi_schvalit_vice(uuid, bigint[], text[], uuid[]) to authenticated;
+grant execute on function public.smi_udelit_schvalovani(uuid) to authenticated;
+
+
+-- ---------------------------------------------------------------------
+-- 6. Kdo smí právo přidělit — strop v politikách a při přeřazení
+-- ---------------------------------------------------------------------
+-- Politiky z 20260909100000 beze změny + jedna podmínka: řádek
+-- s `finance.approve` (přidělení i odepření) zapíše jen
+-- app.smi_udelit_schvalovani. U výjimek člověka i SMAZÁNÍ a přepsání
+-- ODEPŘENÍ (`granted = false`): smazat odepření = vrátit člověku právo
+-- z jeho zařazení, tedy přidělit. Mazání u zařazení a mazání přidělení
+-- beze změny — odebrání nikoho nepovyšuje.
+
+drop policy position_permissions_insert on public.position_permissions;
+drop policy position_permissions_update on public.position_permissions;
+drop policy employee_permissions_insert on public.employee_permissions;
+drop policy employee_permissions_update on public.employee_permissions;
+drop policy employee_permissions_delete on public.employee_permissions;
+
+create policy position_permissions_insert on public.position_permissions
+  for insert to authenticated
+  with check (
+    app.has_access(tenant_id, 'settings.manage', null)
+    and (app.has_access(tenant_id, permission_key, null)
+         or not app.pravo_zive(tenant_id, permission_key))
+    and (permission_key <> 'finance.approve' or app.smi_udelit_schvalovani(tenant_id))
+  );
+
+create policy position_permissions_update on public.position_permissions
+  for update to authenticated
+  using (app.has_access(tenant_id, 'settings.manage', null))
+  with check (
+    app.has_access(tenant_id, 'settings.manage', null)
+    and (app.has_access(tenant_id, permission_key, null)
+         or not app.pravo_zive(tenant_id, permission_key))
+    and (permission_key <> 'finance.approve' or app.smi_udelit_schvalovani(tenant_id))
+  );
+
+create policy employee_permissions_insert on public.employee_permissions
+  for insert to authenticated
+  with check (
+    app.has_access(tenant_id, 'settings.manage', null)
+    -- `granted = false` právo BERE. Strop se na něj neptá.
+    and (not granted
+         or app.has_access(tenant_id, permission_key, null)
+         or not app.pravo_zive(tenant_id, permission_key))
+    and (permission_key <> 'finance.approve' or app.smi_udelit_schvalovani(tenant_id))
+  );
+
+create policy employee_permissions_update on public.employee_permissions
+  for update to authenticated
+  -- KROK 4: přepsat odepření schvalování (granted = false → true nebo
+  -- na jiné právo) vrací právo — smí jen ten, kdo ho smí udělit.
+  using (
+    app.has_access(tenant_id, 'settings.manage', null)
+    and (permission_key <> 'finance.approve' or granted or app.smi_udelit_schvalovani(tenant_id))
+  )
+  with check (
+    app.has_access(tenant_id, 'settings.manage', null)
+    and (not granted
+         or app.has_access(tenant_id, permission_key, null)
+         or not app.pravo_zive(tenant_id, permission_key))
+    and (permission_key <> 'finance.approve' or app.smi_udelit_schvalovani(tenant_id))
+  );
+
+-- Smazat výjimku: beze změny (20260909100000), jen odepření schvalování
+-- smaže ten, kdo smí schvalování udělit — smazáním by se člověku vrátilo
+-- právo z jeho zařazení.
+create policy employee_permissions_delete on public.employee_permissions
+  for delete to authenticated
+  using (
+    app.has_access(tenant_id, 'settings.manage', null)
+    and (permission_key <> 'finance.approve' or granted or app.smi_udelit_schvalovani(tenant_id))
+  );
+
+-- Přeřadit člověka na zařazení s `finance.approve` (nebo pozvat na ně)
+-- znamená právo přidělit. Tělo z 20260909100000 beze změny, přibyla
+-- poslední podmínka.
+create or replace function app.smi_pridelit(
+  p_tenant   uuid,
+  p_position uuid,
+  p_scope    text,
+  p_branches uuid[] default '{}'
+)
+returns boolean
+language sql stable security definer set search_path = ''
+as $$
+  select case
+    -- Firemní rozsah — a taky rozsah bez vyjmenovaných poboček. Kdo
+    -- neřekne kam, žádá o všude: ptáme se proto na firemní úroveň.
+    -- Beze změny oproti 20260901110000, včetně důvodu.
+    when p_scope = 'tenant' or coalesce(array_length(p_branches, 1), 0) = 0
+    then not exists (
+      select 1 from app.ziva_prava_zarazeni(p_tenant, p_position) k
+      where not app.has_access(p_tenant, k, null)
+    )
+    else not exists (
+      select 1
+      from app.ziva_prava_zarazeni(p_tenant, p_position) k
+      cross join unnest(p_branches) as b(id)
+      where not app.has_access(p_tenant, k, b.id)
+    )
+  end
+  -- KROK 4: zařazení se schvalováním přidělí jen ten, kdo smí schvalování udělit.
+  and (not exists (select 1 from app.ziva_prava_zarazeni(p_tenant, p_position) k
+                    where k = 'finance.approve')
+       or app.smi_udelit_schvalovani(p_tenant));
+$$;
+
+-- Rozšířit rozsah člověku se schvalováním (pobočka → celá firma) mu dává
+-- schvalovat víc. Tělo z 20260909100000 beze změny, přibyla poslední
+-- podmínka.
+create or replace function app.smi_pridelit_zamestnance(
+  p_tenant   uuid,
+  p_employee uuid,
+  p_scope    text,
+  p_branches uuid[] default '{}'
+)
+returns boolean
+language sql stable security definer set search_path = ''
+as $$
+  select case
+    -- Majitele jmenuje jen majitel. Po položkách to porovnat nejde:
+    -- majitel katalog práv obchází.
+    when exists (
+      select 1 from public.employees e
+      where e.id = p_employee and e.tenant_id = p_tenant
+        and e.deleted_at is null and e.je_majitel
+    )
+    then app.is_owner(p_tenant)
+    when p_scope = 'tenant' or coalesce(array_length(p_branches, 1), 0) = 0
+    then not exists (
+      select 1 from app.ziva_prava_cloveka(p_tenant, p_employee) k
+      where not app.has_access(p_tenant, k, null)
+    )
+    else not exists (
+      select 1
+      from app.ziva_prava_cloveka(p_tenant, p_employee) k
+      cross join unnest(p_branches) as b(id)
+      where not app.has_access(p_tenant, k, b.id)
+    )
+  end
+  -- KROK 4: rozsah člověku se schvalováním mění jen ten, kdo smí schvalování udělit.
+  and (not exists (select 1 from app.ziva_prava_cloveka(p_tenant, p_employee) k
+                    where k = 'finance.approve')
+       or app.smi_udelit_schvalovani(p_tenant));
+$$;
+
+
+-- ---------------------------------------------------------------------
+-- 7. Párování a ruční úhrady se ptají app.smi_schvalit
+-- ---------------------------------------------------------------------
+-- Tři parametry → čtyři (měna). Jediné zbylé volání se třemi argumenty
+-- (app.rucne_uhradit_fakturu s pohybem — úhrada platby v jiné měně
+-- z návrhu) dostane měnu NULL = neznámou: projde jen schvalovatel bez
+-- limitu, stejně jako každá ruční úhrada (otázka 162). Jistá shoda
+-- z dávky výpisu měnu dostává (oddíl 8b).
+drop function app.smi_potvrdit_parovani(uuid, uuid, bigint);
+
+create function app.smi_potvrdit_parovani(
+  p_tenant        uuid,
+  p_branch        uuid default null,
+  p_castka_haleru bigint default null,
+  p_mena          text default null
+)
+returns boolean
+language sql stable security definer set search_path = ''
+as $$
+  select coalesce(app.has_access(p_tenant, 'finance.manage', p_branch), false)
+     and coalesce(app.has_access(p_tenant, 'faktury.read', null), false)
+     and app.smi_schvalit(p_tenant, p_castka_haleru, p_mena, p_branch)
+$$;
+
+revoke all on function app.smi_potvrdit_parovani(uuid, uuid, bigint, text) from public, anon, authenticated, service_role;
+grant execute on function app.smi_potvrdit_parovani(uuid, uuid, bigint, text) to authenticated, service_role;
+
+-- ROZHODNOUT (otázka 161): majitel schvaluje vždy (app.smi_schvalit), ale
+-- párovat dál smí jen s právem k účtu a Fakturami za CELOU firmu
+-- (has_access, jako v kroku 2) — majitel s členstvím jen na pobočce tak
+-- nepáruje. Kdyby měl, stačí tu u majitele has_access přeskočit.
+
+-- Pro obrazovky: smí párovat ASPOŇ NĚCO (právo k účtu, Faktury, právo
+-- schvalovat — částku a pobočku konkrétní platby rozhodne databáze při
+-- potvrzení a appka přes smi_schvalit_vice).
+create function app.smi_potvrdit_parovani_vubec(p_tenant uuid, p_branch uuid default null)
+returns boolean
+language sql stable security definer set search_path = ''
+as $$
+  select coalesce(app.has_access(p_tenant, 'finance.manage', p_branch), false)
+     and coalesce(app.has_access(p_tenant, 'faktury.read', null), false)
+     and app.ma_pravo_schvalovat(p_tenant, p_branch)
+$$;
+
+revoke all on function app.smi_potvrdit_parovani_vubec(uuid, uuid) from public, anon, authenticated, service_role;
+grant execute on function app.smi_potvrdit_parovani_vubec(uuid, uuid) to authenticated, service_role;
+
+create or replace function public.smi_potvrdit_parovani(p_tenant uuid, p_branch uuid default null)
+returns boolean
+language sql stable security invoker set search_path = ''
+as $$
+  select app.smi_potvrdit_parovani_vubec(p_tenant, p_branch)
+$$;
+
+-- Ruční „zaplaceno", započtení dobropisu, „Vrátit mezi neuhrazené"
+-- a zrušení ruční úhrady: správce Faktur za celou firmu (jako dosud)
+-- A schvalovatel bez limitu a bez omezení poboček — faktura pobočku
+-- nemá a funkce kroku 2 částku do práva nepředávají. ROZHODNOUT
+-- (otázka 162): s limitem by šlo pustit ruční úhradu do výše limitu,
+-- to by ale znamenalo předefinovat celé rucne_uhradit_fakturu.
+create or replace function app.smi_rucne_uhradit(p_tenant uuid)
+returns boolean
+language sql stable security definer set search_path = ''
+as $$
+  select coalesce(app.has_access(p_tenant, 'faktury.manage', null), false)
+     and app.smi_schvalit(p_tenant, null, null, null)
+$$;
+
+
+-- ---------------------------------------------------------------------
+-- 8. Párování s částkou A MĚNOU (přesné kopie z 20261120100000)
+-- ---------------------------------------------------------------------
+-- Změněné jen řádky s právem: app.smi_potvrdit_parovani dostává i měnu
+-- platby (limit platí jen pro Kč) a zrušení/odmítnutí částku, kterou
+-- by potvrzení neslo. Hlášky začínají stejně jako dřív.
+
+create or replace function app.sparovat_platbu_s_fakturou(
+  p_tenant        uuid,
+  p_transakce     uuid,
+  p_faktura       uuid,
+  p_castka_haleru integer,
+  p_jistota       numeric default null
+)
+returns table (alokovano_celkem_haleru bigint, plne_uhrazeno boolean, prebytek_haleru bigint, stav_faktury text)
+language plpgsql security definer set search_path = ''
+as $$
+declare
+  v_hash_transakce   bigint := hashtextextended(p_transakce::text, 0);
+  v_hash_faktura     bigint := hashtextextended(p_faktura::text, 0);
+  v_t                record;
+  v_f                record;
+  v_soucet_transakce bigint;
+  v_novy_soucet      bigint;
+  v_castka           bigint;
+  v_stav             text;
+  v_navrh            uuid;
+  v_cesta            text;
+  v_nic              text;
+begin
+  if p_castka_haleru is null or p_castka_haleru <= 0 then
+    raise exception 'Alokovaná částka musí být kladná.' using errcode = 'check_violation';
+  end if;
+
+  if v_hash_transakce <= v_hash_faktura then
+    perform pg_advisory_xact_lock(v_hash_transakce);
+    perform pg_advisory_xact_lock(v_hash_faktura);
+  else
+    perform pg_advisory_xact_lock(v_hash_faktura);
+    perform pg_advisory_xact_lock(v_hash_transakce);
+  end if;
+
+  select u.branch_id, t.castka_haleru, t.smer, t.mena, t.storno_of, t.zdroj into v_t
+    from public.transakce t
+    join public.platebni_ucty u on u.id = t.ucet_id
+   where t.id = p_transakce and t.tenant_id = p_tenant;
+
+  if not found then
+    raise exception 'Transakce nepatří této firmě.' using errcode = 'check_violation';
+  end if;
+
+  -- Jediné místo práva párovat — žádná druhá podmínka vedle, ať se
+  -- cesty nerozejdou. Hláška začíná jako dřív („Nemáte oprávnění
+  -- párovat…"), ať ji krok99 a appka poznají. KROK 4: s částkou A MĚNOU
+  -- platby (limit schvalování platí jen pro Kč) a pobočkou účtu.
+  if not app.smi_potvrdit_parovani(p_tenant, v_t.branch_id, p_castka_haleru, app.mena_nebo_czk(v_t.mena)) then
+    raise exception 'Nemáte oprávnění párovat platby s fakturami — smí to ten, kdo má právo „Zadávat faktury a náklady" k účtu, právo „Vidět přijaté faktury" za celou firmu a právo „Schvalovat nákupy a platby" na tuto částku a pobočku účtu.'
+      using errcode = 'insufficient_privilege';
+  end if;
+  -- Stav převodu až po kontrole práv (hláška by ho jinak prozradila).
+  if app.faktury_stav_prevodu(p_tenant) is distinct from 'dokonceno' then
+    raise exception 'Faktury pro tuto firmu nejsou otevřené.' using errcode = 'insufficient_privilege';
+  end if;
+
+  -- Platba zapsaná rukou (zdroj 'rucni') nebo z pokladny není výpis
+  -- z banky: spárovat ji s fakturou znamená „zaplaceno mimo výpis", tedy
+  -- totéž jako ruční úhrada — smí jen správce Faktur (app.smi_rucne_uhradit).
+  -- POZOR, tohle zavírá jen nejkratší cestu (jeden ruční zápis platby).
+  -- Výpis z banky (csv_banka) i bez potvrzení banky dál páruje každý, kdo
+  -- párovat smí — a výpis si nahraje každý se Správou financí, tedy i ten,
+  -- kdo jen páruje. Vymyšleným výpisem si tak fakturu „zaplatit" může
+  -- (ručně tady, i automaticky jistou shodou z vlastní dávky,
+  -- app.sparovat_jiste_z_davky — tak to chce zadání kroku 2, bod 1).
+  -- Zůstane po tom stopa: dávka s autorem (import_davky.nahral), párování
+  -- s tím, kdo ho potvrdil (platby_faktury.potvrdil), a záznam v auditu.
+  -- ROZHODNOUT (otázka 148): zavřít to úplně jde jen zúžením na
+  -- app.pohyb_potvrzeny_bankou (nebo správce Faktur) TADY i v jisté shodě
+  -- z dávky (app.posoudit_jistou_shodu s p_davka) — pak ale výpis účtu
+  -- bez napojené banky spáruje jen správce Faktur.
+  if coalesce(v_t.zdroj, '') not in ('banka_api', 'csv_banka') and not app.smi_rucne_uhradit(p_tenant) then
+    raise exception 'Platbu zapsanou ručně (ne z výpisu banky) spáruje s fakturou jen ten, kdo spravuje přijaté faktury za celou firmu — je to jako ruční úhrada.'
+      using errcode = 'insufficient_privilege';
+  end if;
+
+  if v_t.storno_of is not null
+     or exists (select 1 from public.transakce s where s.storno_of = p_transakce) then
+    raise exception 'Stornovanou platbu (ani samotné storno) s fakturou spárovat nejde.' using errcode = 'check_violation';
+  end if;
+
+  select f.castka_haleru, f.mena, f.stav, f.archivovano, f.duplicita into v_f
+    from public.faktury f
+   where f.id = p_faktura and f.tenant_id = p_tenant
+     for no key update;
+
+  if not found then
+    raise exception 'Faktura nepatří této firmě.' using errcode = 'check_violation';
+  end if;
+
+  if v_f.archivovano or v_f.duplicita or v_f.stav is null
+     or v_f.stav not in ('Ke kontrole úhrady', 'Neuhrazeno', 'Částečně uhrazeno') then
+    raise exception 'Spárovat jde jen fakturu schválenou k úhradě (Ke kontrole úhrady, Neuhrazeno, Částečně uhrazeno) — ne neschválenou, odmítnutou, duplicitní, upomínku ani archivovanou (stav: %).', v_f.stav
+      using errcode = 'check_violation';
+  end if;
+  if coalesce(v_f.castka_haleru, 0) = 0 then
+    raise exception 'Faktura nemá přečtenou částku — spárovat ji zatím nejde.' using errcode = 'check_violation';
+  end if;
+
+  -- Přijatá faktura se platí ODCHOZÍ platbou; příchozí peníze patří Jiným
+  -- platbám — kromě vratky k dobropisu (záporná částka).
+  if v_f.castka_haleru > 0 and v_t.smer is distinct from 'vydaj' then
+    raise exception 'S přijatou fakturou jde spárovat jen odchozí platbu (výdaj).' using errcode = 'check_violation';
+  end if;
+  if v_f.castka_haleru < 0 and v_t.smer is distinct from 'prijem' then
+    raise exception 'Dobropis jde spárovat jen s příchozí platbou (vratkou od dodavatele).' using errcode = 'check_violation';
+  end if;
+
+  if app.mena_nebo_czk(v_t.mena) <> app.mena_nebo_czk(v_f.mena) then
+    raise exception 'Platba je v jiné měně než faktura (% / %) — zapište ji jako ruční úhradu v měně faktury.',
+      app.mena_nebo_czk(v_t.mena), app.mena_nebo_czk(v_f.mena)
+      using errcode = 'check_violation';
+  end if;
+
+  select coalesce(sum(p.castka_haleru), 0) into v_soucet_transakce
+    from public.platby_faktury p
+   where p.transakce_id = p_transakce and p.stav = 'potvrzeno';
+
+  -- Z jedné platby nejde rozdělit víc, než kolik nese (přeplatek FAKTURY
+  -- dovolený — s varováním a v auditu).
+  if v_soucet_transakce + p_castka_haleru > v_t.castka_haleru then
+    raise exception 'Alokace přesahuje částku platby (% + % > %).',
+      v_soucet_transakce, p_castka_haleru, v_t.castka_haleru using errcode = 'check_violation';
+  end if;
+
+  v_castka := abs(v_f.castka_haleru);
+  v_novy_soucet := app.uhrazeno_faktury(p_tenant, p_faktura) + p_castka_haleru;
+
+  -- Otevřený návrh téže dvojice se potvrdí (žádný druhý řádek).
+  v_cesta := current_setting('foodtab.faktury_cesta', true);
+  v_nic := set_config('foodtab.faktury_cesta', 'nova', true);
+  update public.platby_faktury
+     set stav = 'potvrzeno', castka_haleru = p_castka_haleru, jistota = coalesce(p_jistota, jistota),
+         potvrzeno_kdy = now(), zpusob = 'rucne',
+         potvrdil = (select pr.user_id from public.profiles pr where pr.user_id = (select auth.uid()))
+   where tenant_id = p_tenant and transakce_id = p_transakce and faktura = p_faktura and stav = 'navrzeno'
+  returning id into v_navrh;
+  if v_navrh is null then
+    insert into public.platby_faktury
+      (tenant_id, transakce_id, faktura, castka_haleru, jistota, stav, potvrzeno_kdy, potvrdil, zpusob)
+    values
+      (p_tenant, p_transakce, p_faktura, p_castka_haleru, p_jistota, 'potvrzeno', now(),
+       (select pr.user_id from public.profiles pr where pr.user_id = (select auth.uid())), 'rucne');
+  end if;
+  v_nic := set_config('foodtab.faktury_cesta', coalesce(v_cesta, ''), true);
+
+  v_stav := app.prepocitat_stav_faktury(p_tenant, p_faktura);
+
+  perform app.audit(p_tenant, 'finance.platba_alokovana', 'platby_faktury', p_faktura::text, v_t.branch_id,
+                    null, jsonb_build_object(
+                      'transakce_id', p_transakce, 'castka_haleru', p_castka_haleru,
+                      'z_navrhu', v_navrh is not null,
+                      'preplatek', v_novy_soucet > v_castka,
+                      'prebytek_haleru', greatest(0, v_novy_soucet - v_castka),
+                      'stav_faktury', v_stav));
+
+  return query select
+    v_novy_soucet,
+    v_novy_soucet >= v_castka,
+    greatest(0, v_novy_soucet - v_castka)::bigint,
+    v_stav;
+end $$;
+
+create or replace function app.zrusit_parovani_faktury(p_tenant uuid, p_alokace uuid, p_duvod text)
+returns text
+language plpgsql security definer set search_path = ''
+as $$
+declare
+  v_branch   uuid;
+  v_parovani text;
+  v_castka   bigint;
+  v_mena     text;
+begin
+  -- Zamknout řádek párování: dvojí kliknutí počká a uvidí, že už je zrušené.
+  select u.branch_id, p.stav, p.castka_haleru, t.mena into v_branch, v_parovani, v_castka, v_mena
+    from public.platby_faktury p
+    join public.transakce t on t.id = p.transakce_id
+    join public.platebni_ucty u on u.id = t.ucet_id
+   where p.id = p_alokace and p.tenant_id = p_tenant
+     for update of p;
+
+  if not found then
+    raise exception 'Párování nepatří této firmě.' using errcode = 'check_violation';
+  end if;
+
+  -- KROK 4: rušit smí ten, kdo by to párování směl potvrdit (částka,
+  -- měna, pobočka účtu) — ROZHODNOUT (otázka 163): nejopatrnější varianta.
+  if not app.smi_potvrdit_parovani(p_tenant, v_branch, v_castka, app.mena_nebo_czk(v_mena)) then
+    raise exception 'Rušit párování s fakturami smí ten, kdo má právo „Zadávat faktury a náklady" k účtu, právo „Vidět přijaté faktury" za celou firmu a právo „Schvalovat nákupy a platby" na tuto částku a pobočku účtu.'
+      using errcode = 'insufficient_privilege';
+  end if;
+  if app.faktury_stav_prevodu(p_tenant) is distinct from 'dokonceno' then
+    raise exception 'Faktury pro tuto firmu nejsou otevřené.' using errcode = 'insufficient_privilege';
+  end if;
+  if v_parovani is distinct from 'potvrzeno' then
+    raise exception 'Párování už není potvrzené (stav: %) — není co rušit.', v_parovani
+      using errcode = 'check_violation';
+  end if;
+
+  return app.zrusit_parovani_interne(p_tenant, p_alokace, 'finance.platba_zrusena', p_duvod, v_branch);
+end $$;
+
+create or replace function app.potvrdit_navrh_parovani(p_tenant uuid, p_navrh uuid)
+returns table (alokovano_celkem_haleru bigint, plne_uhrazeno boolean, prebytek_haleru bigint, stav_faktury text)
+language plpgsql security definer set search_path = ''
+as $$
+declare
+  v_p      record;
+  v_branch uuid;
+  v_mena   text;
+begin
+  select p.transakce_id, p.faktura, p.castka_haleru, p.jistota, p.duvod, p.stav into v_p
+    from public.platby_faktury p
+   where p.id = p_navrh and p.tenant_id = p_tenant;
+  if not found then
+    raise exception 'Návrh nepatří této firmě.' using errcode = 'check_violation';
+  end if;
+  select u.branch_id, t.mena into v_branch, v_mena
+    from public.transakce t join public.platebni_ucty u on u.id = t.ucet_id
+   where t.id = v_p.transakce_id;
+  -- KROK 4: částka A MĚNA platby, pobočka účtu (app.smi_schvalit).
+  if not app.smi_potvrdit_parovani(p_tenant, v_branch, v_p.castka_haleru, app.mena_nebo_czk(v_mena)) then
+    raise exception 'Nemáte oprávnění potvrzovat párování plateb s fakturami — chybí právo „Schvalovat nákupy a platby" na tuto částku a pobočku účtu.' using errcode = 'insufficient_privilege';
+  end if;
+  if v_p.stav is distinct from 'navrzeno' then
+    raise exception 'Návrh už není otevřený (stav: %).', v_p.stav using errcode = 'check_violation';
+  end if;
+  if v_p.duvod = 'jina_mena' then
+    raise exception 'Platba je v jiné měně než faktura — potvrďte ji jako ruční úhradu v měně faktury.' using errcode = 'check_violation';
+  end if;
+  if v_p.faktura is null then
+    raise exception 'Návrh nemá fakturu.' using errcode = 'check_violation';
+  end if;
+  -- Faktura se mezitím mohla zčásti zaplatit: návrh nesmí nést víc, než zbývá.
+  if v_p.castka_haleru > (select abs(f.castka_haleru) from public.faktury f where f.id = v_p.faktura)
+                         - app.uhrazeno_faktury(p_tenant, v_p.faktura) then
+    raise exception 'Faktura je mezitím zčásti zaplacená a návrh je vyšší, než zbývá — spárujte ji ručně.' using errcode = 'check_violation';
+  end if;
+
+  return query select * from app.sparovat_platbu_s_fakturou(p_tenant, v_p.transakce_id, v_p.faktura, v_p.castka_haleru, v_p.jistota);
+end $$;
+
+create or replace function app.odmitnout_navrh_parovani(p_tenant uuid, p_navrh uuid)
+returns void
+language plpgsql security definer set search_path = ''
+as $$
+declare
+  v_p      record;
+  v_branch uuid;
+  v_mena   text;
+  v_cesta  text;
+  v_nic    text;
+begin
+  select p.transakce_id, p.faktura, p.stav, p.duvod, p.castka_haleru into v_p
+    from public.platby_faktury p
+   where p.id = p_navrh and p.tenant_id = p_tenant
+     for update;
+  if not found then
+    raise exception 'Návrh nepatří této firmě.' using errcode = 'check_violation';
+  end if;
+  select u.branch_id, t.mena into v_branch, v_mena
+    from public.transakce t join public.platebni_ucty u on u.id = t.ucet_id
+   where t.id = v_p.transakce_id;
+  -- KROK 4: odmítnout smí ten, kdo by návrh směl potvrdit (stejná částka,
+  -- měna a pobočka) — jedno místo práva pro obě tlačítka.
+  if not app.smi_potvrdit_parovani(p_tenant, v_branch, v_p.castka_haleru, app.mena_nebo_czk(v_mena)) then
+    raise exception 'Nemáte oprávnění odmítat návrhy párování.' using errcode = 'insufficient_privilege';
+  end if;
+  if v_p.stav is distinct from 'navrzeno' then
+    raise exception 'Návrh už není otevřený (stav: %).', v_p.stav using errcode = 'check_violation';
+  end if;
+
+  v_cesta := current_setting('foodtab.faktury_cesta', true);
+  v_nic := set_config('foodtab.faktury_cesta', 'nova', true);
+  update public.platby_faktury set stav = 'zamitnuto' where id = p_navrh;
+  v_nic := set_config('foodtab.faktury_cesta', coalesce(v_cesta, ''), true);
+
+  perform app.audit(p_tenant, 'finance.navrh_parovani_odmitnut', 'platby_faktury', coalesce(v_p.faktura::text, p_navrh::text), v_branch,
+                    null, jsonb_build_object('navrh_id', p_navrh, 'transakce_id', v_p.transakce_id, 'duvod', v_p.duvod));
+end $$;
+
+
+-- ---------------------------------------------------------------------
+-- 8b. Jistá shoda z dávky výpisu: právo s měnou platby
+-- ---------------------------------------------------------------------
+-- Přesná kopie z 20261120100000, změněný jen řádek práva u dávky, kterou
+-- nahrál člověk: app.smi_potvrdit_parovani dostává i MĚNU platby. Bez ní
+-- by byla měna NULL = neznámá a člověk s limitem by z vlastní dávky jistě
+-- nespároval nic, ani platbu hluboko pod limitem. Zadání kroku 4: dávce
+-- se věří jen tehdy, když pro nahrávajícího app.smi_schvalit platí
+-- u KAŽDÉ párované platby (částka, měna, pobočka účtu) — posuzuje se tu
+-- po platbách, takže platba nad limit (nebo z účtu pobočky, na kterou
+-- nesmí, nebo z firemního účtu bez pobočky u omezení na pobočky) jistě
+-- nespáruje a zůstane pro návrh. Platba bez měny jistá není nikdy
+-- (níž, „mena_prazdna"). ROZHODNOUT (otázka 164): po platbách, ne „celá
+-- dávka, nebo nic" — přísnější varianta by nahrávajícímu s limitem
+-- nespárovala jistě nic, jakmile by ve výpisu byla jediná větší platba.
+
+create or replace function app.posoudit_jistou_shodu(p_tenant uuid, p_transakce uuid, p_faktura uuid, p_davka uuid default null)
+returns text
+language plpgsql stable security definer set search_path = ''
+as $$
+declare
+  v_t      record;
+  v_f      record;
+  v_vs     text;
+  v_iban   text;
+  v_datum  date;
+begin
+  select t.id, t.castka_haleru, t.smer, t.mena, t.vs, t.protiucet, t.zdroj, t.storno_of, t.import_davka_id,
+         t.datum, u.branch_id
+    into v_t
+    from public.transakce t
+    join public.platebni_ucty u on u.id = t.ucet_id
+   where t.id = p_transakce and t.tenant_id = p_tenant;
+  if not found then
+    return 'platba';
+  end if;
+  if v_t.smer <> 'vydaj' then
+    return 'smer';
+  end if;
+  if v_t.storno_of is not null or exists (select 1 from public.transakce s where s.storno_of = v_t.id) then
+    return 'storno';
+  end if;
+
+  -- Zdroj: z banky, řádek výpisu potvrzený bankou (= platba z banky,
+  -- věří se mu stejně jako banka_api i v úloze bez přihlášeného — zadání
+  -- kroku 2 po kroku 1), nebo dávka, kterou právě nahrál člověk s právem
+  -- potvrzovat párování. NEpotvrzený výpis úloha (bez přihlášeného) nikdy.
+  -- Dávce člověka se věří tak, jak chce zadání (bod 1) — ROZHODNOUT
+  -- (otázka 148): výpis si může vymyslet i ten, kdo jen páruje.
+  if v_t.zdroj = 'banka_api' then
+    null;
+  elsif v_t.zdroj = 'csv_banka'
+        and exists (select 1 from public.transakce_potvrzeni_banky b
+                     where b.transakce_id = v_t.id and b.tenant_id = p_tenant) then
+    null;
+  elsif v_t.zdroj = 'csv_banka' and p_davka is not null and v_t.import_davka_id = p_davka
+        and (select auth.uid()) is not null
+        and exists (select 1 from public.import_davky d
+                     where d.id = p_davka and d.tenant_id = p_tenant and d.nahral = (select auth.uid()))
+        -- KROK 4: právo schvalovat na ČÁSTKU A MĚNU téhle platby a pobočku
+        -- jejího účtu (app.smi_schvalit) — s limitem jen platby v limitu.
+        and app.smi_potvrdit_parovani(p_tenant, v_t.branch_id, v_t.castka_haleru, app.mena_nebo_czk(v_t.mena)) then
+    null;
+  else
+    return 'zdroj';
+  end if;
+
+  select f.castka_haleru, f.mena, f.stav, f.archivovano, f.duplicita, f.variabilni_symbol, f.ucet_dodavatele,
+         f.datum_vystaveni, f.duzp
+    into v_f
+    from public.faktury f
+   where f.id = p_faktura and f.tenant_id = p_tenant;
+  if not found then
+    return 'faktura';
+  end if;
+  if v_f.archivovano or v_f.duplicita or v_f.stav is null or v_f.stav not in ('Ke kontrole úhrady', 'Neuhrazeno') then
+    return 'stav';
+  end if;
+  if coalesce(v_f.castka_haleru, 0) <= 0 then
+    return 'castka';
+  end if;
+
+  -- Měna: obě vyplněné a stejné. Prázdná nikdy jistě (otázka 111).
+  if btrim(coalesce(v_t.mena, '')) = '' or btrim(coalesce(v_f.mena, '')) = '' then
+    return 'mena_prazdna';
+  end if;
+  if upper(btrim(v_t.mena)) <> upper(btrim(v_f.mena)) then
+    return 'mena';
+  end if;
+  if v_t.castka_haleru <> v_f.castka_haleru then
+    return 'castka';
+  end if;
+
+  v_vs := app.normalizovat_vs(v_t.vs);
+  if v_vs is null or v_vs is distinct from app.normalizovat_vs(v_f.variabilni_symbol) then
+    return 'vs';
+  end if;
+
+  v_iban := app.normalizovat_ucet(v_t.protiucet);
+  if v_iban is null or v_iban is distinct from app.normalizovat_ucet(v_f.ucet_dodavatele) then
+    return 'ucet';
+  end if;
+
+  -- Okno jako automatika v TS: nejvýš 30 dní před a 90 dní po faktuře.
+  v_datum := coalesce(v_f.datum_vystaveni, v_f.duzp);
+  if v_datum is null or v_t.datum < v_datum - 30 or v_t.datum > v_datum + 90 then
+    return 'okno';
+  end if;
+
+  if exists (select 1 from public.platby_faktury p
+              where p.stav = 'potvrzeno' and (p.transakce_id = p_transakce or p.faktura = p_faktura))
+     or exists (select 1 from public.faktury_rucni_uhrady r
+                 where r.zruseno_kdy is null and (r.faktura = p_faktura or r.transakce_id = p_transakce)) then
+    return 'sparovano';
+  end if;
+  if exists (select 1 from public.platby_faktury p
+              where p.transakce_id = p_transakce and p.faktura = p_faktura and p.stav = 'zamitnuto') then
+    return 'zamitnuto';
+  end if;
+  if exists (select 1 from public.jine_platby z where z.uhrada_transakce_id = p_transakce) then
+    return 'jine_platby';
+  end if;
+
+  -- Soupeři i mezi vyřízenými: jiná faktura firmy (jakýkoli stav, archiv,
+  -- duplicita) se stejným VS a stejnou částkou, nebo s nepřečtenou.
+  if exists (select 1 from public.faktury g
+              where g.tenant_id = p_tenant and g.id <> p_faktura
+                and app.normalizovat_vs(g.variabilni_symbol) = v_vs
+                and (abs(coalesce(g.castka_haleru, 0)) = v_t.castka_haleru or coalesce(g.castka_haleru, 0) = 0)) then
+    return 'souper_faktura';
+  end if;
+  -- … a jiný výdaj firmy se stejným VS a částkou (i spárovaný).
+  if exists (select 1 from public.transakce s
+              where s.tenant_id = p_tenant and s.id <> p_transakce and s.smer = 'vydaj'
+                and s.castka_haleru = v_t.castka_haleru
+                and app.normalizovat_vs(s.vs) = v_vs
+                and s.storno_of is null
+                and not exists (select 1 from public.transakce x where x.storno_of = s.id)) then
+    return 'souper_platba';
+  end if;
+  -- Vrácená platba: příjem se stejným VS do 30 dní, částka nejvýš o 3 % menší.
+  if exists (select 1 from public.transakce s
+              where s.tenant_id = p_tenant and s.smer = 'prijem'
+                and s.datum between v_t.datum and v_t.datum + 30
+                and s.castka_haleru between floor(v_t.castka_haleru * 0.97) and v_t.castka_haleru
+                and app.normalizovat_vs(s.vs) = v_vs) then
+    return 'vracena';
+  end if;
+
+  return null;
+end $$;
+
+-- ---------------------------------------------------------------------
+-- 9. Spoušť: do schváleného stavu jen schválením
+-- ---------------------------------------------------------------------
+-- Tělo z 20261120100000 + schválené stavy. Přihlášený (přímý zápis přes
+-- REST) nesmí: založit fakturu ve schváleném stavu, přesunout ji do
+-- schváleného stavu odjinud, ani ji přesunout mezi dvěma schválenými
+-- (Ke kontrole úhrady ↔ Neuhrazeno). Ven ze schváleného stavu (Odmítnuto,
+-- Upomínka, Ke schválení) smí dál — ne u faktury s platbou. Funkce
+-- (definer, schvalit_fakturu, zalozit_fakturu, párování) a služba sem
+-- nespadají: rozhoduje current_user.
+create or replace function app.faktury_hlida_uhradu()
+returns trigger
+language plpgsql
+set search_path = ''
+as $$
+declare
+  v_placene    constant text[] := array['Uhrazeno', 'Částečně uhrazeno'];
+  v_schvalene  constant text[] := array['Ke kontrole úhrady', 'Neuhrazeno', 'Částečně uhrazeno', 'Uhrazeno'];
+  v_prihlaseny constant boolean := current_user in ('authenticated', 'anon');
+  v_byla       boolean;
+  v_bude       boolean;
+begin
+  if tg_op = 'INSERT' then
+    new.stav_pred_uhradou := null;
+    if v_prihlaseny and coalesce(new.stav, '') = any (v_placene) then
+      raise exception 'Fakturu nejde založit jako „%". Zaplacenou ji udělá spárování s platbou nebo ruční úhrada s důvodem.', new.stav
+        using errcode = 'insufficient_privilege';
+    end if;
+    if v_prihlaseny and coalesce(new.stav, '') = any (v_schvalene) then
+      raise exception 'Fakturu nejde založit rovnou jako „%". Schválenou ji založí jen ruční zadání v appce tomu, kdo má právo „Schvalovat nákupy a platby" — jinak se uloží jako „Ke schválení".', new.stav
+        using errcode = 'insufficient_privilege';
+    end if;
+    return new;
+  end if;
+
+  if new.stav is not distinct from old.stav then
+    return new;
+  end if;
+
+  v_byla := coalesce(old.stav, '') = any (v_placene);
+  v_bude := coalesce(new.stav, '') = any (v_placene);
+
+  if v_prihlaseny then
+    if v_byla or v_bude then
+      raise exception 'Stav „%" mění jen párování s platbou, ruční úhrada s důvodem nebo „Vrátit mezi neuhrazené".',
+        case when v_bude then new.stav else old.stav end
+        using errcode = 'insufficient_privilege';
+    end if;
+    if coalesce(new.stav, '') = any (v_schvalene) then
+      raise exception 'Do stavu „%" fakturu posune jen schválení (tlačítko v appce, právo „Schvalovat nákupy a platby").', new.stav
+        using errcode = 'insufficient_privilege';
+    end if;
+    if app.faktura_ma_platby(old.tenant_id, old.id) then
+      raise exception 'Faktura má spárovanou platbu nebo ruční úhradu — stav jde změnit až po jejich zrušení.'
+        using errcode = 'insufficient_privilege';
+    end if;
+  end if;
+
+  if v_bude and not v_byla then
+    new.stav_pred_uhradou := old.stav;
+  elsif v_byla and not v_bude then
+    new.stav_pred_uhradou := null;
+  end if;
+  return new;
+end $$;
+
+
+-- ---------------------------------------------------------------------
+-- 10. Schválení a ruční založení faktury
+-- ---------------------------------------------------------------------
+-- Cílový stav volající neurčuje: schválení je vždy „Ke kontrole úhrady".
+
+create function app.schvalit_fakturu(p_tenant uuid, p_faktura uuid)
+returns text
+language plpgsql security definer set search_path = ''
+as $$
+declare
+  v_schvalene constant text[] := array['Ke kontrole úhrady', 'Neuhrazeno', 'Částečně uhrazeno', 'Uhrazeno'];
+  v_f         record;
+begin
+  if not coalesce(app.has_access(p_tenant, 'faktury.manage', null), false) then
+    raise exception 'Faktury schvaluje ten, kdo má právo „Zadávat, schvalovat a mazat faktury" za celou firmu a právo „Schvalovat nákupy a platby".'
+      using errcode = 'insufficient_privilege';
+  end if;
+  if app.faktury_stav_prevodu(p_tenant) is distinct from 'dokonceno' then
+    raise exception 'Faktury pro tuto firmu nejsou otevřené.' using errcode = 'insufficient_privilege';
+  end if;
+
+  perform pg_advisory_xact_lock(hashtextextended(p_faktura::text, 0));
+
+  select f.stav, f.castka_haleru, f.mena into v_f
+    from public.faktury f
+   where f.id = p_faktura and f.tenant_id = p_tenant
+     for no key update;
+  if not found then
+    raise exception 'Faktura nepatří této firmě.' using errcode = 'check_violation';
+  end if;
+
+  -- Faktura nemá pobočku; částka 0 = nepřečtená (neznámá).
+  if not app.smi_schvalit(p_tenant, nullif(v_f.castka_haleru, 0), app.mena_nebo_czk(v_f.mena), null) then
+    raise exception 'Nemáte oprávnění schválit tuto fakturu — chybí právo „Schvalovat nákupy a platby" za celou firmu, nebo je nad váš limit (limit platí jen pro faktury v Kč s přečtenou částkou).'
+      using errcode = 'insufficient_privilege';
+  end if;
+  if coalesce(v_f.stav, '') = any (v_schvalene) then
+    raise exception 'Faktura už je schválená (stav: %).', v_f.stav using errcode = 'check_violation';
+  end if;
+  if app.faktura_ma_platby(p_tenant, p_faktura) then
+    raise exception 'Faktura má spárovanou platbu nebo ruční úhradu — nejdřív je zrušte.' using errcode = 'check_violation';
+  end if;
+
+  update public.faktury
+     set stav = 'Ke kontrole úhrady',
+         poznamka_kontroly = case when stav = 'Ke schválení' then null else poznamka_kontroly end
+   where id = p_faktura and tenant_id = p_tenant;
+
+  return 'Ke kontrole úhrady';
+end $$;
+
+create function public.schvalit_fakturu(p_tenant uuid, p_faktura uuid)
+returns text
+language sql security invoker set search_path = ''
+as $$
+  select app.schvalit_fakturu(p_tenant, p_faktura)
+$$;
+
+-- Ruční zadání (papírový doklad). S právem a v limitu → „Ke kontrole
+-- úhrady" (zapíše se schválení), jinak „Ke schválení". IČO, VS i číslo
+-- faktury jsou nepovinné — doklad bez IČO je běžný (paragon, zahraniční
+-- dodavatel) a nic neblokuje.
+create function app.zalozit_fakturu(
+  p_tenant            uuid,
+  p_dodavatel         text,
+  p_dodavatel_ico     text,
+  p_cislo_faktury     text,
+  p_variabilni_symbol text,
+  p_castka_haleru     integer,
+  p_mena              text,
+  p_datum_vystaveni   date,
+  p_duzp              date,
+  p_splatnost         date,
+  p_ucet_dodavatele   text,
+  p_odkaz_onedrive    text,
+  p_priloha_cesta     text
+)
+returns table (faktura_id uuid, stav_faktury text)
+language plpgsql security definer set search_path = ''
+as $$
+declare
+  v_mena  text := upper(btrim(coalesce(p_mena, '')));
+  v_id    uuid;
+  v_stav  text;
+  v_cesta text := nullif(btrim(coalesce(p_priloha_cesta, '')), '');
+begin
+  if not coalesce(app.has_access(p_tenant, 'faktury.manage', null), false) then
+    raise exception 'Fakturu ručně zadá ten, kdo má právo „Zadávat, schvalovat a mazat faktury" za celou firmu.'
+      using errcode = 'insufficient_privilege';
+  end if;
+  if app.faktury_stav_prevodu(p_tenant) is distinct from 'dokonceno' then
+    raise exception 'Faktury pro tuto firmu nejsou otevřené.' using errcode = 'insufficient_privilege';
+  end if;
+  if btrim(coalesce(p_dodavatel, '')) = '' or p_castka_haleru is null then
+    raise exception 'Vyplňte dodavatele a částku.' using errcode = 'check_violation';
+  end if;
+  if v_mena = '' then
+    v_mena := 'CZK';
+  end if;
+  if v_mena not in ('CZK', 'EUR', 'USD') then
+    raise exception 'Neplatná měna faktury (%).', v_mena using errcode = 'check_violation';
+  end if;
+  -- Příloha jen z vlastní složky ručního nahrání téže firmy (jméno = uuid).
+  if v_cesta is not null
+     and v_cesta !~ ('^' || p_tenant::text || '/rucne/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(pdf|jpg|png|webp)$') then
+    raise exception 'Příloha musí být soubor nahraný k ruční faktuře této firmy.' using errcode = 'check_violation';
+  end if;
+
+  insert into public.faktury
+    (tenant_id, prijato_kdy, email_odesilatel, email_predmet, dodavatel, dodavatel_ico, cislo_faktury,
+     variabilni_symbol, castka_haleru, mena, datum_vystaveni, duzp, splatnost, ucet_dodavatele,
+     stav, ke_kontrole, odkaz_onedrive, priloha_cesta, archivovano)
+  values
+    (p_tenant, now(), null, 'Ručně zadáno v appce', btrim(p_dodavatel),
+     nullif(btrim(coalesce(p_dodavatel_ico, '')), ''),
+     nullif(btrim(coalesce(p_cislo_faktury, '')), ''),
+     nullif(btrim(coalesce(p_variabilni_symbol, '')), ''),
+     p_castka_haleru, v_mena, p_datum_vystaveni, p_duzp, p_splatnost,
+     nullif(btrim(coalesce(p_ucet_dodavatele, '')), ''),
+     case when app.smi_schvalit(p_tenant, nullif(p_castka_haleru, 0), v_mena, null)
+          then 'Ke kontrole úhrady' else 'Ke schválení' end,
+     false,
+     nullif(btrim(coalesce(p_odkaz_onedrive, '')), ''),
+     v_cesta, false)
+  returning id, stav into v_id, v_stav;
+
+  return query select v_id, v_stav;
+end $$;
+
+create function public.zalozit_fakturu(
+  p_tenant            uuid,
+  p_dodavatel         text,
+  p_dodavatel_ico     text,
+  p_cislo_faktury     text,
+  p_variabilni_symbol text,
+  p_castka_haleru     integer,
+  p_mena              text,
+  p_datum_vystaveni   date,
+  p_duzp              date,
+  p_splatnost         date,
+  p_ucet_dodavatele   text,
+  p_odkaz_onedrive    text,
+  p_priloha_cesta     text
+)
+returns table (faktura_id uuid, stav_faktury text)
+language sql security invoker set search_path = ''
+as $$
+  select * from app.zalozit_fakturu(p_tenant, p_dodavatel, p_dodavatel_ico, p_cislo_faktury, p_variabilni_symbol,
+                                    p_castka_haleru, p_mena, p_datum_vystaveni, p_duzp, p_splatnost,
+                                    p_ucet_dodavatele, p_odkaz_onedrive, p_priloha_cesta)
+$$;
+
+revoke all on function app.schvalit_fakturu(uuid, uuid) from public, anon, authenticated, service_role;
+revoke all on function public.schvalit_fakturu(uuid, uuid) from public, anon, authenticated, service_role;
+revoke all on function app.zalozit_fakturu(uuid, text, text, text, text, integer, text, date, date, date, text, text, text) from public, anon, authenticated, service_role;
+revoke all on function public.zalozit_fakturu(uuid, text, text, text, text, integer, text, date, date, date, text, text, text) from public, anon, authenticated, service_role;
+grant execute on function app.schvalit_fakturu(uuid, uuid) to authenticated;
+grant execute on function public.schvalit_fakturu(uuid, uuid) to authenticated;
+grant execute on function app.zalozit_fakturu(uuid, text, text, text, text, integer, text, date, date, date, text, text, text) to authenticated;
+grant execute on function public.zalozit_fakturu(uuid, text, text, text, text, integer, text, date, date, date, text, text, text) to authenticated;
+
+
+-- ---------------------------------------------------------------------
+-- 11. Záznam schválení — spouště na místech, kde schválení vzniká
+-- ---------------------------------------------------------------------
+-- Zapisuje se jen za PŘIHLÁŠENÉHO (auth.uid()): přímý zápis do
+-- schváleného stavu přihlášený nemá (spoušť výš), takže každý takový
+-- zápis přišel z funkce, která právo ověřila. Služba (příjem faktur,
+-- převod, automatika) se nezapisuje — to není schválení člověkem.
+
+create function app.zapsat_schvaleni(
+  p_tenant  uuid,
+  p_akce    text,
+  p_faktura uuid,
+  p_predmet uuid,
+  p_castka  bigint,
+  p_mena    text,
+  p_branch  uuid
+)
+returns void
+language plpgsql security definer set search_path = ''
+as $$
+declare
+  v_kdo   uuid := (select auth.uid());
+  v_r     record;
+  v_podle text;
+begin
+  if v_kdo is null then
+    return;
+  end if;
+  select r.limit_haleru, r.jen_pobocky into v_r from app.schvalovaci_pravidlo(p_tenant) r;
+  v_podle := case
+    when app.is_owner(p_tenant) then 'majitel'
+    when not app.ma_pravo_schvalovat(p_tenant, p_branch) then 'bez_prava'
+    when v_r.limit_haleru is not null then 'limit'
+    else 'bez_limitu'
+  end;
+  insert into public.schvalovaci_zaznamy
+    (tenant_id, kdo, akce, faktura_id, predmet_id, castka_haleru, mena, branch_id, podle, limit_haleru, jen_pobocky)
+  values
+    (p_tenant, v_kdo, p_akce, p_faktura, p_predmet, p_castka, p_mena, p_branch, v_podle,
+     case when v_podle = 'limit' then v_r.limit_haleru end,
+     v_podle in ('limit', 'bez_limitu') and coalesce(v_r.jen_pobocky, false));
+end $$;
+
+revoke all on function app.zapsat_schvaleni(uuid, text, uuid, uuid, bigint, text, uuid) from public, anon, authenticated, service_role;
+
+create function app.schvaleni_z_faktury()
+returns trigger
+language plpgsql security definer set search_path = ''
+as $$
+declare
+  v_schvalene constant text[] := array['Ke kontrole úhrady', 'Neuhrazeno', 'Částečně uhrazeno', 'Uhrazeno'];
+begin
+  if coalesce(new.stav, '') = any (v_schvalene)
+     and (tg_op = 'INSERT' or not (coalesce(old.stav, '') = any (v_schvalene))) then
+    perform app.zapsat_schvaleni(new.tenant_id,
+      case when tg_op = 'INSERT' then 'faktura_zalozena' else 'faktura_schvalena' end,
+      new.id, new.id, nullif(new.castka_haleru, 0)::bigint, app.mena_nebo_czk(new.mena), null);
+  end if;
+  return null;
+end $$;
+
+create function app.schvaleni_z_parovani()
+returns trigger
+language plpgsql security definer set search_path = ''
+as $$
+declare
+  v_akce   text;
+  v_mena   text;
+  v_branch uuid;
+begin
+  if (select auth.uid()) is null then
+    return null;
+  end if;
+  if new.stav = 'potvrzeno' and (tg_op = 'INSERT' or old.stav is distinct from 'potvrzeno') then
+    v_akce := 'parovani_potvrzeno';
+  elsif tg_op = 'UPDATE' and old.stav = 'potvrzeno' and new.stav is distinct from 'potvrzeno' then
+    v_akce := 'parovani_zruseno';
+  else
+    return null;
+  end if;
+  select app.mena_nebo_czk(t.mena), u.branch_id into v_mena, v_branch
+    from public.transakce t
+    join public.platebni_ucty u on u.id = t.ucet_id
+   where t.id = new.transakce_id and t.tenant_id = new.tenant_id;
+  perform app.zapsat_schvaleni(new.tenant_id, v_akce, new.faktura, new.id, new.castka_haleru, v_mena, v_branch);
+  return null;
+end $$;
+
+create function app.schvaleni_z_rucni_uhrady()
+returns trigger
+language plpgsql security definer set search_path = ''
+as $$
+declare
+  v_akce   text;
+  v_mena   text;
+  v_branch uuid;
+begin
+  if (select auth.uid()) is null then
+    return null;
+  end if;
+  if tg_op = 'INSERT' then
+    v_akce := 'rucni_uhrada';
+  elsif old.zruseno_kdy is null and new.zruseno_kdy is not null then
+    v_akce := 'rucni_uhrada_zrusena';
+  else
+    return null;
+  end if;
+  select app.mena_nebo_czk(f.mena) into v_mena
+    from public.faktury f where f.id = new.faktura and f.tenant_id = new.tenant_id;
+  select u.branch_id into v_branch
+    from public.platebni_ucty u where u.id = new.ucet_id and u.tenant_id = new.tenant_id;
+  perform app.zapsat_schvaleni(new.tenant_id, v_akce, new.faktura, new.id, new.castka_haleru, v_mena, v_branch);
+  return null;
+end $$;
+
+revoke all on function app.schvaleni_z_faktury() from public, anon, authenticated, service_role;
+revoke all on function app.schvaleni_z_parovani() from public, anon, authenticated, service_role;
+revoke all on function app.schvaleni_z_rucni_uhrady() from public, anon, authenticated, service_role;
+
+create trigger trg_faktury_schvaleni_zaznam
+  after insert or update of stav on public.faktury
+  for each row execute function app.schvaleni_z_faktury();
+
+create trigger trg_platby_faktury_schvaleni_zaznam
+  after insert or update of stav on public.platby_faktury
+  for each row execute function app.schvaleni_z_parovani();
+
+create trigger trg_faktury_rucni_uhrady_schvaleni_zaznam
+  after insert or update of zruseno_kdy on public.faktury_rucni_uhrady
+  for each row execute function app.schvaleni_z_rucni_uhrady();
+
+
+-- ---------------------------------------------------------------------
+-- 12. Limity — jen funkcemi
+-- ---------------------------------------------------------------------
+-- Nastavit limit (a pobočky) zařazení nebo člověku smí správce nastavení
+-- za celou firmu, který sám schvalování smí udělit. Vlastní limit nikdo
+-- (ani přes své zařazení — majitel limit nemá, jeho zařazení mu ho
+-- nedá, proto u něj zařazení nevadí).
+
+create function app.hlidat_schvalovaci_limit(p_tenant uuid, p_zamestnanec uuid, p_zarazeni uuid)
+returns void
+language plpgsql stable security definer set search_path = ''
+as $$
+declare
+  v_ja uuid := app.zamestnanec(p_tenant, (select auth.uid()));
+begin
+  if not coalesce(app.has_access(p_tenant, 'settings.manage', null), false)
+     or not app.smi_udelit_schvalovani(p_tenant) then
+    raise exception 'Limity schvalování nastavuje jen majitel nebo ten, kdo sám schvaluje bez limitu a bez omezení poboček (a spravuje nastavení firmy).'
+      using errcode = 'insufficient_privilege';
+  end if;
+  if (p_zamestnanec is null) = (p_zarazeni is null) then
+    raise exception 'Limit patří buď zařazení, nebo jednomu člověku.' using errcode = 'check_violation';
+  end if;
+  if p_zamestnanec is not null and not exists (
+       select 1 from public.employees e where e.id = p_zamestnanec and e.tenant_id = p_tenant and e.deleted_at is null) then
+    raise exception 'Člověk nepatří této firmě.' using errcode = 'check_violation';
+  end if;
+  if p_zarazeni is not null and not exists (
+       select 1 from public.positions p where p.id = p_zarazeni and p.tenant_id = p_tenant) then
+    raise exception 'Zařazení nepatří této firmě.' using errcode = 'check_violation';
+  end if;
+  if p_zamestnanec is not null and p_zamestnanec = v_ja then
+    raise exception 'Vlastní limit schvalování si nikdo nemění — nastaví ho majitel nebo jiný schvalovatel bez limitu.'
+      using errcode = 'insufficient_privilege';
+  end if;
+  if p_zarazeni is not null and not app.is_owner(p_tenant)
+     and exists (select 1 from public.employees e where e.id = v_ja and e.position_id = p_zarazeni) then
+    raise exception 'Limit vlastního zařazení si nikdo nemění — platí i pro vás. Nastaví ho majitel.'
+      using errcode = 'insufficient_privilege';
+  end if;
+end $$;
+
+create function app.nastavit_schvalovaci_limit(
+  p_tenant       uuid,
+  p_zamestnanec  uuid,
+  p_zarazeni     uuid,
+  p_limit_haleru bigint,
+  p_jen_pobocky  boolean,
+  p_pobocky      uuid[]
+)
+returns uuid
+language plpgsql security definer set search_path = ''
+as $$
+declare
+  v_id     uuid;
+  v_pred   jsonb;
+  v_pobocky uuid[] := coalesce(p_pobocky, '{}');
+begin
+  perform app.hlidat_schvalovaci_limit(p_tenant, p_zamestnanec, p_zarazeni);
+  if p_limit_haleru is not null and p_limit_haleru < 0 then
+    raise exception 'Limit nesmí být záporný.' using errcode = 'check_violation';
+  end if;
+  if coalesce(p_jen_pobocky, false) and coalesce(array_length(v_pobocky, 1), 0) = 0 then
+    raise exception 'Vyberte aspoň jednu pobočku, nebo omezení na pobočky vypněte.' using errcode = 'check_violation';
+  end if;
+  if not coalesce(p_jen_pobocky, false) and coalesce(array_length(v_pobocky, 1), 0) > 0 then
+    raise exception 'Pobočky dávají smysl jen s omezením na pobočky.' using errcode = 'check_violation';
+  end if;
+  if exists (select 1 from unnest(v_pobocky) b(id)
+              where not exists (select 1 from public.branches x
+                                 where x.id = b.id and x.tenant_id = p_tenant and x.deleted_at is null)) then
+    raise exception 'Pobočka nepatří této firmě.' using errcode = 'check_violation';
+  end if;
+
+  select o.id, to_jsonb(o) into v_id, v_pred
+    from public.schvalovaci_limity o
+   where o.tenant_id = p_tenant
+     and (o.employee_id = p_zamestnanec or o.position_id = p_zarazeni)
+     for update;
+
+  if v_id is null then
+    insert into public.schvalovaci_limity (tenant_id, employee_id, position_id, limit_haleru, jen_pobocky, zmenil, zmeneno_kdy)
+    values (p_tenant, p_zamestnanec, p_zarazeni, p_limit_haleru, coalesce(p_jen_pobocky, false), (select auth.uid()), now())
+    returning id into v_id;
+  else
+    update public.schvalovaci_limity
+       set limit_haleru = p_limit_haleru, jen_pobocky = coalesce(p_jen_pobocky, false),
+           zmenil = (select auth.uid()), zmeneno_kdy = now()
+     where id = v_id;
+  end if;
+
+  delete from public.schvalovaci_limity_pobocky where limit_id = v_id and tenant_id = p_tenant;
+  insert into public.schvalovaci_limity_pobocky (tenant_id, limit_id, branch_id)
+  select distinct p_tenant, v_id, b.id from unnest(v_pobocky) b(id);
+
+  perform app.audit(p_tenant, 'opravneni.schvalovaci_limit', 'schvalovaci_limity', v_id::text, null, v_pred,
+                    jsonb_build_object('employee_id', p_zamestnanec, 'position_id', p_zarazeni,
+                                       'limit_haleru', p_limit_haleru, 'jen_pobocky', coalesce(p_jen_pobocky, false),
+                                       'pobocky', to_jsonb(v_pobocky)));
+  return v_id;
+end $$;
+
+-- Zrušit řádek = bez limitu (u člověka: platí zase řádek zařazení).
+create function app.zrusit_schvalovaci_limit(p_tenant uuid, p_zamestnanec uuid, p_zarazeni uuid)
+returns boolean
+language plpgsql security definer set search_path = ''
+as $$
+declare
+  v_pred jsonb;
+  v_id   uuid;
+begin
+  perform app.hlidat_schvalovaci_limit(p_tenant, p_zamestnanec, p_zarazeni);
+  delete from public.schvalovaci_limity o
+   where o.tenant_id = p_tenant
+     and (o.employee_id = p_zamestnanec or o.position_id = p_zarazeni)
+  returning o.id, to_jsonb(o) into v_id, v_pred;
+  if v_id is null then
+    return false;
+  end if;
+  perform app.audit(p_tenant, 'opravneni.schvalovaci_limit_zrusen', 'schvalovaci_limity', v_id::text, null, v_pred, null);
+  return true;
+end $$;
+
+create function public.nastavit_schvalovaci_limit(
+  p_tenant       uuid,
+  p_zamestnanec  uuid,
+  p_zarazeni     uuid,
+  p_limit_haleru bigint,
+  p_jen_pobocky  boolean,
+  p_pobocky      uuid[]
+)
+returns uuid
+language sql security invoker set search_path = ''
+as $$
+  select app.nastavit_schvalovaci_limit(p_tenant, p_zamestnanec, p_zarazeni, p_limit_haleru, p_jen_pobocky, p_pobocky)
+$$;
+
+create function public.zrusit_schvalovaci_limit(p_tenant uuid, p_zamestnanec uuid, p_zarazeni uuid)
+returns boolean
+language sql security invoker set search_path = ''
+as $$
+  select app.zrusit_schvalovaci_limit(p_tenant, p_zamestnanec, p_zarazeni)
+$$;
+
+revoke all on function app.hlidat_schvalovaci_limit(uuid, uuid, uuid) from public, anon, authenticated, service_role;
+revoke all on function app.nastavit_schvalovaci_limit(uuid, uuid, uuid, bigint, boolean, uuid[]) from public, anon, authenticated, service_role;
+revoke all on function app.zrusit_schvalovaci_limit(uuid, uuid, uuid) from public, anon, authenticated, service_role;
+revoke all on function public.nastavit_schvalovaci_limit(uuid, uuid, uuid, bigint, boolean, uuid[]) from public, anon, authenticated, service_role;
+revoke all on function public.zrusit_schvalovaci_limit(uuid, uuid, uuid) from public, anon, authenticated, service_role;
+grant execute on function app.nastavit_schvalovaci_limit(uuid, uuid, uuid, bigint, boolean, uuid[]) to authenticated;
+grant execute on function app.zrusit_schvalovaci_limit(uuid, uuid, uuid) to authenticated;
+grant execute on function public.nastavit_schvalovaci_limit(uuid, uuid, uuid, bigint, boolean, uuid[]) to authenticated;
+grant execute on function public.zrusit_schvalovaci_limit(uuid, uuid, uuid) to authenticated;
+
+
+-- ---------------------------------------------------------------------
+-- 13. Objednávky dodavatelům: schválení jen funkcí s právem
+-- ---------------------------------------------------------------------
+-- Politika objednavky_write (20261003200000) pouští celý řádek každému
+-- s purchasing.manage — i stav „schvaleno" a cizího schvalovatele.
+-- SECURITY INVOKER: rozhoduje current_user (funkce níž je definer).
+
+create function app.objednavky_hlida_schvaleni()
+returns trigger
+language plpgsql
+set search_path = ''
+as $$
+begin
+  if current_user not in ('authenticated', 'anon') then
+    return new;
+  end if;
+  if tg_op = 'INSERT' then
+    if new.stav = 'schvaleno' or new.schvalil is not null or new.schvaleno_kdy is not null then
+      raise exception 'Objednávku nejde založit jako schválenou — schválí ji jen ten, kdo má právo „Schvalovat nákupy a platby" (tlačítko Schválit).'
+        using errcode = 'insufficient_privilege';
+    end if;
+  elsif (new.stav = 'schvaleno' and old.stav is distinct from 'schvaleno')
+        or new.schvalil is distinct from old.schvalil
+        or new.schvaleno_kdy is distinct from old.schvaleno_kdy then
+    raise exception 'Objednávku schválí jen ten, kdo má právo „Schvalovat nákupy a platby" (tlačítko Schválit) — přímým zápisem ne.'
+      using errcode = 'insufficient_privilege';
+  end if;
+  return new;
+end $$;
+
+revoke all on function app.objednavky_hlida_schvaleni() from public, anon, authenticated, service_role;
+
+create trigger trg_objednavky_hlida_schvaleni
+  before insert or update on public.objednavky_dodavatelum
+  for each row execute function app.objednavky_hlida_schvaleni();
+
+create function app.schvalit_objednavku(p_tenant uuid, p_objednavka uuid)
+returns void
+language plpgsql security definer set search_path = ''
+as $$
+declare
+  v_o      record;
+  v_castka bigint;
+begin
+  select o.branch_id, o.stav into v_o
+    from public.objednavky_dodavatelum o
+   where o.id = p_objednavka and o.tenant_id = p_tenant
+     for update;
+  if not found then
+    raise exception 'Objednávka nepatří této firmě.' using errcode = 'check_violation';
+  end if;
+  if not coalesce(app.has_access(p_tenant, 'purchasing.manage', v_o.branch_id), false) then
+    raise exception 'Objednávky spravuje ten, kdo má právo „Objednávat a přijímat zboží".' using errcode = 'insufficient_privilege';
+  end if;
+  -- Objednávka nemá měnu — ceny položek jsou v haléřích (Kč).
+  select coalesce(sum(round(p.mnozstvi_objednano * p.cena_za_jednotku_haleru)), 0)::bigint into v_castka
+    from public.objednavky_polozky p
+   where p.objednavka_id = p_objednavka and p.tenant_id = p_tenant;
+  if not app.smi_schvalit(p_tenant, v_castka, 'CZK', v_o.branch_id) then
+    raise exception 'Nemáte oprávnění schválit tuto objednávku — chybí právo „Schvalovat nákupy a platby" pro tuto pobočku, nebo je nad váš limit.'
+      using errcode = 'insufficient_privilege';
+  end if;
+  if v_o.stav is distinct from 'koncept' then
+    raise exception 'Schválit jde jen koncept objednávky (stav: %).', v_o.stav using errcode = 'check_violation';
+  end if;
+
+  update public.objednavky_dodavatelum
+     set stav = 'schvaleno',
+         schvalil = (select pr.user_id from public.profiles pr where pr.user_id = (select auth.uid())),
+         schvaleno_kdy = now(),
+         updated_at = now()
+   where id = p_objednavka and tenant_id = p_tenant;
+
+  perform app.zapsat_schvaleni(p_tenant, 'objednavka_schvalena', null, p_objednavka, v_castka, 'CZK', v_o.branch_id);
+end $$;
+
+create function public.schvalit_objednavku(p_tenant uuid, p_objednavka uuid)
+returns void
+language sql security invoker set search_path = ''
+as $$
+  select app.schvalit_objednavku(p_tenant, p_objednavka)
+$$;
+
+revoke all on function app.schvalit_objednavku(uuid, uuid) from public, anon, authenticated, service_role;
+revoke all on function public.schvalit_objednavku(uuid, uuid) from public, anon, authenticated, service_role;
+grant execute on function app.schvalit_objednavku(uuid, uuid) to authenticated;
+grant execute on function public.schvalit_objednavku(uuid, uuid) to authenticated;

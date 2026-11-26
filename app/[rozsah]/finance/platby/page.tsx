@@ -43,6 +43,7 @@ import PobockyBezUctu from '../pobocky-bez-uctu'
 import Nadpis from '../../nadpis'
 import Navigace from '../navigace'
 import { zalozitPlatebniUcet, zapsatTransakci, potvrditParovani, zrusitAlokaci, upravitPlatebniUcet } from './akce'
+import { NAZEV_PRAVA_SCHVALOVAT, PROC_NESMI_SCHVALIT, smiSchvalitVice } from '@/lib/schvalovani'
 
 export const dynamic = 'force-dynamic'
 
@@ -432,6 +433,32 @@ export default async function FinancePlatby({
   // zbytkem, ať appka nenabízí platbu, která už je plně spárovaná.
   const transakceSeZbytkem = transakce.filter((t) => t.smer === 'vydaj' && zbyvaNaTransakci(t) > 0)
 
+  // Krok 4: ruční párování i jeho zrušení pustí databáze jen s právem
+  // „Schvalovat nákupy a platby" na částku, měnu platby a pobočku jejího
+  // účtu (app.smi_potvrdit_parovani). Appka podle toho jen zamkne
+  // tlačítka — rozhoduje databáze. Při chybě dotazu = zamčeno.
+  const smiParovatVubec = smiPsat && !pobocka
+    ? (await supabase.rpc('smi_potvrdit_parovani', { p_tenant: tenantId })).data === true
+    : false
+  const smiZrusit = new Map<string, boolean>()
+  if (smiParovatVubec && potvrzeneAlokace.length > 0) {
+    const { data: pohybyAlokaci, error: chybaPohybu } = await supabase.from('transakce').select('id, mena, ucet_id')
+      .eq('tenant_id', tenantId).in('id', [...new Set(potvrzeneAlokace.map((a) => a.transakceId))])
+    if (!chybaPohybu) {
+      const pobockaUctu = new Map(vsechnyUcty.map((u) => [u.id, u.branch_id]))
+      const pohybAlokace = new Map(((pohybyAlokaci ?? []) as { id: string; mena: string | null; ucet_id: string | null }[]).map((t) => [t.id, t]))
+      const ano = await smiSchvalitVice(supabase, tenantId, potvrzeneAlokace.map((a) => {
+        const t = pohybAlokace.get(a.transakceId)
+        return {
+          castkaHaleru: a.castkaHaleru,
+          mena: t ? (t.mena ?? '') : null,
+          pobockaId: t?.ucet_id ? (pobockaUctu.get(t.ucet_id) ?? null) : null,
+        }
+      }))
+      potvrzeneAlokace.forEach((a, i) => smiZrusit.set(a.id, ano[i] === true))
+    }
+  }
+
   const dnes = new Date()
   const prvniDenMesice = `${dnes.getFullYear()}-${String(dnes.getMonth() + 1).padStart(2, '0')}-01`
   const posledniDenMesice = new Date(dnes.getFullYear(), dnes.getMonth() + 1, 0).toISOString().slice(0, 10)
@@ -472,6 +499,10 @@ export default async function FinancePlatby({
           <a href={`/api/ucetni/export?rozsah=${encodeURIComponent(rozsah)}&od=${prvniDenMesice}&do=${posledniDenMesice}`} className="ft-tl">
             Export pro účetního (tento měsíc)
           </a>
+          {/* Kdo kdy co schválil (krok 4) — čte jen majitel (RLS i stránka sama). */}
+          {!pobocka && pristup.ctx.jeMajitel ? (
+            <Link href={`/${rozsah}/finance/schvaleni`} className="ft-tl">Schválení</Link>
+          ) : null}
         </div>
 
         {pobockaBezUctu ? (
@@ -558,9 +589,14 @@ export default async function FinancePlatby({
                 <input type="text" name="castka" required placeholder="1234,50" style={pole} />
               </label>
               <div>
-                <button type="submit" className="ft-tl ft-tl-hlavni">Potvrdit</button>
+                <button type="submit" className="ft-tl ft-tl-hlavni" disabled={!smiParovatVubec}>Potvrdit</button>
               </div>
             </form>
+            <p style={{ margin: 0, fontSize: '12px', color: smiParovatVubec ? 'var(--muted)' : 'var(--mosaz)' }}>
+              {smiParovatVubec
+                ? `Párovat smíte do výše svého práva „${NAZEV_PRAVA_SCHVALOVAT}“ (limit, pobočka účtu) — nad něj databáze párování odmítne.`
+                : PROC_NESMI_SCHVALIT}
+            </p>
           </section>
         ) : null}
 
@@ -601,7 +637,9 @@ export default async function FinancePlatby({
                       placeholder="Proč párování rušíte"
                       style={{ ...pole, width: 'auto', minWidth: '200px' }}
                     />
-                    <button type="submit" className="ft-tl">Zrušit párování</button>
+                    <button type="submit" className="ft-tl" disabled={!smiZrusit.get(a.id)} title={smiZrusit.get(a.id) ? undefined : PROC_NESMI_SCHVALIT}>
+                      Zrušit párování
+                    </button>
                   </form>
                 ) : null}
               </div>

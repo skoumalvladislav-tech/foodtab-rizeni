@@ -8,6 +8,7 @@ import { naFaktury, odkazNaPrilohu, SLOUPCE_FAKTURY, type RadekFaktury } from '@
 import { barvaDodavatele, inicialyDodavatele } from '@/lib/faktury-color'
 import { formatCastku, formatDatum } from '@/lib/faktury-format'
 import { STAV_KE_SCHVALENI, type Faktura } from '@/lib/faktury-types'
+import { NAZEV_PRAVA_SCHVALOVAT, PROC_NESMI_SCHVALIT, smiSchvalitVice } from '@/lib/schvalovani'
 import Sdeleni from '@/app/sdeleni'
 import Nadpis from '../../../nadpis'
 import { odmitnoutAZapamatovat, odmitnoutFakturu, oznacitJakoUpominku, potvrditFakturu } from '../akce'
@@ -55,7 +56,7 @@ export default async function FakturySchvaleni({
   searchParams,
 }: {
   params: Promise<{ rozsah: string }>
-  searchParams: Promise<{ prerazeno?: string; chyba?: string }>
+  searchParams: Promise<{ prerazeno?: string; chyba?: string; zalozeno?: string }>
 }) {
   const { rozsah } = await params
   // Faktury pobočku nemají (oddělená databáze): na pobočce stránka nic
@@ -74,18 +75,34 @@ export default async function FakturySchvaleni({
   }
 
   const cekajici = await nactiCekajici(tenantId)
+  // Krok 4: „Je to faktura" = schválení. Zamčené tam, kde by ho databáze
+  // (schvalit_fakturu) odmítla — faktura nemá pobočku, nepřečtená částka
+  // (0) jde jen schvalovateli bez limitu.
+  const pristupFaktury = await pristupKFakturam(tenantId)
+  const smi = pristupFaktury.stav === 'ok'
+    ? await smiSchvalitVice(pristupFaktury.supabase, tenantId, cekajici.map((f) => ({
+      castkaHaleru: f.castka_haleru || null, mena: f.currency ?? '', pobockaId: null,
+    })))
+    : cekajici.map(() => false)
 
   return (
     <>
       <Nadpis
         oci="Faktury"
-        popis="Nové dokumenty, u kterých si AI není jistá, že jde skutečně o fakturu. Dokud je nepotvrdíte, nepočítají se do žádných součtů ani přehledů."
+        popis="Nové dokumenty, u kterých si AI není jistá, že jde skutečně o fakturu, a ruční zadání, která ještě nikdo neschválil. Dokud je neschválíte, nepočítají se do žádných součtů ani přehledů."
       >
         Fronta ke schválení
       </Nadpis>
 
       <div style={{ padding: '16px', paddingBottom: '32px', maxWidth: '720px', display: 'grid', gap: '12px' }}>
         {sp.chyba ? <p role="alert" style={{ margin: 0, fontSize: '13px', color: 'var(--bad)' }}>{sp.chyba}</p> : null}
+
+        {sp.zalozeno === 'ke-schvaleni' ? (
+          <p role="status" style={{ margin: 0, fontSize: '13px', color: 'var(--mosaz)' }}>
+            Faktura je uložená a čeká tady na schválení — na její částku nemáte právo „{NAZEV_PRAVA_SCHVALOVAT}“
+            (nebo je nad váš limit). Schválí ji majitel nebo ten, komu právo přidělil.
+          </p>
+        ) : null}
 
         {sp.prerazeno ? (
           <p style={{ margin: 0, fontSize: '13px', color: 'var(--mosaz)' }}>
@@ -98,7 +115,7 @@ export default async function FakturySchvaleni({
             <p style={{ margin: 0, fontSize: '14px', color: 'var(--muted)' }}>Žádné dokumenty nečekají na schválení.</p>
           </div>
         ) : (
-          cekajici.map((f) => (
+          cekajici.map((f, i) => (
             <div key={f.id} style={{ ...karta, display: 'grid', gap: '10px' }}>
               <div style={{ display: 'flex', gap: '10px', alignItems: 'flex-start' }}>
                 <span style={{ width: '32px', height: '32px', borderRadius: 'var(--radius-full)', background: barvaDodavatele(f.supplier), color: '#fff', fontSize: '12px', display: 'grid', placeItems: 'center', flex: 'none' }}>
@@ -131,7 +148,14 @@ export default async function FakturySchvaleni({
                 <form action={potvrditFakturu}>
                   <input type="hidden" name="rozsah" value={rozsah} />
                   <input type="hidden" name="id" value={f.id} />
-                  <button type="submit" className="ft-tl ft-tl-hlavni ft-tl-male">✓ Je to faktura</button>
+                  <button
+                    type="submit"
+                    className="ft-tl ft-tl-hlavni ft-tl-male"
+                    disabled={!smi[i]}
+                    aria-describedby={smi[i] ? undefined : `proc-${f.id}`}
+                  >
+                    ✓ Je to faktura — schválit
+                  </button>
                 </form>
                 <form action={odmitnoutFakturu}>
                   <input type="hidden" name="rozsah" value={rozsah} />
@@ -164,6 +188,9 @@ export default async function FakturySchvaleni({
                   </button>
                 </form>
               </div>
+              {smi[i] ? null : (
+                <small id={`proc-${f.id}`} style={{ color: 'var(--mosaz)', fontSize: '12px' }}>{PROC_NESMI_SCHVALIT}</small>
+              )}
               <small style={{ color: 'var(--faint)', fontSize: '11px' }}>
                 AI se z tohoto dokumentu příště poučí a podobné automaticky přeskočí; existující
                 faktury od stejného dodavatele se navíc rovnou vyřadí z aktivního přehledu.

@@ -6,6 +6,8 @@ import { getCurrentTenantId, zkusPristup } from "@/lib/firma";
 import { smimPridelit } from "@/lib/prideleni";
 import { seznam } from "@/lib/supabase/dotaz";
 import { getServerSupabase } from "@/lib/supabase/server";
+import { nactiLimitySchvalovani, NAZEV_PRAVA_SCHVALOVAT, PRAVO_SCHVALOVAT, smiUdelitSchvalovani } from "@/lib/schvalovani";
+import LimitSchvalovani from "../limit-schvalovani";
 import Sdeleni from "@/app/sdeleni";
 import Nadpis from "../../nadpis";
 import { ulozitOpravneni } from "./akce";
@@ -65,10 +67,14 @@ export default async function NastaveniOpravneni({
     ulozeno?: string;
     pridano?: string;
     odebrano?: string;
+    /** Po uložení limitu schvalování (krok 4): u kterého zařazení a jak to dopadlo. */
+    zarazeni?: string;
+    limit?: string;
+    limit_chyba?: string;
   }>;
 }) {
   const { rozsah } = await params;
-  const { chyba, ulozeno, pridano, odebrano } = await searchParams;
+  const { chyba, ulozeno, pridano, odebrano, zarazeni: limitZarazeni, limit: limitStav, limit_chyba: limitChyba } = await searchParams;
 
   const tenantId = await getCurrentTenantId();
   if (!tenantId) {
@@ -122,6 +128,14 @@ export default async function NastaveniOpravneni({
   */
   const smiMenitPrava = await smiSpravovatPrava(tenantId);
   const supabase = await getServerSupabase();
+  /*
+    „Schvalovat nákupy a platby" (Finance Fáze 0, krok 4) přidělí
+    a limit nastaví jen majitel nebo ten, kdo sám schvaluje bez limitu
+    a za celou firmu (app.smi_udelit_schvalovani). Ostatním je
+    zaškrtávátko zamčené a uložení na něj nesahá.
+  */
+  const smiUdelit = smiMenitPrava ? await smiUdelitSchvalovani(supabase, tenantId) : false;
+  const limity = smiUdelit ? await nactiLimitySchvalovani(supabase, tenantId) : null;
 
   const zarazeni = await seznam<Zarazeni>(
     "zařazení firmy",
@@ -374,27 +388,33 @@ export default async function NastaveniOpravneni({
                           {NAZVY_MODULU[modul as keyof typeof NAZVY_MODULU] ?? modul}
                         </p>
                         <div style={mrizka}>
-                          {seznam.map((p) => (
-                            <label key={p.key} style={radekPrava}>
+                          {seznam.map((p) => {
+                            // Schvalování smí přidělit jen ten, kdo ho smí udělit —
+                            // jinak se nenabízí (bez `nabizeno` ho uložení nechá být).
+                            const zamcene = p.key === PRAVO_SCHVALOVAT && !smiUdelit;
+                            return (
+                            <label key={p.key} style={radekPrava} title={zamcene ? `„${NAZEV_PRAVA_SCHVALOVAT}“ přiděluje jen majitel nebo ten, kdo sám schvaluje bez limitu a za celou firmu.` : undefined}>
                               {/*
                                 Skryté pole říká akci, co obrazovka
                                 nabízela. Bez něj by se při uložení
                                 odebrala i práva z vypnutých modulů,
                                 která se nekreslila a nikdo je neodškrtl.
                               */}
-                              <input type="hidden" name="nabizeno" value={p.key} />
+                              {zamcene ? null : <input type="hidden" name="nabizeno" value={p.key} />}
                               <input
                                 type="checkbox"
                                 name="pravo"
                                 value={p.key}
                                 defaultChecked={moje.has(p.key)}
+                                disabled={zamcene}
                               />
                               <span>
                                 {p.label}
                                 {p.sensitive ? <Citlive /> : null}
                               </span>
                             </label>
-                          ))}
+                            );
+                          })}
                         </div>
                       </div>
                     ))}
@@ -409,6 +429,21 @@ export default async function NastaveniOpravneni({
                     </fieldset>
                   </form>
                 )}
+
+                {limity && moje.has(PRAVO_SCHVALOVAT) ? (
+                  <LimitSchvalovani
+                    rozsah={rozsah}
+                    kam="zarazeni"
+                    id={r.id}
+                    nazev={r.label}
+                    radek={limity.zarazeni.get(r.id) ?? null}
+                    pobocky={ctx.branches.map((b) => ({ id: b.id, nazev: b.name }))}
+                    zprava={limitZarazeni === r.id ? {
+                      ok: limitStav === "ulozen" || limitStav === "zrusen" ? limitStav : undefined,
+                      chyba: limitChyba,
+                    } : undefined}
+                  />
+                ) : null}
               </li>
             );
           })}

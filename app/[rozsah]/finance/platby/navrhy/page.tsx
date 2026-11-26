@@ -14,6 +14,7 @@ import { DUVODY_NAVRHU, jeVKorunach, navrhPlati, type DuvodNavrhu } from '@/lib/
 import { protistranaNeboUcet } from '@/lib/banka/ucet'
 import { pobockaFinanci } from '@/lib/finance-rozsah'
 import { KDO_PARUJE } from '@/lib/finance-ucty-pobocek'
+import { NAZEV_PRAVA_SCHVALOVAT, PROC_NESMI_SCHVALIT, smiSchvalitVice } from '@/lib/schvalovani'
 import Sdeleni from '@/app/sdeleni'
 import SdeleniPobockyBezFirmy from '../../pobocka-bez-firmy'
 import Nadpis from '../../../nadpis'
@@ -21,6 +22,9 @@ import Navigace from '../../navigace'
 import { najitNavrhyTed, odmitnoutNavrh, potvrditNavrh, uhraditVJineMene } from '../akce'
 
 export const dynamic = 'force-dynamic'
+
+const PROC_NESMI_JINA_MENA =
+  `Platbu v jiné měně zapíše jako úhradu faktury jen ten, kdo má právo „${NAZEV_PRAVA_SCHVALOVAT}“ bez limitu.`
 
 /**
  * Finance → Platby → Návrhy párování (Finance Fáze 0, krok 2).
@@ -61,7 +65,7 @@ const pole = {
 const NEJVIC_NAVRHU = 200
 
 type Navrh = { id: string; transakce_id: string; faktura: string | null; castka_haleru: number; jistota: number | null; duvod: string | null; created_at: string }
-type Pohyb = { id: string; datum: string; protistrana: string | null; protiucet: string | null; vs: string | null; castka_haleru: number; mena: string | null; smer: string }
+type Pohyb = { id: string; datum: string; protistrana: string | null; protiucet: string | null; vs: string | null; castka_haleru: number; mena: string | null; smer: string; ucet_id: string | null }
 type FakturaNavrhu = { id: string; dodavatel: string | null; cislo_faktury: string | null; variabilni_symbol: string | null; castka_haleru: number | null; mena: string | null; splatnost: string | null; stav: string | null; archivovano: boolean | null; duplicita: boolean | null }
 
 function castka(haleru: number, mena: string | null): string {
@@ -118,7 +122,7 @@ export default async function NavrhyParovani({
     const idFaktur = [...new Set(vsechnyNavrhy.map((n) => n.faktura).filter((f): f is string => Boolean(f)))]
     const [pohybyRes, fakturyRes, parovaniRes, uhradyRes] = await Promise.all([
       idPohybu.length > 0
-        ? supabase.from('transakce').select('id, datum, protistrana, protiucet, vs, castka_haleru, mena, smer').eq('tenant_id', tenantId).in('id', idPohybu)
+        ? supabase.from('transakce').select('id, datum, protistrana, protiucet, vs, castka_haleru, mena, smer, ucet_id').eq('tenant_id', tenantId).in('id', idPohybu)
         : Promise.resolve({ data: [], error: null }),
       idFaktur.length > 0
         ? fakturyFirmy(pristupFaktury, 'id, dodavatel, cislo_faktury, variabilni_symbol, castka_haleru, mena, splatnost, stav, archivovano, duplicita').in('id', idFaktur)
@@ -151,6 +155,38 @@ export default async function NavrhyParovani({
       })
       const neplatnych = vsechnyNavrhy.length - navrhy.length
       const vetaNeplatnych = `${neplatnych} starších návrhů se neukazuje — faktura se mezitím zaplatila jinak, odmítla nebo archivovala, nebo platbu pokrylo jiné párování.`
+      // Krok 4: potvrdit i odmítnout návrh pustí databáze jen s právem
+      // „Schvalovat nákupy a platby" na částku návrhu, měnu platby
+      // a pobočku jejího účtu (app.smi_potvrdit_parovani). Pobočku účtu
+      // čte appka jen kvůli zamčení tlačítka — rozhoduje databáze.
+      const idUctu = [...new Set([...pohyby.values()].map((p) => p.ucet_id).filter((u): u is string => Boolean(u)))]
+      const uctyRes = idUctu.length > 0
+        ? await supabase.from('platebni_ucty').select('id, branch_id').eq('tenant_id', tenantId).in('id', idUctu)
+        : { data: [], error: null }
+      const pobockaUctu = new Map(((uctyRes.data ?? []) as { id: string; branch_id: string | null }[]).map((u) => [u.id, u.branch_id]))
+      const smiNavrh = new Map<string, boolean>()
+      // Platbu v jiné měně zapisuje „Zapsat úhradu" jako ruční úhradu
+      // v měně faktury (app.rucne_uhradit_fakturu s pohybem): databáze
+      // tam právo posuzuje s měnou NULL = neznámou, takže projde jen
+      // schvalovatel bez limitu (pobočka účtu platí dál). Odmítnutí téhož
+      // návrhu se posuzuje jako ostatní — částka a měna platby.
+      const smiUhraditJinak = new Map<string, boolean>()
+      if (smiPotvrdit && !uctyRes.error) {
+        const vJineMene = navrhy.filter((n) => n.duvod === 'jina_mena')
+        const pobockaNavrhu = (n: Navrh): string | null => {
+          const p = pohyby.get(n.transakce_id)
+          return p?.ucet_id ? (pobockaUctu.get(p.ucet_id) ?? null) : null
+        }
+        const ano = await smiSchvalitVice(supabase, tenantId, [
+          ...navrhy.map((n) => {
+            const p = pohyby.get(n.transakce_id)
+            return { castkaHaleru: n.castka_haleru, mena: p ? (p.mena ?? '') : null, pobockaId: pobockaNavrhu(n) }
+          }),
+          ...vJineMene.map((n) => ({ castkaHaleru: null, mena: null, pobockaId: pobockaNavrhu(n) })),
+        ])
+        navrhy.forEach((n, i) => smiNavrh.set(n.id, ano[i] === true))
+        vJineMene.forEach((n, i) => smiUhraditJinak.set(n.id, ano[navrhy.length + i] === true))
+      }
       // Jedna karta na platbu, pod ní její návrhy (nejvýš 3 stejně dobré).
       const podlePohybu = new Map<string, Navrh[]>()
       for (const n of navrhy) podlePohybu.set(n.transakce_id, [...(podlePohybu.get(n.transakce_id) ?? []), n])
@@ -192,6 +228,11 @@ export default async function NavrhyParovani({
                         {DUVODY_NAVRHU[duvod] ?? 'Návrh'} · jistota {Math.round(Number(n.jistota ?? 0) * 100)} %
                         {!jinaMena && p ? ` · spáruje se ${castka(n.castka_haleru, p.mena)}` : ''}
                       </div>
+                      {smiPotvrdit && !smiNavrh.get(n.id) ? (
+                        <p style={{ margin: 0, fontSize: '12px', color: 'var(--mosaz)' }}>{PROC_NESMI_SCHVALIT}</p>
+                      ) : smiPotvrdit && jinaMena && !smiUhraditJinak.get(n.id) ? (
+                        <p style={{ margin: 0, fontSize: '12px', color: 'var(--mosaz)' }}>{PROC_NESMI_JINA_MENA}</p>
+                      ) : null}
                       {smiPotvrdit ? (
                         jinaMena ? (
                           <form action={uhraditVJineMene} style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
@@ -201,19 +242,19 @@ export default async function NavrhyParovani({
                               placeholder={`Částka v ${(f?.mena ?? '').trim().toUpperCase() || 'měně faktury'}`} style={{ ...pole, width: '160px' }} />
                             <input type="text" name="duvod" required minLength={5} maxLength={300} aria-label="Důvod ruční úhrady"
                               placeholder="Např. kurz banky ke dni platby" style={{ ...pole, minWidth: '220px' }} />
-                            <button type="submit" className="ft-tl ft-tl-hlavni">Zapsat úhradu</button>
+                            <button type="submit" className="ft-tl ft-tl-hlavni" disabled={!smiUhraditJinak.get(n.id)}>Zapsat úhradu</button>
                           </form>
                         ) : (
                           <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
                             <form action={potvrditNavrh}>
                               <input type="hidden" name="rozsah" value={rozsah} />
                               <input type="hidden" name="navrh_id" value={n.id} />
-                              <button type="submit" className="ft-tl ft-tl-hlavni">Potvrdit</button>
+                              <button type="submit" className="ft-tl ft-tl-hlavni" disabled={!smiNavrh.get(n.id)}>Potvrdit</button>
                             </form>
                             <form action={odmitnoutNavrh}>
                               <input type="hidden" name="rozsah" value={rozsah} />
                               <input type="hidden" name="navrh_id" value={n.id} />
-                              <button type="submit" className="ft-tl">Odmítnout</button>
+                              <button type="submit" className="ft-tl" disabled={!smiNavrh.get(n.id)}>Odmítnout</button>
                             </form>
                           </div>
                         )
@@ -222,7 +263,7 @@ export default async function NavrhyParovani({
                         <form action={odmitnoutNavrh}>
                           <input type="hidden" name="rozsah" value={rozsah} />
                           <input type="hidden" name="navrh_id" value={n.id} />
-                          <button type="submit" className="ft-tl ft-tl-male">Odmítnout návrh</button>
+                          <button type="submit" className="ft-tl ft-tl-male" disabled={!smiNavrh.get(n.id)}>Odmítnout návrh</button>
                         </form>
                       ) : null}
                     </div>
@@ -236,7 +277,7 @@ export default async function NavrhyParovani({
           ) : null}
           {!smiPotvrdit ? (
             <p style={{ margin: 0, fontSize: '12.5px', color: 'var(--muted)' }}>
-              Potvrzovat návrhy smí {KDO_PARUJE}.
+              Potvrzovat návrhy smí {KDO_PARUJE}. K potvrzení je navíc potřeba právo „{NAZEV_PRAVA_SCHVALOVAT}“ na částku a pobočku platby.
             </p>
           ) : null}
         </div>
