@@ -29,6 +29,10 @@
 --      Bez okna 180 dní — staré faktury taky. Okno mezi fakturou
 --      a platbou (30 dní před, 90 po) je ale součást jisté shody
 --      kroku 2 a zůstává (otázka 260).
+-- ROZHODNOUT (otázka 260): okno 30/90 dní zůstává i u starých faktur —
+-- platba mimo okno je „pravděpodobné" (důvod okno), ne jistá. Kdyby se
+-- mělo okno pro úklid rozšířit, změní se jen app.posoudit_jistou_shodu
+-- (krok 2), ne tahle migrace.
 --
 --   2. HROMADNÉ OZNAČENÍ (app.uklid_faktur_oznacit_uhrazene): majitel
 --      pošle seznam id ze suchého běhu a potvrzený počet. Databáze
@@ -50,6 +54,9 @@
 --   * žádná existující funkce, politika ani grant se neredefinuje;
 --   * pravděpodobné shody se hromadně NEoznačují — jen jisté. Návrhy
 --     jdou dál přes frontu Návrhy párování po jednom (otázka 261);
+-- ROZHODNOUT (otázka 261): pravděpodobné hromadně ne — kdyby měly,
+-- potřebovaly by vlastní potvrzení po skupinách důvodů, ne totéž
+-- tlačítko jako jisté.
 --   * appka nic neroztřiďuje ani nezapisuje sama: obrazovka Finance →
 --     Platby → Úklid starých faktur (app/[rozsah]/finance/platby/uklid)
 --     jen ukáže výsledek app.uklid_faktur_suchy_beh a tlačítkem pošle

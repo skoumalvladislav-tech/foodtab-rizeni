@@ -103,6 +103,13 @@ console.log('\n== Migrace kroku 9: jen nové funkce ==')
   const jmena = [...holy.matchAll(/create\s+function\s+(\w+)\.(\w+)\s*\(/gi)].map((m) => `${m[1]}.${m[2]}`)
   ok(`nic se neredefinuje: jen create function a jen uklid_faktur_* — funkce: ${jmena.join(', ')}`,
     redef.length === 0 && jmena.length === 6 && jmena.every((j) => /^(app|public)\.uklid_faktur_/.test(j)))
+  // Grant, revoke, alter nebo comment na CIZÍ (existující) funkci by byl
+  // taky redefinice — jen jiným příkazem než create or replace.
+  const cizi = [...holy.matchAll(/\b(grant|revoke|alter|comment\s+on)\b[^;]*?\bfunction\s+(\w+)\.(\w+)\s*\(/gi)]
+    .map((m) => `${m[1].toLowerCase().replace(/\s+/g, ' ')} ${m[2]}.${m[3]}`)
+  const ciziMimo = cizi.filter((x) => !/ (app|public)\.uklid_faktur_\w+$/.test(x))
+  ok(`granty a změny jen na vlastní funkce uklid_faktur_* — naměřeno: ${cizi.length} příkazů${ciziMimo.length ? ', CIZÍ: ' + ciziMimo.join(', ') : ''}`,
+    cizi.length >= 6 && ciziMimo.length === 0 && !/\balter\s+function\b/i.test(holy))
   const telo = holy.slice(holy.search(/create\s+function\s+app\.uklid_faktur_oznacit_uhrazene/i))
   ok('hromadné označení páruje přes app.sparovat_platbu_s_fakturou, stav přímo nepíše',
     /perform\s+app\.sparovat_platbu_s_fakturou\(/i.test(telo) && !/update\s+public\.faktury/i.test(holy))
@@ -179,6 +186,10 @@ console.log('\n== Součty po skupinách a měnách ==')
   const d = S.davkyJistych(ids)
   ok(`jisté po dávkách nejvýš 200 — naměřeno: ${d.map((x) => x.length).join('+')}`,
     d.length === 3 && d[0].length === 200 && d[2].length === 1)
+  const smes = S.davkyJistych(['jiste', 'pravdepodobne', 'nezaplaceno', 'duplicita', 'jiste', 'mimo_schvalene']
+    .map((skupina, i) => radek({ skupina, faktura: `m-${i}` })))
+  ok(`dávky: jen jisté faktury, ne pravděpodobné ani jiné — naměřeno: ${JSON.stringify(smes)}`,
+    JSON.stringify(smes) === JSON.stringify([['m-0', 'm-4']]))
 }
 
 /* --- datum ------------------------------------------------------------------- */
