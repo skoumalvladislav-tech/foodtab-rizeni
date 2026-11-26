@@ -16,8 +16,9 @@
  *   -                    místo souboru číst export ze standardního vstupu
  *
  * Skript jen čte soubor a píše markdown — do databáze nesahá, nic
- * nevolá. Hromadné označení (public.uklid_faktur_oznacit_uhrazene) pouští
- * jen majitel a jen vědomě; hlášení mu k tomu připraví seznam id.
+ * nevolá. Hromadné označení pouští jen majitel a jen vědomě, na obrazovce
+ * Finance → Platby → Úklid starých faktur (public.uklid_faktur_oznacit_
+ * uhrazene rozhoduje podle přihlášeného — z SQL editoru by spadlo).
  *
  * Přijme export v několika podobách, jak ho vydají různé nástroje:
  * samotný objekt, [{"export": …}], {"rows": [{"export": …}]}, `export`
@@ -30,52 +31,35 @@ import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import {
+  DUVODY_UKLIDU,
+  NAZVY_SKUPIN_UKLIDU,
+  NEJVIC_NAJEDNOU,
+  SKUPINY_UKLIDU,
+  castkaSMenou,
+  davkyJistych,
+  formatCastky,
+  menaSouctu,
+  menySouhrnu,
+  nazevMeny,
+  souhrnSkupin,
+  textDuvodu,
+} from '../lib/finance-uklid-faktur.ts'
+
 const KOREN = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
 export const DRUH = 'finance-sucha-uhrada'
 export const VERZE = 1
 
-/** Skupiny v pořadí, v jakém je vrací databáze i hlášení. */
-export const SKUPINY = ['jiste', 'pravdepodobne', 'nezaplaceno', 'dobropis', 'castka_0', 'duplicita', 'upominka', 'mimo_schvalene']
-
-export const NAZVY_SKUPIN = {
-  jiste: 'Jisté — banka potvrzuje úhradu',
-  pravdepodobne: 'Pravděpodobné — návrh ke kontrole',
-  nezaplaceno: 'Nezaplacené',
-  dobropis: 'Dobropisy',
-  castka_0: 'Částka 0 (nepřečtená)',
-  duplicita: 'Duplicity',
-  upominka: 'Upomínky',
-  mimo_schvalene: 'Mimo schválený stav',
-}
-
-/** Důvody z databáze (app.posoudit_jistou_shodu a suchý běh) lidsky. */
-export const DUVODY = {
-  'vs+castka+ucet': 'VS, celá částka v téže měně, účet dodavatele a pohyb z banky sedí, jednoznačně',
-  'castka+dodavatel+okno': 'Bez shody VS: stejná částka a dodavatel (účet nebo jméno) v okně kolem splatnosti',
-  bez_platby: 'Banka žádnou odpovídající platbu nemá',
-  platba: 'Platba nepatří této firmě',
-  smer: 'Platba není odchozí',
-  storno: 'Platba je stornovaná nebo je to storno',
-  zdroj: 'Pohyb z výpisu, který banka nepotvrdila',
-  faktura: 'Faktura nepatří této firmě',
-  stav: 'Faktura není ve stavu Ke kontrole úhrady ani Neuhrazeno (např. zčásti zaplacená)',
-  castka: 'Částka platby a faktury se liší',
-  mena_prazdna: 'Faktura nebo platba nemá vyplněnou měnu — jistě jen s vyplněnou',
-  mena: 'Platba je v jiné měně než faktura',
-  vs: 'VS se neshoduje',
-  ucet: 'Účet dodavatele u faktury chybí, je neplatný nebo jiný než u platby',
-  okno: 'Platba víc než 30 dní před nebo 90 dní po vystavení faktury',
-  sparovano: 'Platba nebo faktura už je spárovaná',
-  zamitnuto: 'Tahle dvojice už byla jednou odmítnuta',
-  jine_platby: 'Platba je úhradou v Jiných platbách',
-  souper_faktura: 'Jiná faktura firmy má stejný VS a částku',
-  souper_platba: 'Jiná platba firmy má stejný VS a částku',
-  vracena: 'Platba se vrátila (příjem se stejným VS)',
-}
-
-/** Kolik faktur jde hromadně označit jedním voláním (jako v databázi). */
-export const NEJVIC_NAJEDNOU = 200
+/*
+ * Skupiny, názvy, důvody, součty a formát částek jsou v lib/finance-uklid-
+ * faktur.ts — totéž ukazuje obrazovka Finance → Platby → Úklid starých
+ * faktur. Tady se jen přejmenují na jména, která skript měl odjakživa.
+ */
+export const SKUPINY = SKUPINY_UKLIDU
+export const NAZVY_SKUPIN = NAZVY_SKUPIN_UKLIDU
+export const DUVODY = DUVODY_UKLIDU
+export { NEJVIC_NAJEDNOU, menaSouctu, souhrnSkupin, formatCastky, nazevMeny, castkaSMenou, textDuvodu, davkyJistych }
 
 const PRAZDNA_MENA = ''
 
@@ -186,56 +170,6 @@ export function nacistExport(text) {
   return { druh: e.druh, verze: VERZE, vytvoreno: e.vytvoreno == null ? null : String(e.vytvoreno), firmy }
 }
 
-/* ---------------------------------------------------------------- součty */
-
-/** Měna pro součty: velkými, bez mezer; prázdná zůstává prázdná (zvlášť). */
-export function menaSouctu(mena) {
-  return String(mena ?? '').trim().toUpperCase()
-}
-
-/**
- * Souhrn po skupinách a měnách: { skupina: { pocet, meny: { MENA: { pocet,
- * castka, zbyva } } } }. Prázdná měna je vlastní klíč '' — nesčítá se
- * s CZK, i když se pro párování bere jako CZK.
- */
-export function souhrnSkupin(radky) {
-  const s = {}
-  for (const sk of SKUPINY) s[sk] = { pocet: 0, meny: {} }
-  for (const r of radky) {
-    const sk = s[r.skupina]
-    if (!sk) throw new Error(`Neznámá skupina ${JSON.stringify(r.skupina)}.`)
-    sk.pocet++
-    const m = menaSouctu(r.mena)
-    const cil = (sk.meny[m] ??= { pocet: 0, castka: 0, zbyva: 0 })
-    cil.pocet++
-    cil.castka += r.castka_haleru
-    cil.zbyva += r.zbyva_haleru
-  }
-  return s
-}
-
-/** Celé číslo v setinách → „1 234,56". */
-export function formatCastky(setiny) {
-  const n = celeCislo(setiny, 'částka')
-  const zapor = n < 0
-  const a = Math.abs(n)
-  const cele = String(Math.trunc(a / 100)).replace(/\B(?=(\d{3})+(?!\d))/g, ' ')
-  const des = String(a % 100).padStart(2, '0')
-  return `${zapor ? '-' : ''}${cele},${des}`
-}
-
-export function nazevMeny(mena) {
-  const m = menaSouctu(mena)
-  if (m === '') return 'bez měny (počítá se jako Kč)'
-  if (m === 'CZK') return 'Kč'
-  return m
-}
-
-export function castkaSMenou(setiny, mena) {
-  const m = menaSouctu(mena)
-  return `${formatCastky(setiny)} ${m === '' ? 'Kč (bez měny)' : m === 'CZK' ? 'Kč' : m}`
-}
-
 /* ---------------------------------------------------------------- datum */
 
 function denVPasmu(okamzik, pasmo) {
@@ -283,23 +217,10 @@ function tabulka(hlavicka, radky) {
   ]
 }
 
-export function textDuvodu(kod) {
-  if (kod == null) return ''
-  return DUVODY[kod] ?? `kód ${kod}`
-}
-
 function platbaText(r) {
   if (!r.transakce) return ''
   const c = r.transakce_castka_haleru == null ? '' : castkaSMenou(r.transakce_castka_haleru, r.transakce_mena ?? '')
   return `${r.transakce_datum ?? '?'}, ${c}`.trim()
-}
-
-/** Id jistých faktur po dávkách, které projdou jedním voláním. */
-export function davkyJistych(radky) {
-  const ids = radky.filter((r) => r.skupina === 'jiste').map((r) => r.faktura)
-  const davky = []
-  for (let i = 0; i < ids.length; i += NEJVIC_NAJEDNOU) davky.push(ids.slice(i, i + NEJVIC_NAJEDNOU))
-  return davky
 }
 
 function sekceFirmy(f, datum) {
@@ -318,7 +239,7 @@ function sekceFirmy(f, datum) {
   out.push('### Souhrn', '')
   const souhrn = []
   for (const sk of SKUPINY) {
-    const meny = Object.keys(s[sk].meny).sort((a, b) => (a === '' ? 1 : b === '' ? -1 : a.localeCompare(b)))
+    const meny = menySouhrnu(s[sk])
     if (!meny.length) {
       souhrn.push([NAZVY_SKUPIN[sk], '0', '', '', ''])
       continue
@@ -339,15 +260,15 @@ function sekceFirmy(f, datum) {
     jiste.map((x) => [x.dodavatel, x.cislo_faktury, x.variabilni_symbol, castkaSMenou(x.castka_haleru, x.mena), x.splatnost, platbaText(x)])))
   const davky = davkyJistych(r)
   if (davky.length) {
-    out.push('**Hromadné označení — jen majitel, jen vědomě.** Databáze u každé faktury znovu najde jistou platbu '
-      + 'a spáruje ji (stav „Uhrazeno" spočítá sama). Celé nebo nic: když se mezitím cokoli změní, neoznačí se nic. '
-      + `Najednou nejvýš ${NEJVIC_NAJEDNOU} faktur; potvrzený počet musí sedět.`, '')
-    davky.forEach((d, i) => {
-      out.push(`Dávka ${i + 1} z ${davky.length}, počet faktur: ${d.length}`, '', '```sql',
-        `select public.uklid_faktur_oznacit_uhrazene('${f.tenant_id}', array[`,
-        ...d.map((id, j) => `  '${id}'${j < d.length - 1 ? ',' : ''}`),
-        `]::uuid[], ${d.length});`, '```', '')
-    })
+    // Žádný SQL příkaz: hromadné označení rozhoduje podle přihlášeného
+    // majitele (app.is_owner), takže v SQL editoru nebo z příkazové řádky
+    // (bez přihlášení) by stejně spadlo. Jediná cesta je obrazovka.
+    out.push('**Hromadné označení — jen majitel, jen vědomě, v aplikaci:** Finance → Platby → Úklid starých faktur. '
+      + 'Obrazovka pustí suchý běh znovu nad dnešními daty a ukáže tentýž seznam; označí se až po napsání počtu faktur. '
+      + 'Databáze u každé faktury znovu najde jistou platbu a spáruje ji (stav „Uhrazeno" spočítá sama). '
+      + 'Celé nebo nic: když se mezitím cokoli změní, neoznačí se nic. '
+      + `Najednou nejvýš ${NEJVIC_NAJEDNOU} faktur — ${davky.length === 1 ? 'jedna dávka' : `dávek: ${davky.length}`} `
+      + `(${davky.map((d) => d.length).join(' + ')}).`, '')
   }
 
   // 2. Pravděpodobné

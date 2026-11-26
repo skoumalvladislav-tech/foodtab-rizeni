@@ -107,7 +107,7 @@ jobs:
             osloveni otazky-cisla penize planovac prava-osob prideleni prihlaseni provoz-granty
             qr ranni-prehled rezervace rezervace-choice rezervace-pobocky rozpis-desktop rozpis-export rozpis-mobil
             scenare sklonovani smeny-formular smeny-hoste smeny-potvrzeni smeny-ruseni svatky tabulka ucet ui-okna upozorneni vydelky
-            web-push xlsx zalohy ziva-aktualizace finance-sucha-uhrada
+            web-push xlsx zalohy ziva-aktualizace finance-sucha-uhrada finance-uklid-faktur
           )
 
           # SERVEROVÉ. Testují moduly s `import 'server-only'`, který bez

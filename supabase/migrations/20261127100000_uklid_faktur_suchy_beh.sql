@@ -50,7 +50,11 @@
 --   * žádná existující funkce, politika ani grant se neredefinuje;
 --   * pravděpodobné shody se hromadně NEoznačují — jen jisté. Návrhy
 --     jdou dál přes frontu Návrhy párování po jednom (otázka 261);
---   * tlačítko v aplikaci tu není (viz hlášení kroku 9) — jen RPC.
+--   * appka nic neroztřiďuje ani nezapisuje sama: obrazovka Finance →
+--     Platby → Úklid starých faktur (app/[rozsah]/finance/platby/uklid)
+--     jen ukáže výsledek app.uklid_faktur_suchy_beh a tlačítkem pošle
+--     seznam jistých faktur s počtem, který majitel napíše. Z SQL editoru
+--     ani z příkazové řádky to nejde (app.is_owner chce přihlášeného).
 --
 -- PO KROKU 4: kontrolou práva je dnes app.is_owner (krok 4 v téhle
 -- větvi není). Po sloučení kroku 4 se obě místa označená „PO KROKU 4"

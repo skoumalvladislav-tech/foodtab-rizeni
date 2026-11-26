@@ -516,6 +516,10 @@ export default async function FinancePlatby({
             <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
               <Link href={`/${rozsah}/finance/platby/navrhy`} className={pocetNavrhu > 0 ? 'ft-tl ft-tl-hlavni' : 'ft-tl'}>Návrhy párování</Link>
               <Link href={`/${rozsah}/finance/platby/bez-faktury`} className="ft-tl">Platby bez faktury</Link>
+              {/* PO KROKU 4: app.smi_schvalit — úklid je zatím jen pro majitele (krok 9). */}
+              {pristup.ctx.jeMajitel ? (
+                <Link href={`/${rozsah}/finance/platby/uklid`} className="ft-tl">Úklid starých faktur</Link>
+              ) : null}
             </div>
           </section>
         ) : null}

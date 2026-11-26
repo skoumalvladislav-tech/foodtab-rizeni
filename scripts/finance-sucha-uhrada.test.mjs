@@ -217,10 +217,12 @@ console.log('\n== Hlášení ==')
   ok('sekce jisté, pravděpodobné, nezaplacené, zvlášť a bez splatnosti',
     ['### 1. Jisté', '### 2. Pravděpodobné', '### 3. Nezaplacené', '### 4. Zvlášť', '#### Duplicity (1)', '#### Upomínky (0)',
       '#### Mimo schválený stav (1)', '#### Částka 0 (nepřečtená) (1)', '#### Dobropisy (1)'].every((x) => md.includes(x)))
-  const sql = md.match(/```sql\n([\s\S]*?)```/)?.[1] ?? ''
-  ok('seznam pro hromadné označení: právě jisté faktury a jejich počet',
-    sql.includes(J1) && sql.includes(J2) && !sql.includes("'p1'") && /\]::uuid\[\], 2\);/.test(sql)
-    && sql.includes("public.uklid_faktur_oznacit_uhrazene('tttttttt-0000-0000-0000-000000000001'"))
+  ok('hromadné označení: odkaz na obrazovku majitele a počet v dávce, žádný SQL příkaz',
+    md.includes('v aplikaci:** Finance → Platby → Úklid starých faktur') && md.includes('jedna dávka (2).')
+    && !md.includes('```sql') && !md.includes('uklid_faktur_oznacit_uhrazene('))
+  const dlouhy = S.vytvoritHlaseni(S.nacistExport(JSON.stringify(exportZ(
+    Array.from({ length: 201 }, (_, i) => radek({ faktura: `j-${i}`, skupina: 'jiste', duvod: 'vs+castka+ucet' }))))), { datum: '2026-11-25' })
+  ok('hromadné označení: 201 jistých = dávky 200 + 1', dlouhy.includes('dávek: 2 (200 + 1).'))
   ok('důvod lidsky: soupeřící platba, prázdná měna',
     md.includes('Jiná platba firmy má stejný VS a částku') && md.includes('nemá vyplněnou měnu'))
   ok('roura ve jméně dodavatele nerozbije tabulku', md.includes('Firma \\| s rourou'))
@@ -232,7 +234,7 @@ console.log('\n== Hlášení ==')
   ok('při 12 pohybech v bance žádné „Banka zatím nemá žádný pohyb"', !md.includes('Banka zatím nemá žádný pohyb'))
   const prazdna = S.vytvoritHlaseni(S.nacistExport(JSON.stringify(exportZ([radek()], { pohybu_celkem: 0 }))), { datum: '2026-11-25' })
   ok('bez pohybů v bance to hlášení řekne nahlas', prazdna.includes('Banka zatím nemá žádný pohyb'))
-  ok('bez jistých faktur žádný příkaz k označení', !prazdna.includes('uklid_faktur_oznacit_uhrazene'))
+  ok('bez jistých faktur žádná výzva k označení', !prazdna.includes('Hromadné označení'))
 }
 
 /* --- příkazová řádka --------------------------------------------------------- */
