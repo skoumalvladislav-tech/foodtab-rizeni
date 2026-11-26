@@ -139,6 +139,14 @@ console.log('\n== Hlášky databáze ==')
     { skupina: 'jiste', mena: '', castka_haleru: 7, zbyva_haleru: 7 },
   ])
   ok('souhrn: prázdná měna zvlášť od CZK', s.jiste.meny.CZK?.castka === 100 && s.jiste.meny['']?.castka === 7)
+  let neznama = ''
+  try {
+    souhrnSkupin([{ skupina: 'zaplaceno', mena: 'CZK', castka_haleru: 1, zbyva_haleru: 1 }])
+  } catch (e) {
+    neznama = e instanceof Error ? e.message : String(e)
+  }
+  ok(`souhrn: neznámá skupina z databáze = chyba, ne tiché přeskočení — naměřeno: ${neznama || '(prošlo)'}`,
+    neznama.includes('Neznámá skupina'))
 }
 
 /* =====================================================================
