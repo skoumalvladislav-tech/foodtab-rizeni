@@ -442,15 +442,16 @@ export default async function FinancePlatby({
     : false
   const smiZrusit = new Map<string, boolean>()
   if (smiParovatVubec && potvrzeneAlokace.length > 0) {
-    const { data: pohybyAlokaci, error: chybaPohybu } = await supabase.from('transakce').select('id, mena, ucet_id')
+    const { data: pohybyAlokaci, error: chybaPohybu } = await supabase.from('transakce').select('id, castka_haleru, mena, ucet_id')
       .eq('tenant_id', tenantId).in('id', [...new Set(potvrzeneAlokace.map((a) => a.transakceId))])
     if (!chybaPohybu) {
       const pobockaUctu = new Map(vsechnyUcty.map((u) => [u.id, u.branch_id]))
-      const pohybAlokace = new Map(((pohybyAlokaci ?? []) as { id: string; mena: string | null; ucet_id: string | null }[]).map((t) => [t.id, t]))
+      const pohybAlokace = new Map(((pohybyAlokaci ?? []) as { id: string; castka_haleru: number; mena: string | null; ucet_id: string | null }[]).map((t) => [t.id, t]))
       const ano = await smiSchvalitVice(supabase, tenantId, potvrzeneAlokace.map((a) => {
         const t = pohybAlokace.get(a.transakceId)
         return {
-          castkaHaleru: a.castkaHaleru,
+          // Částka CELÉ platby, ne alokace — tak to měří databáze (limit po kouscích neobejdete).
+          castkaHaleru: t ? Math.abs(Number(t.castka_haleru)) : null,
           mena: t ? (t.mena ?? '') : null,
           pobockaId: t?.ucet_id ? (pobockaUctu.get(t.ucet_id) ?? null) : null,
         }

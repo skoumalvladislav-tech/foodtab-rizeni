@@ -6,7 +6,7 @@ import { getCurrentTenantId, zkusPristup } from "@/lib/firma";
 import { smimPridelit } from "@/lib/prideleni";
 import { seznam } from "@/lib/supabase/dotaz";
 import { getServerSupabase } from "@/lib/supabase/server";
-import { nactiLimitySchvalovani, NAZEV_PRAVA_SCHVALOVAT, PRAVO_SCHVALOVAT, smiUdelitSchvalovani } from "@/lib/schvalovani";
+import { nactiLimitySchvalovani, NAZEV_PRAVA_SCHVALOVAT, popisLimitu, PRAVO_SCHVALOVAT, smiUdelitSchvalovani } from "@/lib/schvalovani";
 import LimitSchvalovani from "../limit-schvalovani";
 import Sdeleni from "@/app/sdeleni";
 import Nadpis from "../../nadpis";
@@ -430,7 +430,18 @@ export default async function NastaveniOpravneni({
                   </form>
                 )}
 
-                {limity && moje.has(PRAVO_SCHVALOVAT) ? (
+                {/*
+                  Limit vlastního zařazení si nikdo kromě majitele nemění —
+                  databáze to odmítne (app.hlidat_schvalovaci_limit), takže
+                  u vlastního zařazení formulář není, jen popis toho, co platí.
+                */}
+                {limity && moje.has(PRAVO_SCHVALOVAT) && !ctx.jeMajitel && ctx.zarazeni?.id === r.id ? (
+                  <p style={{ margin: "12px 0 0", fontSize: "13px", color: "var(--muted)" }}>
+                    Limit schvalování vašeho zařazení: {popisLimitu(limity.zarazeni.get(r.id) ?? null, ctx.branches)}.
+                    Limit vlastního zařazení nastaví jen majitel.
+                  </p>
+                ) : null}
+                {limity && moje.has(PRAVO_SCHVALOVAT) && (ctx.jeMajitel || ctx.zarazeni?.id !== r.id) ? (
                   <LimitSchvalovani
                     rozsah={rozsah}
                     kam="zarazeni"

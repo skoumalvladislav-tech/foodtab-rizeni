@@ -164,13 +164,24 @@ export async function archivovatFakturu(formData: FormData): Promise<void> {
   redirect(`/${rozsah}/finance/faktury/seznam`)
 }
 
+/**
+ * Obnovit z archivu. Archiv vyřazuje fakturu z placení; obnovit fakturu
+ * ve schváleném stavu ji vrací k úhradě, takže to databáze pouští jen
+ * funkcí `obnovit_fakturu_z_archivu` s právem „Schvalovat nákupy
+ * a platby" na její částku (Finance Fáze 0, krok 4) — přímý zápis
+ * `archivovano: false` u schválené faktury odmítne spoušť.
+ */
 export async function obnovitFakturu(formData: FormData): Promise<void> {
   const rozsah = String(formData.get('rozsah') ?? '')
   const id = String(formData.get('id') ?? '')
   const p = await pripravit(rozsah, 'faktury.manage')
 
-  await p.supabase.from('faktury').update({ archivovano: false }).eq('tenant_id', p.tenantId).eq('id', id)
+  if (!VZOR_UUID.test(id)) redirect(`/${rozsah}/finance/faktury/seznam?chyba=${encodeURIComponent('Faktura se nenašla.')}`)
+  const { error } = await p.supabase.rpc('obnovit_fakturu_z_archivu', { p_tenant: p.tenantId, p_faktura: id })
   revalidatePath(`/${rozsah}/finance/faktury/seznam`)
+  if (error) {
+    redirect(`/${rozsah}/finance/faktury/seznam?chyba=${encodeURIComponent(hlaskaProLidi(error, 'Fakturu se nepodařilo obnovit — zkuste to znovu.'))}`)
+  }
   redirect(`/${rozsah}/finance/faktury/seznam`)
 }
 

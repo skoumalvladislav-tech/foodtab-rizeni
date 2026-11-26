@@ -28,6 +28,7 @@ import { join } from 'node:path'
 const {
   PRAVO_SCHVALOVAT, NAZEV_PRAVA_SCHVALOVAT, PROC_NESMI_SCHVALIT, PROC_NESMI_RUCNE,
   smiSchvalitVice, smiSchvalit, smiUdelitSchvalovani, limitDoPole,
+  STAVY_SCHVALENE, PROC_NESMI_OBNOVIT, hlaskaPresunuUctu, popisLimitu,
 } = await import('../lib/schvalovani.ts')
 
 let chyb = 0
@@ -252,6 +253,108 @@ ok('akce limitů: vzor rozsahu pustí firma a slug pobočky, ne /cizi.example, .
   const r = new RegExp(vzorRozsahu, 'i')
   return r.test('firma') && r.test('krok114-pa') && !r.test('/cizi.example') && !r.test('..') && !r.test('firma/x') && !r.test('')
 }, vzorRozsahu ?? '—')
+
+// ---------------------------------------------------------------------
+// Opravy po kontrole kroku 4 (schválení oklikou).
+console.log('\n== Schválení oklikou: appka měří a hlásí stejně jako databáze ==')
+
+// Schválené stavy v appce = v migraci (spoušť, schválení, obnova z archivu).
+const poleSchvalenych = [...migrace.matchAll(/v_schvalene\s+constant text\[\] := array\[([^\]]*)\]/g)]
+  .map((m) => [...m[1].matchAll(/'([^']*)'/g)].map((s) => s[1]).join('|'))
+ok('STAVY_SCHVALENE = každé pole v_schvalene v migraci, pořadí i obsah',
+  poleSchvalenych.length >= 4 && poleSchvalenych.every((p) => p === STAVY_SCHVALENE.join('|'))
+  && STAVY_SCHVALENE.join('|') === SCHVALENE.join('|'),
+  `${poleSchvalenych.length} polí: ${[...new Set(poleSchvalenych)].join(' ; ')}`)
+
+// Obnova z archivu jen funkcí; přímé archivovano: false jen spolu se
+// stavem mimo schválené (upomínka) — u schválené faktury by ji spoušť odmítla.
+const obnovit = akce.match(/export async function obnovitFakturu\([\s\S]*?\n\}/)?.[0] ?? ''
+ok('obnovitFakturu obnovuje přes rpc obnovit_fakturu_z_archivu, ne přímým zápisem',
+  /\.rpc\('obnovit_fakturu_z_archivu', \{ p_tenant: p\.tenantId, p_faktura: id \}\)/.test(obnovit)
+  && !/from\('faktury'\)/.test(obnovit) && !/archivovano/.test(obnovit))
+const obnovy = zapisy.filter((z) => /\barchivovano:\s*false\b/.test(z.telo))
+ok('přímé archivovano: false jen se stavem upomínky — nikdy u schválené faktury',
+  obnovy.length > 0 && obnovy.every((z) => /\bstav:\s*'Upomínka - zkontrolovat'/.test(z.telo)),
+  obnovy.map((z) => `${z.soubor}: ${z.telo.trim()}`).join(' ; ') || 'žádný')
+const seznam = bezKomentaru(cist('app/[rozsah]/finance/faktury/seznam/page.tsx'))
+ok('Seznam faktur: Obnovit je u schválené archivované zamčené bez práva na částku',
+  /disabled=\{obnovitNejde\(f\)\}/.test(seznam)
+  && /f\.is_archived && STAVY_SCHVALENE\.includes\(f\.status \?\? ''\) && !smiObnovit\.get\(f\.id\)/.test(seznam)
+  && /smiSchvalitVice\(/.test(seznam))
+ok('PROC_NESMI_OBNOVIT říká, proč a kdo', /obnovou se k úhradě vrací/.test(PROC_NESMI_OBNOVIT) && PROC_NESMI_OBNOVIT.includes(NAZEV_PRAVA_SCHVALOVAT))
+
+// Limit u párování = CELÁ platba (jako app.sparovat_platbu_s_fakturou).
+const navrhyPlatba = bezKomentaru(cist('app/[rozsah]/finance/platby/navrhy/page.tsx'))
+ok('Návrhy: tlačítko se ptá na částku celé platby, ne návrhu',
+  /return \{ castkaHaleru: p \? p\.castka_haleru : null, mena: p \? \(p\.mena \?\? ''\) : null, pobockaId: pobockaNavrhu\(n\) \}/.test(navrhyPlatba)
+  && !/castkaHaleru: n\.castka_haleru/.test(navrhyPlatba))
+const platby = bezKomentaru(cist('app/[rozsah]/finance/platby/page.tsx'))
+ok('Platby: zrušení párování se ptá na částku celé platby, ne alokace',
+  /castkaHaleru: t \? Math\.abs\(Number\(t\.castka_haleru\)\) : null/.test(platby)
+  && /\.from\('transakce'\)\.select\('id, castka_haleru, mena, ucet_id'\)/.test(platby)
+  && !/castkaHaleru: a\.castkaHaleru, mena/.test(platby))
+ok('migrace: párování, rušení, návrh i odmítnutí měří celou platbu',
+  /app\.smi_potvrdit_parovani\(p_tenant, v_t\.branch_id, abs\(v_t\.castka_haleru\)::bigint, app\.mena_nebo_czk\(v_t\.mena\)\)/.test(migrace)
+  && (migrace.match(/app\.smi_potvrdit_parovani\(p_tenant, v_branch, v_platba, app\.mena_nebo_czk\(v_mena\)\)/g) ?? []).length === 2
+  && /abs\(t\.castka_haleru\)::bigint, t\.mena into v_branch, v_parovani, v_castka, v_mena/.test(migrace))
+
+// Přesun účtu: hláška databáze → věta pro člověka.
+const presunPobocky = hlaskaPresunuUctu({ code: '42501', message: 'Kdo schvaluje platby jen na vybraných pobočkách, platební účty mezi pobočkami nepřesouvá — účet přesune majitel.' })
+const presunPlatby = hlaskaPresunuUctu({ code: '42501', message: 'Účet už má platby — přesunem by se změnilo, které pobočce patří.' })
+ok('hlaskaPresunuUctu: omezení na pobočky i účet s platbami mají vlastní větu',
+  /jen na vybraných pobočkách/.test(presunPobocky ?? '') && /Účet už má platby/.test(presunPlatby ?? '') && presunPobocky !== presunPlatby,
+  `${presunPobocky} / ${presunPlatby}`)
+ok('hlaskaPresunuUctu: jiný kód, jiná hláška a nic → null',
+  hlaskaPresunuUctu({ code: '23514', message: 'Účet už má platby' }) === null
+  && hlaskaPresunuUctu({ code: '42501', message: 'new row violates row-level security policy' }) === null
+  && hlaskaPresunuUctu(null) === null && hlaskaPresunuUctu(undefined) === null)
+const spoustUctu = migrace.match(/create function app\.platebni_ucty_hlida_presun_schvalovani\(\)[\s\S]*?end \$\$;/)?.[0] ?? ''
+ok('hlaskaPresunuUctu: obě věty, na které se ptá, databáze opravdu říká',
+  /raise exception 'Kdo schvaluje platby jen na vybraných pobočkách/.test(spoustUctu) && /raise exception 'Účet už má platby/.test(spoustUctu))
+const akcePlateb = bezKomentaru(cist('app/[rozsah]/finance/platby/akce.ts'))
+ok('úprava účtu: odmítnutý přesun hlásí větou o schvalování', /hlaskaPresunuUctu\(error\) \?\? hlaskaUpravyUctu\(error\)/.test(akcePlateb))
+
+// Formulář limitu: předvyplní platné, prázdné pole jen s „Bez limitu“.
+const formLimitu = bezKomentaru(cist('app/[rozsah]/nastaveni/limit-schvalovani.tsx'))
+ok('formulář limitu: předvyplní platný limit a pobočky, u člověka i ze zařazení',
+  /const platne = radek \?\? \(kam === 'zamestnanec' \? zeZarazeni \?\? null : null\)/.test(formLimitu)
+  && /defaultValue=\{limitDoPole\(platne\?\.limit_haleru \?\? null\)\}/.test(formLimitu)
+  && /name="jen_pobocky" value="ano" defaultChecked=\{platne\?\.jen_pobocky \?\? false\}/.test(formLimitu)
+  && /defaultChecked=\{platne\?\.pobocky\.includes\(b\.id\) \?\? false\}/.test(formLimitu)
+  && !/defaultValue=\{limitDoPole\(radek/.test(formLimitu))
+ok('formulář limitu: zaškrtávátko Bez limitu, zaškrtnuté jen když žádný limit neplatí',
+  /name="bez_limitu" value="ano" defaultChecked=\{bezLimitu\}/.test(formLimitu)
+  && /const bezLimitu = \(platne\?\.limit_haleru \?\? null\) === null/.test(formLimitu))
+ok('akce limitu: prázdná částka bez zaškrtnutého Bez limitu se neuloží',
+  /if \(text === '' && formData\.get\('bez_limitu'\) !== 'ano'\) chyba\(/.test(akceLimitu)
+  && akceLimitu.indexOf("formData.get('bez_limitu')") < akceLimitu.indexOf('nastavit_schvalovaci_limit'))
+
+// Role: limit vlastního zařazení mění jen majitel (databáze to jinak odmítne).
+const role = bezKomentaru(cist('app/[rozsah]/nastaveni/role/page.tsx'))
+ok('Role: formulář limitu u vlastního zařazení jen majiteli, jinak popis',
+  /limity && moje\.has\(PRAVO_SCHVALOVAT\) && \(ctx\.jeMajitel \|\| ctx\.zarazeni\?\.id !== r\.id\) \? \(\s*<LimitSchvalovani/.test(role)
+  && /limity && moje\.has\(PRAVO_SCHVALOVAT\) && !ctx\.jeMajitel && ctx\.zarazeni\?\.id === r\.id \? \(/.test(role)
+  && (role.match(/<LimitSchvalovani/g) ?? []).length === 1)
+ok('popisLimitu: bez řádku, s limitem a jen na pobočkách',
+  popisLimitu(null, []) === 'bez limitu, všechny pobočky'
+  && popisLimitu({ limit_haleru: 500000, jen_pobocky: true, pobocky: ['b1'] }, [{ id: 'b1', name: 'Perla' }]) === 'do 5000 Kč, jen Perla'
+  && popisLimitu({ limit_haleru: null, jen_pobocky: false, pobocky: [] }, []) === 'bez limitu, všechny pobočky',
+  popisLimitu({ limit_haleru: 500000, jen_pobocky: true, pobocky: ['b1'] }, [{ id: 'b1', name: 'Perla' }]))
+
+// Schválení: každá hodnota akce a „podle“ z databáze má popis.
+const schvaleni = bezKomentaru(cist('app/[rozsah]/finance/schvaleni/page.tsx'))
+const hodnoty = (jmeno) => [...(migrace.match(new RegExp(`constraint ${jmeno} check \\((?:akce|podle) in \\(([^)]*)\\)`))?.[1] ?? '').matchAll(/'([^']*)'/g)].map((m) => m[1])
+const akceDb = hodnoty('schvalovaci_zaznamy_akce')
+const podleDb = hodnoty('schvalovaci_zaznamy_podle')
+const blokAkci = schvaleni.match(/const AKCE: Record<string, string> = \{([\s\S]*?)\n\}/)?.[1] ?? ''
+ok('Schválení: každá akce z databáze má popis, i faktura_obnovena',
+  akceDb.length >= 8 && akceDb.includes('faktura_obnovena') && akceDb.every((a) => new RegExp(`\\n  ${a}: '`).test(blokAkci)),
+  akceDb.filter((a) => !new RegExp(`\\n  ${a}: '`).test(blokAkci)).join(', ') || `${akceDb.length} akcí`)
+const telo = schvaleni.match(/function podle\(z: Zaznam\): string \{([\s\S]*?)\n\}/)?.[1] ?? ''
+ok('Schválení: každé „podle“ z databáze má popis, výpis z banky jinak než bez práva',
+  podleDb.includes('vypis_banky') && podleDb.filter((p) => p !== 'bez_prava').every((p) => telo.includes(`z.podle === '${p}'`))
+  && /z\.podle === 'vypis_banky'\) return 'automaticky — platba z banky/.test(telo),
+  podleDb.join(', '))
 
 console.log(chyb === 0 ? '\nVŠECHNO PROŠLO' : `\nSELHALO: ${chyb}`)
 process.exit(chyb === 0 ? 0 : 1)

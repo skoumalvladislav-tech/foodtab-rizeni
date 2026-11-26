@@ -33,6 +33,7 @@ const NEJVIC = 300
 const AKCE: Record<string, string> = {
   faktura_zalozena: 'Ručně založená faktura (rovnou schválená)',
   faktura_schvalena: 'Schválená faktura',
+  faktura_obnovena: 'Faktura obnovená z archivu (znovu k úhradě)',
   parovani_potvrzeno: 'Spárovaná platba s fakturou',
   parovani_zruseno: 'Zrušené párování',
   rucni_uhrada: 'Ruční úhrada faktury',
@@ -74,7 +75,12 @@ function podle(z: Zaznam): string {
   if (z.podle === 'majitel') return 'jako majitel'
   if (z.podle === 'limit') return `limit ${z.limit_haleru === null ? '?' : koruny(Number(z.limit_haleru))}${z.jen_pobocky ? ', jen vybrané pobočky' : ''}`
   if (z.podle === 'bez_limitu') return `bez limitu${z.jen_pobocky ? ', jen vybrané pobočky' : ''}`
-  return 'bez práva (zrušení dřívějšího schválení)'
+  if (z.podle === 'vypis_banky') return 'automaticky — platba z banky (synchronizace nebo výpis potvrzený bankou), právo se nevyžaduje'
+  // Bez práva projde jen to, co právo nechce: zrušení (storno platby,
+  // vrácení) — ne nové schválení.
+  return z.akce.endsWith('_zruseno') || z.akce.endsWith('_zrusena')
+    ? 'bez práva schvalovat — zrušení, které právo nevyžaduje (např. storno platby)'
+    : 'bez práva schvalovat'
 }
 
 export default async function SchvaleniFinanci({ params }: { params: Promise<{ rozsah: string }> }) {
@@ -151,7 +157,7 @@ export default async function SchvaleniFinanci({ params }: { params: Promise<{ r
           <div style={karta}>
             <p style={{ margin: 0, fontSize: '14px', color: 'var(--muted)' }}>
               Zatím nikdo nic neschválil. Záznam vzniká při každém schválení faktury, párování platby, ruční úhradě
-              a schválení objednávky (automatika banky a příjem faktur se nezapisují — to není schválení člověkem).
+              a schválení objednávky (automatika banky bez přihlášeného a příjem faktur se nezapisují — to není schválení člověkem).
             </p>
           </div>
         ) : (

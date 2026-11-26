@@ -29,6 +29,36 @@ export const PROC_NESMI_SCHVALIT =
 export const PROC_NESMI_RUCNE =
   `Ruční úhradu, započtení i vrácení mezi neuhrazené smí jen ten, kdo má právo „${NAZEV_PRAVA_SCHVALOVAT}“ bez limitu a za celou firmu.`
 
+/**
+ * Schválené stavy faktury — stejný seznam jako v migraci (spoušť
+ * trg_faktury_hlida_uhradu, schvalit_fakturu, obnovit_fakturu_z_archivu).
+ * Do nich (a z archivu zpět mezi ně) fakturu posune jen schválení.
+ */
+export const STAVY_SCHVALENE: readonly string[] = ['Ke kontrole úhrady', 'Neuhrazeno', 'Částečně uhrazeno', 'Uhrazeno']
+
+/** Proč nejde obnovit archivovanou schválenou fakturu (obnovou se vrací k úhradě). */
+export const PROC_NESMI_OBNOVIT =
+  `Archivovaná faktura je schválená k úhradě — obnovou se k úhradě vrací. Obnoví ji jen ten, kdo má právo „${NAZEV_PRAVA_SCHVALOVAT}“ na její částku.`
+
+/**
+ * Hláška, když databáze odmítne přesun platebního účtu mezi pobočkami
+ * kvůli schvalování (spoušť trg_platebni_ucty_hlida_presun_schvalovani):
+ * účet s platbami přesune jen majitel (nebo schvalovatel bez limitu
+ * za celou firmu) a schvalovatel omezený na pobočky nepřesune žádný.
+ * Jiná chyba → null (rozhodne obecná hláška úpravy účtu).
+ */
+export function hlaskaPresunuUctu(chyba: { code?: string | null; message?: string | null } | null | undefined): string | null {
+  if (chyba?.code !== '42501') return null
+  const zprava = chyba.message ?? ''
+  if (/jen na vybraných pobočkách/.test(zprava)) {
+    return 'Platby schvalujete jen na vybraných pobočkách, proto platební účty mezi pobočkami nepřesouváte — účet přesune majitel.'
+  }
+  if (/Účet už má platby/.test(zprava)) {
+    return `Účet už má platby — přesunem by se změnilo, které pobočce patří a kdo je smí schvalovat. Přesune ho majitel nebo ten, kdo má právo „${NAZEV_PRAVA_SCHVALOVAT}“ bez limitu a za celou firmu.`
+  }
+  return null
+}
+
 export type PolozkaKeSchvaleni = {
   /** Částka v haléřích (u faktury v její měně); null/0 = neznámá → jen bez limitu. */
   castkaHaleru: number | null
@@ -112,6 +142,18 @@ export async function nactiLimitySchvalovani(
   } catch {
     return null
   }
+}
+
+/**
+ * Popis platného limitu pro lidi („do 5000 Kč, jen Pobočka A").
+ * Bez řádku = bez limitu, všechny pobočky.
+ */
+export function popisLimitu(r: LimitSchvalovani | null | undefined, pobocky: { id: string; name: string }[]): string {
+  if (!r) return 'bez limitu, všechny pobočky'
+  const castka = r.limit_haleru === null ? 'bez limitu' : `do ${limitDoPole(r.limit_haleru)} Kč`
+  const nazev = (b: string) => pobocky.find((p) => p.id === b)?.name ?? 'pobočka mimo váš dosah'
+  const kde = r.jen_pobocky ? `jen ${r.pobocky.map(nazev).join(', ') || 'žádná pobočka'}` : 'všechny pobočky'
+  return `${castka}, ${kde}`
 }
 
 /** Haléře → „12 345,67" pro pole formuláře limitu (bez měny). */

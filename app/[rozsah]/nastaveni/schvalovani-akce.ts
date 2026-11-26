@@ -64,10 +64,13 @@ export async function ulozitLimitSchvalovani(formData: FormData): Promise<void> 
   const { rozsah, kam, id, tenantId } = await pripravit(formData)
   const chyba = (text: string): never => redirect(navrat(rozsah, kam, id, `limit_chyba=${encodeURIComponent(text)}`))
 
-  // Prázdné pole = bez limitu (NULL). Jinak kladná částka v Kč.
+  // Prázdné pole = bez limitu (NULL) — ale jen výslovně zaškrtnuté
+  // „Bez limitu“: omylem vymazané pole (nebo uložení jen kvůli pobočce)
+  // by jinak limit potichu zrušilo. Jinak kladná částka v Kč.
   const text = String(formData.get('limit') ?? '').trim()
+  if (text === '' && formData.get('bez_limitu') !== 'ano') chyba('Napište limit v Kč, nebo zaškrtněte „Bez limitu“.')
   const limit = text === '' ? null : halereZFormulare(text)
-  if (text !== '' && (limit === null || limit < 0)) chyba('Limit napište v Kč (nejvýš dvě desetinná místa), nebo pole nechte prázdné = bez limitu.')
+  if (text !== '' && (limit === null || limit < 0)) chyba('Limit napište v Kč (nejvýš dvě desetinná místa), nebo pole nechte prázdné a zaškrtněte „Bez limitu“.')
   const jenPobocky = formData.get('jen_pobocky') === 'ano'
   const pobocky = [...new Set(formData.getAll('pobocka').map(String).filter((p) => VZOR_UUID.test(p)))]
   if (jenPobocky && pobocky.length === 0) chyba('Vyberte aspoň jednu pobočku, nebo zrušte omezení na pobočky.')

@@ -14,6 +14,7 @@ import { hlaskaUpravyUctu, NEPODARILO_ULOZIT_UCET, pobockaUctu, problemUctuProZa
 import { adresaUctu, FIREMNI_VOLBA, KDO_PARUJE, KDO_SPRAVUJE_UCTY, kotvaUctu } from '@/lib/finance-ucty-pobocek'
 import { overitCisloUctu } from '@/lib/banka/ucet'
 import { najitNavrhyParovani } from '@/lib/finance-navrhy-parovani'
+import { hlaskaPresunuUctu } from '@/lib/schvalovani'
 
 type Supabase = Awaited<ReturnType<typeof getServerSupabase>>
 
@@ -242,8 +243,10 @@ export async function upravitPlatebniUcet(formData: FormData): Promise<void> {
     .select('id')
   if (error || (zmenene ?? []).length !== 1) {
     // Připojení jiné pobočky, živé připojení u vypnutí, chybějící právo —
-    // řekne se proč, ne jen „nepodařilo".
-    zpetNaUcty(rozsah, hlaskaUpravyUctu(error), ucet.id)
+    // řekne se proč, ne jen „nepodařilo". Přesun účtu s platbami (nebo
+    // přesun schvalovatelem omezeným na pobočky) databáze odmítne kvůli
+    // schvalování (krok 4) — to má vlastní větu.
+    zpetNaUcty(rozsah, hlaskaPresunuUctu(error) ?? hlaskaUpravyUctu(error), ucet.id)
   }
 
   revalidatePath(`/${rozsah}/finance/platby`)

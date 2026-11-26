@@ -13,6 +13,11 @@ import { ulozitLimitSchvalovani, zrusitLimitSchvalovani } from './schvalovani-ak
  * Bez řádku = bez limitu. U člověka řádek přebíjí zařazení (i když je
  * volnější). Limit platí jen pro částky v Kč — jinou měnu a nepřečtenou
  * částku schválí jen ten, kdo limit nemá.
+ *
+ * Formulář se předvyplní tím, co PLATÍ (u člověka bez vlastního řádku
+ * limitem a pobočkami jeho zařazení) — uložení jen kvůli pobočce tak
+ * limit ze zařazení neztratí. Prázdné pole „bez limitu“ projde jen se
+ * zaškrtnutým „Bez limitu“ (akce ulozitLimitSchvalovani).
  */
 
 export type LimitRadek = { limit_haleru: number | null; jen_pobocky: boolean; pobocky: string[] }
@@ -47,6 +52,8 @@ export default function LimitSchvalovani({
     return `${castka}, ${kde}`
   }
   const platne = radek ?? (kam === 'zamestnanec' ? zeZarazeni ?? null : null)
+  // Bez žádného řádku = bez limitu, všechny pobočky.
+  const bezLimitu = (platne?.limit_haleru ?? null) === null
 
   return (
     <section id={`limit-${id}`} style={karta} aria-labelledby={`limit-nadpis-${id}`}>
@@ -74,24 +81,28 @@ export default function LimitSchvalovani({
         <input type="hidden" name="kam" value={kam} />
         <input type="hidden" name="id" value={id} />
         <label style={{ display: 'grid', gap: '4px', fontSize: '13px', color: 'var(--muted)' }}>
-          <span>Limit na jednu platbu nebo fakturu (Kč) — prázdné = bez limitu</span>
+          <span>Limit na jednu platbu (celou, ne její část) nebo fakturu (Kč)</span>
           <input
             type="text"
             name="limit"
             inputMode="decimal"
-            defaultValue={limitDoPole(radek?.limit_haleru ?? null)}
+            defaultValue={limitDoPole(platne?.limit_haleru ?? null)}
             placeholder="bez limitu"
             style={pole}
           />
         </label>
         <label style={volba}>
-          <input type="checkbox" name="jen_pobocky" value="ano" defaultChecked={radek?.jen_pobocky ?? false} />
+          <input type="checkbox" name="bez_limitu" value="ano" defaultChecked={bezLimitu} />
+          <span>Bez limitu (pole částky nechte prázdné)</span>
+        </label>
+        <label style={volba}>
+          <input type="checkbox" name="jen_pobocky" value="ano" defaultChecked={platne?.jen_pobocky ?? false} />
           <span>Jen platby z účtů vybraných poboček</span>
         </label>
         <div style={{ display: 'grid', gap: '4px', paddingLeft: '26px' }}>
           {pobocky.map((b) => (
             <label key={b.id} style={volba}>
-              <input type="checkbox" name="pobocka" value={b.id} defaultChecked={radek?.pobocky.includes(b.id) ?? false} />
+              <input type="checkbox" name="pobocka" value={b.id} defaultChecked={platne?.pobocky.includes(b.id) ?? false} />
               <span>{b.nazev}</span>
             </label>
           ))}

@@ -156,7 +156,7 @@ export default async function NavrhyParovani({
       const neplatnych = vsechnyNavrhy.length - navrhy.length
       const vetaNeplatnych = `${neplatnych} starších návrhů se neukazuje — faktura se mezitím zaplatila jinak, odmítla nebo archivovala, nebo platbu pokrylo jiné párování.`
       // Krok 4: potvrdit i odmítnout návrh pustí databáze jen s právem
-      // „Schvalovat nákupy a platby" na částku návrhu, měnu platby
+      // „Schvalovat nákupy a platby" na částku CELÉ platby (ne návrhu), měnu platby
       // a pobočku jejího účtu (app.smi_potvrdit_parovani). Pobočku účtu
       // čte appka jen kvůli zamčení tlačítka — rozhoduje databáze.
       const idUctu = [...new Set([...pohyby.values()].map((p) => p.ucet_id).filter((u): u is string => Boolean(u)))]
@@ -180,7 +180,7 @@ export default async function NavrhyParovani({
         const ano = await smiSchvalitVice(supabase, tenantId, [
           ...navrhy.map((n) => {
             const p = pohyby.get(n.transakce_id)
-            return { castkaHaleru: n.castka_haleru, mena: p ? (p.mena ?? '') : null, pobockaId: pobockaNavrhu(n) }
+            return { castkaHaleru: p ? p.castka_haleru : null, mena: p ? (p.mena ?? '') : null, pobockaId: pobockaNavrhu(n) }
           }),
           ...vJineMene.map((n) => ({ castkaHaleru: null, mena: null, pobockaId: pobockaNavrhu(n) })),
         ])
