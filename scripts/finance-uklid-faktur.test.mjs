@@ -236,8 +236,13 @@ await zkus('stránka: majitel za celou firmu', async () => {
   ok('jisté: platba v bance s datem a částkou', text(html).includes('20. 01. 2026, 1 000,00 Kč'))
   ok('pravděpodobné: v tabulce s důvodem, ne ve formuláři',
     text(html).includes('P-4') && text(html).includes('nemá vyplněnou měnu') && !skryte.includes(U(4)))
+  // Celé řádky souhrnu (skupina, počet, měna, částka, zbývá) — samotné
+  // „1 500,00" by našlo i VS 1 a částku 500,00 v tabulce jistých.
+  const souhrn = text(html.slice(html.indexOf('aria-label="Souhrn suchého běhu"'), html.indexOf('</section>')))
   ok('souhrn: prázdná měna zvlášť od Kč, EUR zvlášť',
-    text(html).includes('bez měny (počítá se jako Kč)') && text(html).includes('EUR') && text(html).includes('1 500,00'))
+    souhrn.includes('Jisté — banka potvrzuje úhradu 2 Kč 1 500,00 1 500,00')
+      && souhrn.includes('Jisté — banka potvrzuje úhradu 1 EUR 25,00 25,00')
+      && souhrn.includes('Pravděpodobné — návrh ke kontrole 1 bez měny (počítá se jako Kč) 770,00 770,00'))
   ok('souhrn: bez splatnosti 1, z toho s částkou 0: 1', text(html).includes('Bez splatnosti: 1, z toho s částkou 0: 1'))
 })
 
