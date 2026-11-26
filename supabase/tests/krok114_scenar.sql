@@ -742,6 +742,31 @@ select pg_temp.check('Lukáš: limit přímo přes REST nezmění ani nesmaže �
   and pg_temp.spadne_hlaskou(format('delete from public.schvalovaci_limity where employee_id = %L', :'e_luk'), '42501', '')
   and pg_temp.spadne_hlaskou(format($s$insert into public.schvalovaci_limity (tenant_id, employee_id, limit_haleru)
                                     values (%L, %L, null)$s$, :'firma', :'e_bara'), '42501', ''));
+
+-- Druhá linie. Supabase dává každé nové tabulce výchozí granty (alter
+-- default privileges … to anon, authenticated) a migrace je odebírá;
+-- místní ani CI databáze je nemá, takže kontrola výš projde i bez revoke.
+-- Tady je dočasně vrátíme a ptáme se RLS: bez politiky zápisu přihlášený
+-- nezmění ani řádek limitu, pobočky limitu ani záznamu.
+reset role;
+select set_config('test.user_id', '', false);
+grant insert, update, delete on public.schvalovaci_limity, public.schvalovaci_limity_pobocky, public.schvalovaci_zaznamy to authenticated;
+set role authenticated;
+select set_config('test.user_id', :'luk', false);
+select pg_temp.zmeneno(format('update public.schvalovaci_limity set limit_haleru = null where tenant_id = %L', :'firma'))
+    || '/' || pg_temp.zmeneno(format('delete from public.schvalovaci_limity_pobocky where tenant_id = %L', :'firma'))
+    || '/' || pg_temp.zmeneno(format('delete from public.schvalovaci_zaznamy where tenant_id = %L', :'firma'))
+    || '/' || case when pg_temp.spadne_hlaskou(format($s$insert into public.schvalovaci_limity (tenant_id, employee_id, limit_haleru)
+                                                       values (%L, %L, null)$s$, :'firma', :'e_bara'), '42501', '')
+                   then 'odmítnuto' else 'prošlo' end as v \gset
+reset role;
+select set_config('test.user_id', '', false);
+revoke insert, update, delete on public.schvalovaci_limity, public.schvalovaci_limity_pobocky, public.schvalovaci_zaznamy from authenticated;
+select pg_temp.check('druhá linie: i s výchozími granty Supabase přihlášený limity ani záznamy nezmění — RLS bez politiky zápisu — naměřeno: ' || :'v',
+  :'v' = '0/0/0/odmítnuto'
+  and not exists (select 1 from public.schvalovaci_limity where tenant_id = :'firma' and employee_id = :'e_luk' and limit_haleru is null));
+set role authenticated;
+select set_config('test.user_id', :'luk', false);
 select (case when app.smi_pridelit(:'firma', :'z_schv', 'tenant') then 't' else 'f' end)
     || (case when app.smi_pridelit(:'firma', :'z_bez', 'tenant') then 't' else 'f' end)
     || (case when app.smi_pridelit_zamestnance(:'firma', :'e_pavel', 'tenant') then 't' else 'f' end) as v \gset
