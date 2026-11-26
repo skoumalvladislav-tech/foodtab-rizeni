@@ -1127,6 +1127,20 @@ select pg_temp.check('Lukáš: 10 000 Kč z platby 25 000 Kč v limitu spáruje 
   :'v5' = 'Uhrazeno'
   and exists (select 1 from public.schvalovaci_zaznamy where faktura_id = :'f_k3' and akce = 'parovani_potvrzeno'
                 and kdo = :'luk' and podle = 'limit' and castka_haleru = 1000000));
+-- Rušení měří taky celou platbu: 10 000 Kč z platby 40 000 Kč spáruje
+-- majitelka, Lukáš je nezruší.
+set role authenticated;
+select set_config('test.user_id', :'maj', false);
+select pg_temp.sparuj(:'firma', :'t_k1', :'f_k1', 1000000) as v \gset
+reset role;
+select id as alok_k1 from public.platby_faktury where transakce_id = :'t_k1' and faktura = :'f_k1' and stav = 'potvrzeno' \gset
+set role authenticated;
+select set_config('test.user_id', :'luk', false);
+select pg_temp.hodnota(format($s$select public.zrusit_parovani_faktury(%L, %L, 'zkouška 114')$s$, :'firma', :'alok_k1')) as v2 \gset
+reset role;
+select set_config('test.user_id', '', false);
+select pg_temp.check('Lukáš: párování 10 000 Kč z platby 40 000 Kč nezruší — měří se celá platba — naměřeno: ' || :'v' || ' / ' || :'v2',
+  :'v' = 'Uhrazeno' and :'v2' like 'chyba 42501: Rušit párování s fakturami%' and pg_temp.stav(:'f_k1') = 'Uhrazeno');
 
 -- 12b. Přesun platebního účtu mezi pobočkami. Omezení na pobočky se
 -- rozhoduje podle pobočky účtu — přesunem by se obešlo.
@@ -1252,7 +1266,8 @@ select pg_temp.check('Nina bez limitu zařazení s limitem smaže, majitelka Kar
 select pg_temp.faktura(:'firma', 'K114-O1', '11441', 2000000) as f_o1 \gset
 select pg_temp.faktura(:'firma', 'K114-O2', '11442', 5000000, 'CZK', 'Neuhrazeno') as f_o2 \gset
 select pg_temp.faktura(:'firma', 'K114-O3', '11443', 100000, 'CZK', 'Ke schválení') as f_o3 \gset
-update public.faktury set archivovano = true where id in (:'f_o1', :'f_o2', :'f_o3');
+select pg_temp.faktura(:'firma', 'K114-O4', '11444', 100000) as f_o4 \gset
+update public.faktury set archivovano = true where id in (:'f_o1', :'f_o2', :'f_o3', :'f_o4');
 set role authenticated;
 select set_config('test.user_id', :'bara', false);
 select pg_temp.check('Bára: archivovanou schválenou fakturu přímým zápisem neobnoví — 42501',
@@ -1264,6 +1279,9 @@ select pg_temp.hodnota(format('select public.obnovit_fakturu_z_archivu(%L, %L)',
 select set_config('test.user_id', :'luk', false);
 select pg_temp.hodnota(format('select public.obnovit_fakturu_z_archivu(%L, %L)', :'firma', :'f_o2')) as v4 \gset
 select pg_temp.hodnota(format('select public.obnovit_fakturu_z_archivu(%L, %L)', :'firma', :'f_o1')) as v5 \gset
+-- Karel má právo schvalovat s limitem 2 000 Kč, ale ne správu Faktur.
+select set_config('test.user_id', :'karel', false);
+select pg_temp.hodnota(format('select public.obnovit_fakturu_z_archivu(%L, %L)', :'firma', :'f_o4')) as v6 \gset
 reset role;
 select set_config('test.user_id', '', false);
 select pg_temp.check('obnova z archivu: Bára ani Pavel jen PA funkcí ne, Lukáš nad limit ne, v limitu ano; neschválenou Bára přímo ano — naměřeno: '
@@ -1276,6 +1294,9 @@ select pg_temp.check('obnova z archivu: Bára ani Pavel jen PA funkcí ne, Luká
   and not (select archivovano from public.faktury where id = :'f_o1')
   and (select archivovano from public.faktury where id = :'f_o2')
   and not (select archivovano from public.faktury where id = :'f_o3'));
+select pg_temp.check('obnova z archivu: schvalovatel bez správy Faktur neobnoví ani malou fakturu — naměřeno: ' || :'v6',
+  :'v6' like 'chyba 42501: Fakturu z archivu obnoví ten, kdo má právo%'
+  and (select archivovano from public.faktury where id = :'f_o4'));
 select pg_temp.check('záznam: obnovu schválené faktury Lukášem zapíše jako schválení podle limitu, odmítnuté a neschválenou ne',
   exists (select 1 from public.schvalovaci_zaznamy where faktura_id = :'f_o1' and akce = 'faktura_obnovena'
             and kdo = :'luk' and podle = 'limit' and castka_haleru = 2000000 and limit_haleru = 3000000)
