@@ -198,14 +198,20 @@ const STUBY_STRANKY = [
 ]
 
 console.log('\n== Stránka Úklid starých faktur ==')
-await zkus('stránka', async () => {
-  const Stranka = (await nactiModul('app/[rozsah]/finance/platby/uklid/page.tsx', STUBY_STRANKY)).default
-  const otevrit = async (rozsah = 'firma', hledani = {}) =>
-    renderToStaticMarkup(await Stranka({ params: Promise.resolve({ rozsah }), searchParams: Promise.resolve(hledani) }))
+// Každý scénář ve vlastním zkus(): výjimka v jednom (např. stránka sáhne
+// na pristup.ctx u odepřeného přístupu) nesmí schovat ostatní.
+let Stranka = null
+await zkus('stránka se přeloží a načte', async () => {
+  Stranka = (await nactiModul('app/[rozsah]/finance/platby/uklid/page.tsx', STUBY_STRANKY)).default
+})
+const otevrit = async (rozsah = 'firma', hledani = {}) => {
+  if (!Stranka) throw new Error('stránka se nenačetla')
+  return renderToStaticMarkup(await Stranka({ params: Promise.resolve({ rozsah }), searchParams: Promise.resolve(hledani) }))
+}
 
-  // Majitel za celou firmu.
-  let t = nastavitStranku()
-  let html = await otevrit()
+await zkus('stránka: majitel za celou firmu', async () => {
+  const t = nastavitStranku()
+  const html = await otevrit()
   ok(`majitel: vstup právem finance.read za rozsah adresy — naměřeno: ${JSON.stringify(t.pristupy)}`,
     JSON.stringify(t.pristupy) === JSON.stringify([['tenant-test', 'finance.read', 'firma']]))
   ok(`majitel: jedno volání suchého běhu za firmu ze serveru — naměřeno: ${JSON.stringify(t.volani)}`,
@@ -225,50 +231,74 @@ await zkus('stránka', async () => {
   ok('souhrn: prázdná měna zvlášť od Kč, EUR zvlášť',
     text(html).includes('bez měny (počítá se jako Kč)') && text(html).includes('EUR') && text(html).includes('1 500,00'))
   ok('souhrn: bez splatnosti 1, z toho s částkou 0: 1', text(html).includes('Bez splatnosti: 1, z toho s částkou 0: 1'))
+})
 
-  // 201 jistých → 200 do formuláře.
-  t = nastavitStranku({ odpoved: { data: Array.from({ length: 201 }, (_, i) => radek({ faktura: U(1000 + i), skupina: 'jiste', duvod: 'vs+castka+ucet' })), error: null } })
-  html = await otevrit()
+await zkus('stránka: 201 jistých', async () => {
+  nastavitStranku({ odpoved: { data: Array.from({ length: 201 }, (_, i) => radek({ faktura: U(1000 + i), skupina: 'jiste', duvod: 'vs+castka+ucet' })), error: null } })
+  const html = await otevrit()
   const skryte201 = [...html.matchAll(/name="faktura"/g)].length
   ok(`201 jistých: ve formuláři nejvýš 200 a věta o další dávce — naměřeno: ${skryte201}`,
     skryte201 === NEJVIC_NAJEDNOU && text(html).includes('zbývá 1') && text(html).includes('Označit 200 jako zaplacené'))
+})
 
-  // Bez jistých žádný formulář.
-  t = nastavitStranku({ odpoved: { data: RADKY.filter((r) => r.skupina !== 'jiste'), error: null } })
-  html = await otevrit()
+await zkus('stránka: bez jistých', async () => {
+  nastavitStranku({ odpoved: { data: RADKY.filter((r) => r.skupina !== 'jiste'), error: null } })
+  const html = await otevrit()
   ok('bez jistých: žádný formulář ani tlačítko', !html.includes('name="potvrzeny_pocet"') && !html.includes('name="faktura"')
     && text(html).includes('Banka zatím žádnou úhradu otevřené faktury jistě nepotvrzuje'))
+})
 
-  // Hlášky z adresy.
-  t = nastavitStranku()
-  html = await otevrit('firma', { chyba: `Faktura ${U(2)} už banka jistě nepotvrzuje (spárovaná, změněná, nejednoznačná nebo cizí).`, oznaceno: '2' })
+await zkus('stránka: hlášky z adresy', async () => {
+  nastavitStranku()
+  let html = await otevrit('firma', { chyba: `Faktura ${U(2)} už banka jistě nepotvrzuje (spárovaná, změněná, nejednoznačná nebo cizí).`, oznaceno: '2' })
   ok('chyba z akce: id faktury jménem a číslem', text(html).includes('Faktura „Dodavatel s.r.o. J-2" už banka jistě nepotvrzuje'))
   ok('po označení: počet', text(html).includes('Označeno jako zaplacené: 2 faktury'))
   html = await otevrit('firma', { oznaceno: '<b>x</b>' })
   ok('oznaceno, které není číslo, se nevypíše', !text(html).includes('Označeno jako zaplacené'))
+})
 
-  // Kdo ji neuvidí — a nic se mu nenačte.
-  t = nastavitStranku({ pristup: { ...MAJITEL, ctx: { jeMajitel: false, permissions: ['finance.read', 'finance.manage', 'faktury.read', 'faktury.manage'] } } })
-  html = await otevrit()
+// Kdo ji neuvidí — a nic se mu nenačte.
+await zkus('stránka: nemajitel', async () => {
+  const t = nastavitStranku({ pristup: { ...MAJITEL, ctx: { jeMajitel: false, permissions: ['finance.read', 'finance.manage', 'faktury.read', 'faktury.manage'] } } })
+  const html = await otevrit()
   ok(`správce financí a faktur, který není majitel: hláška a žádné volání — naměřeno: ${t.volani.length}`,
     t.volani.length === 0 && text(html).includes('Úklid starých faktur je jen pro majitele') && !html.includes('name="faktura"'))
-  t = nastavitStranku({ pristup: { ...MAJITEL, scope: { level: 'branch', branchId: 'b1', branchName: 'Bar' } } })
-  html = await otevrit('bernard-bar')
+})
+await zkus('stránka: majitel na pobočce', async () => {
+  const t = nastavitStranku({ pristup: { ...MAJITEL, scope: { level: 'branch', branchId: 'b1', branchName: 'Bar' } } })
+  const html = await otevrit('bernard-bar')
   ok(`majitel na pobočce: jen za celou firmu, žádné volání — naměřeno: ${t.volani.length}`,
     t.volani.length === 0 && text(html).includes('Úklid starých faktur je jen za celou firmu'))
-  t = nastavitStranku({ pristup: { stav: 'odepren' } })
-  html = await otevrit()
+})
+await zkus('stránka: odepřeno', async () => {
+  const t = nastavitStranku({ pristup: { stav: 'odepren' } })
+  const html = await otevrit()
   ok('bez finance.read: žádné volání', t.volani.length === 0 && text(html).includes('Na tohle nemáte oprávnění'))
-  t = nastavitStranku({ pristup: { stav: 'pobocka_bez_firmy' } })
-  html = await otevrit('bernard-bar')
+})
+await zkus('stránka: pobočka bez přehledu firmy', async () => {
+  const t = nastavitStranku({ pristup: { stav: 'pobocka_bez_firmy' } })
+  const html = await otevrit('bernard-bar')
   ok('pobočka bez přehledu firmy: sdílená hláška, žádné volání', t.volani.length === 0 && html.includes('POBOČKA BEZ FIRMY'))
-  t = nastavitStranku({ brana: { stav: 'zavreno', duvod: 'probiha' } })
-  html = await otevrit()
+})
+await zkus('stránka: Faktury zavřené', async () => {
+  const t = nastavitStranku({ brana: { stav: 'zavreno', duvod: 'probiha' } })
+  const html = await otevrit()
   ok('Faktury zavřené (převod běží): hláška brány, žádné volání', t.volani.length === 0 && text(html).includes('Úklid faktur teď nejde'))
-  t = nastavitStranku({ odpoved: { data: null, error: { code: '57014', message: 'timeout' } } })
-  html = await otevrit()
+})
+await zkus('stránka: suchý běh selhal', async () => {
+  nastavitStranku({ odpoved: { data: null, error: { code: '57014', message: 'timeout' } } })
+  const html = await otevrit()
   ok('suchý běh selhal: věta a žádný formulář', text(html).includes('Suchý běh se nepodařilo načíst') && !html.includes('name="faktura"'))
 })
+
+// Odkaz z Plateb: stránka Plateb se tu nevykresluje (desítky závislostí),
+// proto jen zdroj — odkaz na úklid musí stát uvnitř podmínky na majitele.
+{
+  const platby = cist('app/[rozsah]/finance/platby/page.tsx')
+  const odkazy = [...platby.matchAll(/finance\/platby\/uklid/g)].length
+  ok(`Platby: odkaz na úklid jen pod podmínkou na majitele — naměřeno odkazů: ${odkazy}`,
+    odkazy === 1 && /\{pristup\.ctx\.jeMajitel \? \(\s*<Link href=\{`\/\$\{rozsah\}\/finance\/platby\/uklid`\}/.test(platby))
+}
 
 /* =====================================================================
  * 4. Akce
@@ -307,18 +337,24 @@ const formular = (pole) => {
 }
 
 console.log('\n== Akce „Označit jako zaplacené" ==')
-await zkus('akce', async () => {
-  const akce = await nactiModul('app/[rozsah]/finance/platby/uklid/akce.ts', STUBY_AKCE)
-  const pustit = async (f) => {
-    try {
-      await akce.oznacitUhrazenePodleBanky(f)
-      return '(bez přesměrování)'
-    } catch (e) {
-      return e?.adresa ?? `výjimka ${e instanceof Error ? e.message : e}`
-    }
+let akce = null
+await zkus('akce se přeloží a načte', async () => {
+  akce = await nactiModul('app/[rozsah]/finance/platby/uklid/akce.ts', STUBY_AKCE)
+})
+// Výjimka akce (ne přesměrování) se vrátí jako text „výjimka …" — kontrola
+// ji pak nepozná jako správnou adresu a spadne sama, ostatní běží dál.
+const pustit = async (f) => {
+  try {
+    if (!akce) throw new Error('akce se nenačetla')
+    await akce.oznacitUhrazenePodleBanky(f)
+    return '(bez přesměrování)'
+  } catch (e) {
+    return e?.adresa ?? `výjimka ${e instanceof Error ? e.message : e}`
   }
-  const DOBRY = [['rozsah', 'firma'], ['faktura', U(1)], ['faktura', U(2)], ['potvrzeny_pocet', '2']]
+}
+const DOBRY = [['rozsah', 'firma'], ['faktura', U(1)], ['faktura', U(2)], ['potvrzeny_pocet', '2']]
 
+await zkus('akce: scénáře', async () => {
   let t = nastavitAkci()
   let kam = await pustit(formular([...DOBRY, ['tenant', 'cizi-firma'], ['p_tenant', 'cizi-firma']]))
   ok(`majitel: právo finance.read za CELOU firmu — naměřeno: ${JSON.stringify(t.pristupy)}`,
@@ -327,6 +363,10 @@ await zkus('akce', async () => {
     JSON.stringify(t.volani) === JSON.stringify([['uklid_faktur_oznacit_uhrazene', { p_tenant: 'tenant-test', p_faktury: [U(1), U(2)], p_potvrzeny_pocet: 2 }]]))
   ok(`majitel: zpět s počtem označených, obnoví Platby i Faktury — naměřeno: ${kam} ${JSON.stringify(t.obnoveno)}`,
     kam === '/firma/finance/platby/uklid?oznaceno=2' && t.obnoveno.includes('/firma/finance/platby') && t.obnoveno.includes('/firma/finance/faktury'))
+  t = nastavitAkci()
+  kam = await pustit(formular([['rozsah', 'bernard-bar'], ['faktura', U(1)], ['potvrzeny_pocet', '1']]))
+  ok(`rozsah pobočky z formuláře: právo se stejně ptá za CELOU firmu — naměřeno: ${JSON.stringify(t.pristupy)}`,
+    JSON.stringify(t.pristupy) === JSON.stringify([['tenant-test', 'finance.read', 'firma']]))
 
   t = nastavitAkci({ pristup: { ...MAJITEL, ctx: { jeMajitel: false, permissions: ['finance.read', 'finance.manage', 'faktury.read', 'faktury.manage'] } } })
   kam = await pustit(formular(DOBRY))
