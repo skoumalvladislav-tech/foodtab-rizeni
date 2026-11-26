@@ -84,6 +84,14 @@ console.log('\n== Normalizace IČO a názvu: TS = databáze na sdílených pří
     .map((x) => normalizovatIcoDodavatele(x))
   ok(`IČO s pevnou mezerou, úzkou pevnou mezerou, BOM, tabulátorem i ideografickou mezerou → totéž IČO — naměřeno: ${mezery.join(' ')}`,
     mezery.every((x) => x === '12345679'))
+  // Celý výčet znak po znaku — i U+0085 a U+180E, které \s v JS nebere
+  // (návrat k /\s+/g by tu spadl, ač pevnou mezeru \s odřízne).
+  const vycet = [0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x20, 0x85, 0xa0, 0x1680, 0x180e, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000, 0xfeff]
+  for (let k = 0x2000; k <= 0x200a; k++) vycet.push(k)
+  const neodriznute = vycet.filter((k) => normalizovatIcoDodavatele('1234' + Z(k) + '5679') !== '12345679')
+    .map((k) => 'U+' + k.toString(16).padStart(4, '0'))
+  ok(`IČO: odřízne se každý znak výčtu mezer, i U+0085 a U+180E — neodříznuté: ${neodriznute.join(' ') || 'žádné'}`,
+    neodriznute.length === 0)
   ok('migrace odřezává z IČO tytéž mezery jako TS (BILE_ZNAKY je doslova v SQL, i pevná mezera U+00A0)',
     MIGRACE.includes(`regexp_replace(coalesce(p_ico, ''), '${BILE_ZNAKY}', '', 'g')`) && BILE_ZNAKY.includes('\\u00a0'))
 

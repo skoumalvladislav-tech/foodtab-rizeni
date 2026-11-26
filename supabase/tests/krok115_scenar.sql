@@ -335,6 +335,16 @@ select pg_temp.check('IČO s pevnou mezerou, úzkou pevnou mezerou, BOM, tabulá
   and app.dodavatel_normalizovat_ico(U&'CZ\202F12345679\FEFF') = '12345679'
   and app.dodavatel_normalizovat_ico(E'1234\t5679') = '12345679'
   and app.dodavatel_normalizovat_ico(U&'1234\30005679') = '12345679');
+-- Celý výčet znak po znaku (tytéž kódy jako v scripts/finance-kategorie.test.mjs).
+select pg_temp.check('IČO: odřízne se každý znak výčtu mezer, i U+0085 a U+180E — neodříznuté: '
+    || coalesce((select string_agg(to_hex(k), ' ' order by k)
+                   from unnest(array[9, 10, 11, 12, 13, 32, 133, 160, 5760, 6158, 8232, 8233, 8239, 8287, 12288, 65279]
+                               || array(select generate_series(8192, 8202))) as k
+                  where app.dodavatel_normalizovat_ico('1234' || chr(k) || '5679') is distinct from '12345679'), 'žádné'),
+  not exists (select 1
+                from unnest(array[9, 10, 11, 12, 13, 32, 133, 160, 5760, 6158, 8232, 8233, 8239, 8287, 12288, 65279]
+                            || array(select generate_series(8192, 8202))) as k
+               where app.dodavatel_normalizovat_ico('1234' || chr(k) || '5679') is distinct from '12345679'));
 
 select pg_temp.check('příklady názvů: aspoň 10 — naměřeno: ' || (select count(*) from k115_nazvy),
   (select count(*) from k115_nazvy) >= 10 and (select count(*) - count(nazev) from k115_nazvy) >= 2);
