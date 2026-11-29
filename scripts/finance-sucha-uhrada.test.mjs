@@ -13,14 +13,18 @@
  *     a páruje přes app.sparovat_platbu_s_fakturou;
  *   * kopie otisku faktur zkoušky 11 ve scénáři krok119 je přesně
  *     docs/hlaseni/finance-faze0-zkouska-11.sql; dotazy zkoušky 11 jen
- *     čtou a otisky počítají po vyjmenovaných sloupcích;
+ *     čtou, otisky počítají po vyjmenovaných sloupcích, seznamy sloupců
+ *     jsou přesně sloupce z migrací před Fází 0 a soubor si jako první
+ *     příkaz nastaví pásmo UTC;
+ *   * obě funkce majitele mají v bráně has_access na Faktury i Finance
+ *     za celou firmu (jen text — chování dnes shodit nejde, viz níž);
  *   * scripts/finance-sucha-uhrada.mjs: načtení exportu v různých
  *     podobách, odmítnutí cizího, exportu bez vybrané firmy a s jinou
  *     než jednou firmou, součty po měnách (prázdná zvlášť), hlášení,
  *     datum v pásmu firmy, příkazová řádka.
  */
 
-import { readFileSync, mkdtempSync, writeFileSync, existsSync, rmSync } from 'node:fs'
+import { readFileSync, readdirSync, mkdtempSync, writeFileSync, existsSync, rmSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import os from 'node:os'
 import path from 'node:path'
@@ -98,6 +102,90 @@ console.log('\n== Zkouška 11: dotazy PŘED a PO jen čtou, otisky po sloupcích
   const poSloupcich = (z11.match(/where e\.key = any\(s\.sloupce\)/g) ?? []).length
   ok(`zkouška 11: čtyři otisky po vyjmenovaných sloupcích, žádný concat_ws ani celý řádek — naměřeno: ${poSloupcich}`,
     poSloupcich === 4 && !/concat_ws/i.test(holy) && !/string_agg\(\s*[a-z_]+::text/i.test(holy))
+
+  // Pásmo: časové sloupce vypíše to_jsonb v pásmu sezení. PŘED a PO
+  // z oken s jiným pásmem by daly jiný md5 — soubor proto pásmo nastaví
+  // sám, a to PRVNÍM příkazem (dotazy před ním by běžely v pásmu okna).
+  const prikazy11 = z11.replace(/--[^\n]*/g, '').split(';').map((p) => p.trim()).filter(Boolean)
+  ok(`zkouška 11: první příkaz souboru nastaví pásmo UTC — naměřeno: ${(prikazy11[0] ?? '').slice(0, 40)}`,
+    /^set\s+time\s*zone\s+(to|=)\s+'UTC'$/i.test(prikazy11[0] ?? ''))
+}
+
+/* --- zkouška 11: seznamy sloupců = migrace před Fází 0 ----------------------- */
+
+// Sloupce, které tabulka měla v 88935dc (ostrá databáze před Fází 0):
+// create table plus add column, minus drop column, z migrací PŘED první
+// migrací Fáze 0. Porovnává se jako množina se seznamem v dotazu —
+// vynechaný sloupec (kdekoli, i poslední) i sloupec navíc kontrolu shodí.
+// Rozbor migrací se nesmí mýlit potichu: kdyby nějaký zápis nepoznal,
+// seznamy nesouhlasí a kontrola spadne (navíc jsou počty pevně podle
+// 88935dc).
+const PRVNI_MIGRACE_FAZE0 = '20261119100000'
+const SLOUPCU_V_88935DC = { faktury: 28, platby_faktury: 12, transakce: 18, kontakty: 15 }
+
+function sloupceZMigraci(tabulka) {
+  const sloupce = []
+  const soubory = readdirSync(path.join(KOREN, 'supabase/migrations'))
+    .filter((f) => f.endsWith('.sql') && f < PRVNI_MIGRACE_FAZE0).sort()
+  for (const f of soubory) {
+    const sql = bezKomentaruARetezcu(cist(`supabase/migrations/${f}`)).toLowerCase()
+    for (const m of sql.matchAll(new RegExp(`create\\s+table\\s+(?:if\\s+not\\s+exists\\s+)?public\\.${tabulka}\\s*\\(`, 'g'))) {
+      let hloubka = 1
+      let prvek = ''
+      const prvky = []
+      for (let i = m.index + m[0].length; i < sql.length; i++) {
+        const c = sql[i]
+        if (c === '(') hloubka++
+        if (c === ')' && --hloubka === 0) break
+        if (c === ',' && hloubka === 1) { prvky.push(prvek); prvek = '' } else prvek += c
+      }
+      prvky.push(prvek)
+      for (const p of prvky) {
+        const slovo = p.trim().split(/\s+/)[0]
+        if (slovo && !/^(constraint|primary|unique|check|foreign|exclude|like)$/.test(slovo)) sloupce.push(slovo)
+      }
+    }
+    for (const m of sql.matchAll(new RegExp(`alter\\s+table\\s+(?:if\\s+exists\\s+)?(?:only\\s+)?public\\.${tabulka}\\b([^;]*);`, 'g'))) {
+      for (const a of m[1].matchAll(/\badd\s+(?:column\s+)?(?:if\s+not\s+exists\s+)?([a-z_][a-z0-9_]*)/g)) {
+        if (!/^(constraint|primary|unique|check|foreign|exclude)$/.test(a[1])) sloupce.push(a[1])
+      }
+      for (const d of m[1].matchAll(/\bdrop\s+column\s+(?:if\s+exists\s+)?([a-z_][a-z0-9_]*)/g)) {
+        const i = sloupce.indexOf(d[1])
+        if (i >= 0) sloupce.splice(i, 1)
+      }
+      for (const r of m[1].matchAll(/\brename\s+(?:column\s+)?([a-z_][a-z0-9_]*)\s+to\s+([a-z_][a-z0-9_]*)/g)) {
+        const i = sloupce.indexOf(r[1])
+        if (i >= 0) sloupce[i] = r[2]
+      }
+    }
+  }
+  return sloupce
+}
+
+console.log('\n== Zkouška 11: seznamy sloupců = migrace před Fází 0 ==')
+{
+  const z11 = cist(ZKOUSKA11)
+  const seznamy = {}
+  let nepoznane = 0
+  for (const kus of z11.split('with s(sloupce) as (').slice(1)) {
+    const pole = kus.match(/array\[([^\]]*)\]::text\[\]/)
+    const tabulky = [...kus.matchAll(/c\.table_name = '(\w+)'/g)].map((m) => m[1])
+    if (!pole || !tabulky.length || tabulky.some((t) => t !== tabulky[0]) || seznamy[tabulky[0]]) { nepoznane++; continue }
+    seznamy[tabulky[0]] = [...pole[1].matchAll(/'(\w+)'/g)].map((m) => m[1])
+  }
+  ok(`zkouška 11: seznam sloupců právě u faktur, párování, pohybů a kontaktů — naměřeno: ${Object.keys(seznamy).sort().join(', ')}${nepoznane ? `, nepoznané ${nepoznane}` : ''}`,
+    nepoznane === 0 && Object.keys(seznamy).sort().join(',') === 'faktury,kontakty,platby_faktury,transakce')
+  for (const [tabulka, pocet] of Object.entries(SLOUPCU_V_88935DC)) {
+    const zMigraci = sloupceZMigraci(tabulka)
+    const seznam = seznamy[tabulka] ?? []
+    const chybi = zMigraci.filter((s) => !seznam.includes(s))
+    const navic = seznam.filter((s) => !zMigraci.includes(s))
+    const dvakrat = seznam.filter((s, i) => seznam.indexOf(s) !== i)
+    ok(`zkouška 11, ${tabulka}: seznam v dotazu je přesně ${pocet} sloupců z migrací před Fází 0 — naměřeno: z migrací ${zMigraci.length}, v seznamu ${seznam.length}`
+      + `${chybi.length ? `, chybí ${chybi.join(', ')}` : ''}${navic.length ? `, navíc ${navic.join(', ')}` : ''}${dvakrat.length ? `, dvakrát ${dvakrat.join(', ')}` : ''}`,
+      zMigraci.length === pocet && new Set(zMigraci).size === pocet && seznam.length === pocet
+        && chybi.length === 0 && navic.length === 0 && dvakrat.length === 0)
+  }
 }
 
 /* --- čtecí dotaz jen čte ---------------------------------------------------- */
@@ -142,6 +230,25 @@ console.log('\n== Migrace kroku 9: jen nové funkce ==')
   const telo = holy.slice(holy.search(/create\s+function\s+app\.uklid_faktur_oznacit_uhrazene/i))
   ok('hromadné označení páruje přes app.sparovat_platbu_s_fakturou, stav přímo nepíše',
     /perform\s+app\.sparovat_platbu_s_fakturou\(/i.test(telo) && !/update\s+public\.faktury/i.test(holy))
+  // Druhá linie místo RLS v obou funkcích pro majitele: has_access na
+  // Faktury I Finance za celou firmu (pobočka null). Pro majitele je dnes
+  // polovina finance.read totéž co faktury.read (obě práva jsou v modulu
+  // finance a majitel má v aktivním modulu všechna), takže ji krok119
+  // shodit nemůže. Po kroku 4 (app.smi_schvalit místo app.is_owner) je to
+  // ale jediné, co schvalovateli s finance.read jen na pobočce nedá pohyby
+  // celé firmy. Tahle kontrola hlídá JEN TEXT — ať polovina při slučování
+  // nebo úpravě nezmizí; chování po kroku 4 musí ověřit nová kontrola
+  // v krok119 (viz komentář v migraci u app.uklid_faktur_suchy_beh).
+  const bezKomentaru = sql.replace(/--[^\n]*/g, '')
+  for (const fce of ['uklid_faktur_suchy_beh', 'uklid_faktur_oznacit_uhrazene']) {
+    const zac = bezKomentaru.search(new RegExp(`create\\s+function\\s+app\\.${fce}\\s*\\(`, 'i'))
+    const a = zac < 0 ? -1 : bezKomentaru.indexOf('$$', zac)
+    const b = a < 0 ? -1 : bezKomentaru.indexOf('$$', a + 2)
+    const telo = a < 0 || b < 0 ? '' : bezKomentaru.slice(a, b)
+    ok(`app.${fce}: brána má has_access na faktury.read i finance.read za celou firmu, jen text — naměřeno: tělo ${telo.length} znaků`,
+      telo.length > 500
+        && /if\s+not\s+\(\s*coalesce\(app\.has_access\(p_tenant, 'faktury\.read', null\), false\)\s+and\s+coalesce\(app\.has_access\(p_tenant, 'finance\.read', null\), false\)\s*\)\s+then\s+raise\s+exception\s+'[^']+'\s+using\s+errcode\s*=\s*'insufficient_privilege'/i.test(telo))
+  }
   const otazky = [...sql.matchAll(/ROZHODNOUT \(otázka (\d+)\)/g)].map((m) => Number(m[1]))
   ok(`otázky v ROZHODNOUT jen z rozsahu 260–279 — naměřeno: ${otazky.join(', ')}`,
     otazky.length >= 3 && otazky.every((n) => n >= 260 && n <= 279))

@@ -256,7 +256,9 @@ revoke all on function app.uklid_faktur_suchy_beh_radky(uuid) from public, anon,
 -- ---------------------------------------------------------------------
 -- ROZHODNOUT (otázka 264): suchý běh vidí jen majitel — je to podklad
 -- pro hromadné označení, které smí jen on. PO KROKU 4: app.smi_schvalit
--- (a zvážit, jestli na čtení nestačí „Vidět přijaté faktury").
+-- (a zvážit, jestli na čtení nestačí „Vidět přijaté faktury" — ale
+-- i pak jen spolu s finance.read za celou firmu, viz níž: suchý běh
+-- ukazuje pohyby všech účtů firmy).
 --
 -- Uvnitř SECURITY DEFINER neplatí RLS, takže to, co by přihlášenému
 -- skryla, hlídá funkce sama: app.is_owner se na modul neptá, proto ještě
@@ -266,6 +268,18 @@ revoke all on function app.uklid_faktur_suchy_beh_radky(uuid) from public, anon,
 -- v modulu finance); rozejdou se až po kroku 4 u nemajitele s právem
 -- schvalovat. A jako u hromadného označení: Faktury musí být otevřené
 -- (převod dokončený).
+--
+-- Polovinu finance.read (tady i v app.uklid_faktur_oznacit_uhrazene)
+-- dnes žádný scénář shodit nemůže: majitel má v aktivním modulu všechna
+-- práva, takže bez ní dopadne každá kontrola stejně. Po kroku 4 je to
+-- ale JEDINÉ, co schvalovateli s finance.read jen na pobočce nedá pohyby
+-- firemního účtu a účtů ostatních poboček (uvnitř definer funkce RLS
+-- transakce_read neplatí a suchý běh pohyby po účtech nefiltruje).
+-- Text hlídá scripts/finance-sucha-uhrada.test.mjs. PO KROKU 4 přidat do
+-- krok119 schvalovatele, který není majitel, má faktury.read za celou
+-- firmu a finance.read jen na pobočce: suchý běh i označení musí skončit
+-- 42501. Rozbít smazáním poloviny finance.read — spadnout má právě ta
+-- kontrola.
 create function app.uklid_faktur_suchy_beh(p_tenant uuid)
 returns table (
   faktura                 uuid,

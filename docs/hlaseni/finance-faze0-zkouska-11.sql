@@ -10,7 +10,18 @@
 --     -f docs\hlaseni\finance-faze0-zkouska-11.sql -o C:\kopie\pred.txt
 --
 -- JEN ČTENÍ: žádný zápis, žádná funkce Fáze 0 — běží nad schématem
--- 88935dc (PŘED) i nad schématem po Fázi 0 (PO).
+-- 88935dc (PŘED) i nad schématem po Fázi 0 (PO). Jediný příkaz mimo
+-- select je `set timezone` hned na začátku: platí jen pro toto sezení.
+--
+-- ČASOVÉ PÁSMO: časové sloupce (prijato_kdy, zmeneno_kdy, created_at…)
+-- vypíše to_jsonb v pásmu sezení. PŘED puštěné z okna s jiným pásmem než
+-- PO (proměnná PGTZ, klient, který si pásmo nastaví podle Windows) by
+-- dalo jiný md5, i když se nic nezměnilo. Proto soubor pásmo nastaví
+-- sám, pevně na UTC — PŘED i PO pak počítají stejně, ať se pustí odkudkoli.
+--
+-- Seznamy sloupců (3.2, 3.4, 3.6, 3.7) hlídá scripts/finance-sucha-uhrada.test.mjs
+-- proti migracím před Fází 0: žádný sloupec z 88935dc nesmí chybět ani
+-- přebývat.
 --
 -- Otisky (md5) se počítají ze SLOUPCŮ, KTERÉ EXISTOVALY V 88935dc —
 -- vyjmenovaných jménem. Každý řádek jako JSON {sloupec: hodnota}: prázdná
@@ -32,6 +43,9 @@
 -- scripts/finance-sucha-uhrada.test.mjs. Celý soubor scénář pouští přes
 -- \ir, takže každý dotaz tady aspoň jednou proběhl.
 
+
+-- Pásmo pro otisky (viz ČASOVÉ PÁSMO výš) — musí být první příkaz.
+set timezone to 'UTC';
 
 -- 3.1 Faktury po firmě, stavu a měně (počet, součet, archiv, duplicity)
 select f.tenant_id, f.stav, f.mena, count(*) as pocet, sum(f.castka_haleru) as castka_haleru,

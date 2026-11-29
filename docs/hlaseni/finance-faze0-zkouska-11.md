@@ -103,7 +103,8 @@ kontrolovat výstup po každém řádku.)
 Všechny jen čtou a jsou v souboru
 [`docs/hlaseni/finance-faze0-zkouska-11.sql`](finance-faze0-zkouska-11.sql)
 (dotazy 3.1–3.7). Pustit **na kopii** před migracemi (PŘED) a po nich
-(PO), výstup uložit do dvou souborů a porovnat:
+(PO), výstup uložit do dvou souborů a porovnat. PŘED i PO pustit
+**týmž příkazem** níž (ne jednou z psql a podruhé z jiného programu):
 
 ```bat
 cd /d C:\Users\vladi\foodtab
@@ -112,6 +113,13 @@ rem … migrace (oddíl 2) …
 psql "%KOPIE%" -X -A -F "|" -v ON_ERROR_STOP=1 -f docs\hlaseni\finance-faze0-zkouska-11.sql -o C:\kopie\po.txt
 fc /n C:\kopie\pred.txt C:\kopie\po.txt
 ```
+
+**Časové pásmo.** Otisky obsahují i časy (`prijato_kdy`, `zmeneno_kdy`,
+`created_at`…) a ty se vypisují v pásmu sezení — PŘED z okna nastaveného
+na Prahu a PO z okna v UTC by daly jiný otisk, i když se nic nezměnilo.
+Soubor si proto prvním příkazem nastaví pásmo sám (`set timezone to
+'UTC'`; platí jen pro to jedno sezení a nic nezapisuje). Řádek `SET`,
+který k tomu psql vypíše, je v obou výstupech stejný.
 
 Co dotazy dělají:
 
@@ -154,7 +162,10 @@ select (select count(*) from public.transakce_potvrzeni_banky) as potvrzeni_bank
 Po migracích jde na kopii pustit i suchý běh kroku 9
 (`docs/hlaseni/finance-sucha-uhrada.sql`, BLOK 1 a BLOK 2 — s vybranou
 firmou, viz hlavička souboru) a zkoušku 10 zopakovat nad skutečnými daty:
-otisky 3.2, 3.4 a 3.6 před suchým během a po něm musí dát totéž.
+otisky 3.2, 3.4 a 3.6 před suchým během a po něm musí dát totéž. I tady
+otisky brát z celého souboru `finance-faze0-zkouska-11.sql` puštěného
+příkazem výš (ne jednotlivé dotazy zkopírované do jiného programu —
+přišly by o nastavení pásma).
 
 ---
 

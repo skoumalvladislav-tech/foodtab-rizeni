@@ -46,9 +46,10 @@
 --      splatnosti, ruční kontrola, duplicita, upomínka, dobropis) po
 --      hromadném označení beze změny;
 --   8. zkouška 11, postup docs/hlaseni/finance-faze0-zkouska-11.sql:
---      otisk faktur (kopie mezi značkami) má všechny sloupce z 88935dc,
---      nový sloupec ho nezmění, změna starého sloupce i posun prázdné
---      hodnoty ano; celý soubor projde přes \ir.
+--      otisk faktur (kopie mezi značkami) má všechny sloupce z 88935dc —
+--      přesně 28, pořadí 1 až 28, žádný nevynechá ani poslední —, nový
+--      sloupec ho nezmění, změna starého sloupce i posun prázdné hodnoty
+--      ano; celý soubor projde přes \ir a nastaví si pásmo UTC sám.
 --
 -- Co tu NEJDE rozbít: opakované hledání jisté platby pod zámky
 -- a advisory zámky v hromadném označení chrání proti souběhu dvou
@@ -1045,21 +1046,26 @@ select pg_temp.check('zkouška 11: živé tvary faktur — prázdná měna, čá
 -- a nesmí se změnit jen proto, že Fáze 0 přidala sloupec. Spouště faktur
 -- se při zkoušce vypnou (session_replication_role): jinak by úprava
 -- přepsala i zmeneno_kdy a otisk by se změnil, ať počítá cokoli.
--- Seznam sloupců z 88935dc nesmí žádný vynechat: sloupce mimo seznam
--- (navic) smějí být jen ty, které přibyly PO všech sloupcích seznamu —
--- tedy sloupce Fáze 0 (krok 2 stav_pred_uhradou a cokoli, co přidají
--- další kroky; jejich jména tu schválně nejsou, ať kontrola nezávisí na
--- souběžných větvích). Vynechaný starý sloupec má nižší pořadí (attnum)
--- než poslední sloupec seznamu a kontrolu shodí.
+-- Seznam sloupců je pevně podle 88935dc: faktury tehdy měly přesně 28
+-- sloupců a byly to sloupce 1–28 tabulky (create table v 20261018100000,
+-- do 88935dc žádný add ani drop column). Sloupce Fáze 0 mají pořadí
+-- (attnum) nad 28 — krok 2 stav_pred_uhradou a cokoli, co přidají další
+-- kroky; jejich jména tu schválně nejsou, ať kontrola nezávisí na
+-- souběžných větvích. Seznam tedy musí mít 28 sloupců a mezi sloupci
+-- mimo seznam (navic) nesmí být žádný s pořadím 1–28 — to chytí
+-- vynechaný sloupec kdekoli, i POSLEDNÍ (zmeneno_kdy). Seznam se počítá
+-- z výstupu kopie: sloupce tabulky bez navic (chybí-li 0, je to právě
+-- seznam). Totéž pro párování, pohyby a kontakty hlídá proti migracím
+-- před Fází 0 scripts/finance-sucha-uhrada.test.mjs.
 select z.chybi_sloupcu as z11_chybi, z.navic as z11_navic, z.otisk as z11_zaklad from pg_temp.k119_z11_faktury() z \gset
-select coalesce((select min(a.attnum) from pg_attribute a
-                  where a.attrelid = 'public.faktury'::regclass and a.attnum > 0 and not a.attisdropped
-                    and a.attname::text = any(string_to_array(:'z11_navic', ', '))), 32767)
-       > (select max(a.attnum) from pg_attribute a
-           where a.attrelid = 'public.faktury'::regclass and a.attnum > 0 and not a.attisdropped
-             and a.attname::text <> all(string_to_array(:'z11_navic', ', '))) as z11_navic_az_po \gset
-select pg_temp.check('zkouška 11, otisk faktur: všechny sloupce z 88935dc jsou na místě a seznam žádný nevynechal — naměřeno: chybí ' || :'z11_chybi' || ', navíc: ' || :'z11_navic' || ', navíc až po seznamu: ' || :'z11_navic_az_po',
-  :'z11_chybi' = '0' and :'z11_navic' like '%stav_pred_uhradou%' and :'z11_navic_az_po');
+select (select count(*) from pg_attribute a
+         where a.attrelid = 'public.faktury'::regclass and a.attnum > 0 and not a.attisdropped)
+       - coalesce(cardinality(string_to_array(nullif(:'z11_navic', ''), ', ')), 0) as z11_v_seznamu,
+       coalesce((select string_agg(a.attname::text, ', ' order by a.attnum) from pg_attribute a
+                  where a.attrelid = 'public.faktury'::regclass and a.attnum between 1 and 28 and not a.attisdropped
+                    and a.attname::text = any(string_to_array(:'z11_navic', ', '))), '') as z11_vynechane \gset
+select pg_temp.check('zkouška 11, otisk faktur: všechny sloupce z 88935dc jsou na místě a seznam žádný nevynechal — naměřeno: chybí ' || :'z11_chybi' || ', v seznamu ' || :'z11_v_seznamu' || ' sloupců, vynechané z pořadí 1 až 28: ' || coalesce(nullif(:'z11_vynechane', ''), 'žádný') || ', navíc: ' || :'z11_navic',
+  :'z11_chybi' = '0' and :'z11_v_seznamu' = '28' and :'z11_vynechane' = '' and :'z11_navic' like '%stav_pred_uhradou%');
 
 begin;
 alter table public.faktury add column k119_novy_sloupec text not null default 'nový';
@@ -1086,7 +1092,17 @@ select pg_temp.check('zkouška 11, otisk faktur: posun hodnoty z duzp do prázdn
   :'z11_posun_pred' = 'true' and :'z11_posun' <> :'z11_zaklad');
 
 -- Celý soubor zkoušky 11, jak ho pustí majitel na kopii (jen čtení).
+-- Soubor si pásmo nastaví sám na UTC (otisky časových sloupců by jinak
+-- závisely na pásmu sezení), proto se pouští ze sezení s JINÝM pásmem.
+-- Po něm se pásmo vrátí, jak bylo: runner PGlite jede všechny scénáře
+-- jedním spojením a pásmo by se přeneslo do dalších.
+select current_setting('TimeZone', true) as z11_pasmo_pred \gset
+set timezone = 'Europe/Prague';
 \ir ../../docs/hlaseni/finance-faze0-zkouska-11.sql
+select current_setting('TimeZone', true) as z11_pasmo_po \gset
+set timezone = :'z11_pasmo_pred';
+select pg_temp.check('zkouška 11: soubor si sám nastaví pásmo UTC, i ze sezení s jiným pásmem — naměřeno: ' || :'z11_pasmo_po',
+  :'z11_pasmo_po' = 'UTC');
 
 \echo ''
 \echo '== KROK 119 HOTOV ========================================'
