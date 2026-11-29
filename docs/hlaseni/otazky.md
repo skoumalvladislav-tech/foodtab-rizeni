@@ -2135,3 +2135,122 @@ nikdo).
 - **Když to má být jinak:** upozornění v aplikaci by šlo po vzoru
   výpadku Choice (PR #178, spoušť na stavu napojení) — nová migrace
   a texty v `lib/upozorneni-text.ts`.
+
+## 290. Zálohy v nákladech: počítat „to větší z vyděláno a zálohy“?
+
+> **ROZHODNUTÍ ŠÉFÍKA (29. 11.): „pravidlo 290 platí."** Náklad na
+> člověka za měsíc = to větší z vyděláno a zálohy (`lib/naklady-lidi.ts`,
+> Finance → Náklady práce a Výdělky → Náklady na lidi). Bez migrace.
+
+**Vzniklo:** 29. 11. 2026, návrh rozdělení Docházky
+(`docs/dochazka-menu-navrh.md`, oddíl 3). Zadání: zálohy vedení se
+počítají do celkových nákladů, stejně jako zálohy zaměstnanců.
+
+- **Teď:** Finance → Přehled → Náklady práce sčítá jen *vydělané* mzdy
+  (docházka × sazba). Kdo nemá sazbu nebo nepíchá (typicky majitel
+  a vedení), má vyděláno 0 a jeho zálohy nejsou v nákladech nikde.
+- **Návrh:** náklad na člověka za měsíc = **to větší** z vyděláno
+  a zálohy. U zaměstnance se sazbou zůstane vyděláno (záloha je kus
+  mzdy, nepočítá se dvakrát), u majitele a vedení bez sazby jejich
+  zálohy. Nikde se nemusí označovat, kdo je vedení.
+- **Slabé místo:** kdo si vybere víc, než vydělal, a přeplatek se mu
+  strhne příští měsíc, toho náklad za oba měsíce vyjde vyšší
+  o přeplatek.
+- **Když to má být jinak:** „vyděláno + zálohy jen u lidí, kteří
+  v měsíci nemají žádnou sazbu“. Je to účetně čistší, ale vedoucí se
+  sazbou, který nepíchá, by měl náklad 0 i se zálohou. Obojí je jedna
+  funkce v `lib/`, bez migrace.
+
+## 291. Bere si majitel zálohy přes Foodtab?
+
+> **ROZHODNUTÍ ŠÉFÍKA (29. 11.): „beru si zálohy přes foodtab."**
+> Výjimka „ne majitel“ se ruší migrací
+> `20261201110000_zaloha_i_majiteli.sql` (scénář krok131, krok57 oddíl e
+> upravený). Majitel bez pobočky se nabízí na každé pobočce firmy jako
+> ostatní lidé „celé firmy“. **Do ostré databáze až po `db push` na
+> pokyn.**
+
+**Vzniklo:** 29. 11. 2026, tamtéž (oddíl 1, „Zálohy v nákladech dnes“).
+
+- **Teď:** majitel **bez domovské pobočky** se v nabídce „Komu“ u záloh
+  nenabízí. V databázi je to napsané výslovně (`app.patri_k_zaloze`,
+  migrace 20260924120000): „zálohu si nebere a v nabídce každé pobočky
+  by jen překážel“. Nabídne se jen tehdy, když má domovskou pobočku
+  nebo na pobočce směnu. Ostatní vedoucí bez pobočky se nabízejí.
+  Záloha navíc potřebuje zaměstnanecký záznam. Majitel bez něj si
+  zálohu zapsat nemůže vůbec.
+- **Otázka:** „moje zálohy“ ze zadání = máte zaměstnanecký záznam
+  s domovskou pobočkou (pak se nic měnit nemusí), nebo se má výjimka
+  „ne majitel“ zrušit (malá migrace, `db push` jen na pokyn)?
+
+## 292. Majitel a vedení bez domovské pobočky v nákladech pobočky
+
+> **ROZHODNUTÍ ŠÉFÍKA (29. 11.): „292 ano."** Zůstává, jak je: kdo nemá
+> domovskou pobočku, je v nákladech jen v pohledu Celá firma.
+
+**Vzniklo:** 29. 11. 2026, tamtéž (oddíl 3).
+
+- **Teď a v návrhu:** mzdy i zálohy se na pobočce počítají podle
+  **domovské pobočky** člověka (`vydelky_prehled`). Kdo ji nemá
+  (typicky majitel), je v nákladech jen v pohledu **Celá firma**.
+- **Když to má být jinak:** zálohy lidí bez domovské pobočky připsat
+  pobočce, **na které se vydaly** (záloha ji má zapsanou). Chce to
+  novou databázovou funkci (migrace) a rozdělení mzdy podle místa
+  práce by pak přirozeně přišlo na řadu taky (stará otázka u Výdělků
+  po dnech, bod C migrace 20260925130000).
+
+## 293. Přehled po lidech s hodinami za měsíc (fáze 2, migrace)
+
+> **ROZHODNUTÍ ŠÉFÍKA (29. 11.): „293 ano."** Fáze 2 je hotová ve větvi
+> `dochazka-menu-rozdeleni`: `public.dochazka_po_lidech`
+> (`20261201100000_dochazka_po_lidech.sql`, scénář krok130). Do `db push`
+> ukazuje obrazovka seznam lidí bez hodin a s poznámkou, že hodiny
+> přibudou po nasazení databáze.
+
+**Vzniklo:** 29. 11. 2026, tamtéž (oddíl 4, bod 8).
+
+- **Návrh fáze 1 (bez migrace):** Zaměstnanci → Docházka ukáže „Teď
+  v práci“, „Neukončené“ a lidi s odkazem na jejich docházku po dnech.
+  Hodiny za měsíc u každého člověka v seznamu ještě nebudou.
+- **Fáze 2:** nová funkce `public.dochazka_po_lidech` (odpracováno,
+  počet dní, neukončené a „teď v práci“ za měsíc u každého člověka).
+  Musí být v databázi, protože vedoucí s docházkou, ale bez Rozpisu
+  směn, seznam zaměstnanců přímo nepřečte. Hodiny se navíc mají počítat
+  stejně jako ve mzdě. `db push` jen na pokyn.
+- **Otázka:** dělat fázi 2 hned po fázi 1, nebo počkat, jestli seznam
+  s odkazy stačí?
+
+## 294. Zaměstnanci na telefonu pod „Více“?
+
+> **ROZHODNUTÍ ŠÉFÍKA (29. 11.): „294 místo vzkazů."** Zaměstnanci stojí
+> v menu před Vzkazy a úkoly, takže kdo je vidí (docházka, mzdy nebo
+> zálohy ostatních), má je na telefonu ve spodní liště místo Vzkazů.
+> Vzkazy jsou pro něj pod „Více“. Ostatním lišta zůstává.
+
+**Vzniklo:** 29. 11. 2026, tamtéž (oddíl 2).
+
+- **Návrh:** spodní lišta zůstává Dnes · Směny · Docházka · Vzkazy.
+  Bere první čtyři položky, takže Zaměstnanci stojí v menu až za
+  Vzkazy a úkoly a na telefonu jsou pod „Více“ (o ťuknutí dál).
+- **Když to má být jinak:** pro vedení dát Zaměstnance do lišty místo
+  Vzkazů. To by ale vedení schovalo Vzkazy, které potřebuje každý den
+  (proto se Vzkazy do lišty 8. 9. dostaly).
+
+## 295. Moje zálohy při volbě firmy „neukazovat“
+
+> **ROZHODNUTÍ ŠÉFÍKA (29. 11.): „295 ne."** Čteno jako „ne jinak“: záložka
+> Moje zálohy zůstává vždycky, při „neukazovat“ ukáže jen zálohy
+> k potvrzení a větu, že přehled firma neukazuje. Kdyby „ne“ mělo
+> znamenat „záložku při neukazovat schovat“, je to malá úprava
+> v `app/[rozsah]/dochazka/zalozky-prava.ts` (přečíst volbu firmy)
+> a vrátit zálohy k potvrzení na Moje docházku. Bez migrace.
+
+**Vzniklo:** 29. 11. 2026, tamtéž (oddíl 2, Moje docházka → Zálohy).
+
+- **Návrh:** záložka Moje zálohy se kreslí vždycky. Zálohy k potvrzení
+  ukazuje vždy (potvrdit převzetí musí jít), ale součty, zálohy po
+  dnech a „zbývá k výplatě“ jen podle volby firmy (nastavení na
+  stránce Záloh: odečítat / jen ukázat / neukazovat), stejně jako
+  dnes dlaždice a Můj účet.
+- **Když to má být jinak:** při „neukazovat“ záložku úplně schovat
+  a zálohy k potvrzení nechat na Moje docházce, kde jsou dnes.

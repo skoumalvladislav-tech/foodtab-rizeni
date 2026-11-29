@@ -37,6 +37,9 @@ import { getServerSupabase } from '@/lib/supabase/server'
  */
 const adresaZaloh = (rozsah: string) => `/${rozsah}/dochazka/zalohy`
 
+/** Moje docházka → Zálohy: tam je karta se zálohami k potvrzení. */
+const adresaMychZaloh = (rozsah: string) => `/${rozsah}/dochazka/moje-zalohy`
+
 /** Co bylo ve formuláři — po chybě se vrátí do polí, ať se nepíše znovu. */
 export type HodnotyZalohy = { zamestnanec: string; castka: string; poznamka: string }
 
@@ -208,7 +211,8 @@ export async function stornovatZalohu(formData: FormData): Promise<void> {
 /**
  * Příjemce potvrdí ve svém telefonu, že zálohu dostal (25. 9. 2026).
  *
- * Volá se z karty na Docházce. ČÍ záloha to je, rozhoduje databáze
+ * Volá se z karty v Moje docházka → Zálohy (do 29. 11. 2026 byla na
+ * Docházce, docs/dochazka-menu-navrh.md). ČÍ záloha to je, rozhoduje databáze
  * (`potvrdit_moji_zalohu`: jen vlastní, nepotvrzená, nestornovaná, téhle
  * firmy) — id z formuláře je jen návrh. Kdo si ho podvrhne, dostane
  * od databáze „Takovou zálohu tu nemáte". Tady se hlídá jen, že je
@@ -233,7 +237,7 @@ export async function potvrditMojiZalohu(formData: FormData): Promise<void> {
   const scope = ctx ? bezpecnyRozsah(ctx, rozsah) : null
   if (!scope?.branchSlug) redirect('/')
 
-  const zpet = `/${scope.branchSlug}/dochazka`
+  const zpet = adresaMychZaloh(scope.branchSlug)
   if (!zaloha) redirect(zpet)
 
   const supabase = await getServerSupabase()

@@ -142,12 +142,43 @@ export const NABIDKA: Polozka[] = [
   // za sebe, stejně jako Docházku.
   { segment: 'dnes', nazev: 'Dnes', kratky: 'Dnes', modul: 'provoz', pravo: null, hotovo: true, ikona: 'hodiny' },
   { segment: 'smeny', nazev: 'Rozpis směn', kratky: 'Směny', modul: 'provoz', pravo: 'shifts.read', hotovo: true, ikona: 'kalendar' },
-  // Docházka nese od 24. 9. i záložky Výdělky a Zálohy (dochazka/zalozky.tsx).
-  // `jenPobocka` schválně NEMÁ: majitel pracuje hlavně na /firma (domovskou
-  // pobočku obvykle nemá) a výdělky i zálohy tam dávají smysl jako souhrn
-  // firmy. S tím příznakem by ho přepínač rozsahu z Docházky na firmu
-  // odvedl jinam a k výdělkům by se na firemní úrovni nedostal.
-  { segment: 'dochazka', nazev: 'Docházka', kratky: 'Docházka', modul: 'provoz', pravo: null, hotovo: true, ikona: 'hodiny' },
+  // MOJE DOCHÁZKA A ZAMĚSTNANCI (29. 11. 2026, docs/dochazka-menu-navrh.md).
+  //
+  // Do 29. 11. tu stála jedna položka „Docházka“ se záložkami Docházka ·
+  // Můj účet · Výdělky · Zálohy a stránka Docházka míchala mě a ostatní
+  // (přehled pobočky, ruční zápis za druhé, moje píchačka, můj výdělek).
+  // Zadání majitele: „rozdělit to na zaměstnance a na sebe“. Teď:
+  //
+  //   Moje docházka   pravo null — píchačka, můj výdělek, moje zálohy;
+  //                   každý sám za sebe, jako dřív Docházka
+  //   Zaměstnanci     kdo vidí docházku, mzdy NEBO zálohy ostatních;
+  //                   záložky uvnitř podle práva (dochazka/zalozky-prava.ts)
+  //
+  // Adresa /dochazka zůstává Moje docházce: vede na ni QR z tabletu
+  // (lib/qr-kiosek.ts hlídá tvar /<pobočka>/dochazka). Zaměstnanci bydlí
+  // na /dochazka/lide, /dochazka/vydelky, /dochazka/zalohy a
+  // /dochazka/clovek/<id> — `dalsiSegmenty` drží zvýraznění (vyhrává
+  // nejdelší shoda, takže /dochazka/lide není Moje docházka).
+  //
+  // `jenPobocka` schválně NEMÁ ani jedna: majitel pracuje hlavně na /firma
+  // (domovskou pobočku obvykle nemá) a výdělky, zálohy i „kdo je teď
+  // v práci“ tam dávají smysl jako souhrn firmy.
+  { segment: 'dochazka', nazev: 'Moje docházka', kratky: 'Docházka', modul: 'provoz', pravo: null, hotovo: true, ikona: 'hodiny' },
+  // PŘED Vzkazy schválně (otázka 294, majitel 29. 11.: „místo vzkazů“):
+  // spodní lišta bere první čtyři viditelné položky, takže kdo Zaměstnance
+  // vidí, má v liště Dnes · Směny · Docházka · Zaměstnanci a Vzkazy pod
+  // „Více“. Řadový člověk Zaměstnance nevidí a lišta mu zůstává
+  // Dnes · Směny · Docházka · Vzkazy.
+  {
+    segment: 'dochazka/lide',
+    nazev: 'Zaměstnanci',
+    kratky: 'Zaměstnanci',
+    modul: 'provoz',
+    pravo: ['attendance.read', 'payroll.read', 'advances.manage'],
+    hotovo: true,
+    ikona: 'lide',
+    dalsiSegmenty: ['dochazka/vydelky', 'dochazka/zalohy', 'dochazka/clovek'],
+  },
   // VZKAZY A ÚKOLY: jedna polozka, uvnitr ctyri zalozky.
   //
   // Do 22. 9. 2026 tu stály DVĚ položky — „Provozní centrum“ (vzkazy,
@@ -195,7 +226,8 @@ export const NABIDKA: Polozka[] = [
   { segment: 'receptury', nazev: 'Receptury', kratky: 'Recepty', modul: 'provoz', pravo: 'recipes.read', hotovo: true, ikona: 'kniha' },
   // Rezervace a kalendář akcí (Šéfík 25. 10. 2026, docs/rezervace-navrh.md).
   // Až ZA Vzkazy a úkoly schválně: spodní lišta bere první čtyři položky
-  // a ty mají zůstat Dnes / Směny / Docházka / Vzkazy. Číst stačí, zapisovat
+  // a ty mají zůstat Dnes / Směny / Docházka / Vzkazy (u vedení Zaměstnanci
+  // místo Vzkazů, otázka 294). Číst stačí, zapisovat
   // chce `rezervace.manage` — o to se stará obrazovka, ne tahle řádka.
   { segment: 'rezervace', nazev: 'Rezervace a akce', kratky: 'Rezervace', modul: 'provoz', pravo: ['rezervace.read', 'rezervace.manage'], hotovo: true, ikona: 'rezervace' },
   { segment: 'listky', nazev: 'Jídelní lístky', kratky: 'Lístky', modul: 'provoz', pravo: 'menus.read', hotovo: false, ikona: 'kniha' },

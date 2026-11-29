@@ -1405,10 +1405,11 @@ console.log('\n== Jiné platby: položku pustí kterékoli právo agendy ==')
 
   const polozka = nabidka.NABIDKA.find((p) => p.segment === SEG)
   ok('položka Jiné platby má právě PRAVA_CTENI_JINYCH_PLATEB', JSON.stringify(polozka?.pravo) === JSON.stringify(PRAVA_CTENI_JINYCH_PLATEB))
-  // Seznam práv mají jen Jiné platby a Rezervace (čtení NEBO zápis);
-  // každá další položka se seznamem sem musí přibýt vědomě.
+  // Seznam práv mají jen Jiné platby, Rezervace (čtení NEBO zápis)
+  // a Zaměstnanci (docházka, výdělky NEBO zálohy ostatních); každá další
+  // položka se seznamem sem musí přibýt vědomě.
   ok('ostatní položky beze změny: jedno právo nebo null',
-    [...nabidka.NABIDKA, ...nabidka.NASTAVENI].filter((p) => p.segment !== SEG && p.segment !== 'rezervace').every((p) => p.pravo === null || typeof p.pravo === 'string'))
+    [...nabidka.NABIDKA, ...nabidka.NASTAVENI].filter((p) => p.segment !== SEG && p.segment !== 'rezervace' && p.segment !== 'dochazka/lide').every((p) => p.pravo === null || typeof p.pravo === 'string'))
 
   // Rezervace a akce (25. 10. 2026): vidí je, kdo čte, i kdo jen zapisuje.
   const REZ = 'rezervace'
@@ -1420,6 +1421,31 @@ console.log('\n== Jiné platby: položku pustí kterékoli právo agendy ==')
   const sRezervacemi = await nabidkaS(['shifts.read', 'communication.read', 'tasks.read', 'rezervace.read'])
   ok('Rezervace nevytlačí Vzkazy z první čtyřky (spodní lišta)',
     sRezervacemi.slice(0, 4).includes('vzkazy-a-ukoly') && !sRezervacemi.slice(0, 4).includes(REZ))
+
+  /*
+    Zaměstnanci (29. 11. 2026, rozdělení Docházky): položku pustí kterékoli
+    ze tří práv nad ostatními — stejná, podle kterých stránka kreslí
+    záložky Docházka · Výdělky · Zálohy (zalozky-prava.ts). Kdo nemá
+    žádné, Zaměstnance nevidí a ve spodní liště mu zůstanou Vzkazy.
+    Kdo je vidí, má je v liště MÍSTO Vzkazů (otázka 294).
+  */
+  const ZAM = 'dochazka/lide'
+  const RADOVY = ['shifts.read', 'communication.read', 'tasks.read']
+  ok('položka Zaměstnanci má právě tři práva nad ostatními',
+    JSON.stringify(nabidka.NABIDKA.find((p) => p.segment === ZAM)?.pravo) === JSON.stringify(['attendance.read', 'payroll.read', 'advances.manage']))
+  for (const pravo of ['attendance.read', 'payroll.read', 'advances.manage']) {
+    const s = await nabidkaS([...RADOVY, pravo])
+    ok(`jen ${pravo} → Zaměstnanci v liště místo Vzkazů`,
+      s.slice(0, 4).join(' · ') === 'dnes · smeny · dochazka · dochazka/lide' && s.includes('vzkazy-a-ukoly'))
+  }
+  const radovy = await nabidkaS(RADOVY)
+  ok('řadový člověk Zaměstnance nevidí a v liště má Vzkazy',
+    !radovy.includes(ZAM) && radovy.slice(0, 4).join(' · ') === 'dnes · smeny · dochazka · vzkazy-a-ukoly')
+  ok('… a Moje docházku má dál (bez práva, každý)', radovy.includes('dochazka'))
+  // Jiné právo docházky (zápis vlastní, oprava) Zaměstnance nepustí —
+  // jen čtení ostatních. attendance.manage bez attendance.read nemá
+  // na stránce Zaměstnanci žádnou záložku.
+  ok('attendance.manage samo Zaměstnance nepustí', !(await nabidkaS([...RADOVY, 'attendance.manage'])).includes(ZAM))
 
   // Prázdný seznam práv nesmí pustit nikoho — ani majitele se všemi právy.
   nabidka.NABIDKA.push({ segment: 'zkouska-prazdna-prava', nazev: 'Zkouška', kratky: 'Zkouška', modul: 'finance', pravo: [], hotovo: true, ikona: 'mince' })

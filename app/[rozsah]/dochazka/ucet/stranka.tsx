@@ -1,50 +1,57 @@
 import { redirect } from "next/navigation";
+import type { ReactNode } from "react";
 
 import { getContext, getUser } from "@/lib/authz";
 import { bezpecnyRozsah, getCurrentTenantId } from "@/lib/firma";
 import { provozniDen } from "@/lib/provozni-den";
 import { DotazSelhal, funkceNeexistuje } from "@/lib/supabase/dotaz";
 import { getServerSupabase } from "@/lib/supabase/server";
-import { naRadekUseku, seskupitPoDnech, type RadekUseku } from "@/lib/useky-dochazky";
+import { platnyMesic, posunMesic } from "@/lib/useky-dochazky";
 import Sdeleni from "@/app/sdeleni";
 import Nadpis from "../../nadpis";
 import DochazkaZalozky from "../zalozky";
 import zalozkyDochazky from "../zalozky-prava";
-import UcetZamestnance, { type ObdobiUctu, type RadekUctu, type Zobrazeni } from "./ucet";
-
-export const dynamic = "force-dynamic";
+import { potvrditMojiZalohu } from "../zalohy/akce";
+import ZalohyKPotvrzeni, { HlaskaPotvrzeniZalohy, type ZalohaKPotvrzeni } from "../zalohy-k-potvrzeni";
+import UcetZamestnance, { type ObdobiUctu, type RadekUctu, type RezimUctu, type Zobrazeni } from "./ucet";
 
 /**
- * Můj účet — záložka Docházky (24. 9. 2026 večer).
+ * Moje docházka → Výdělek a Moje docházka → Zálohy (29. 11. 2026).
  *
- * Zadání majitele: „zaměstnanec ať má možnost vidět svůj výdělek
- * a odebrané zálohy, to bych zahrnul do sekce docházka. dal bych tam
- * přehled pracovního účtu.“
+ * Do 29. 11. jedna záložka Můj účet (`/dochazka/ucet`, teď přesměrování
+ * v next.config.ts) a vedle ní dlaždice výdělku a zálohy k potvrzení na
+ * Docházce. Zadání majitele: „oddělit od sebe výdělky, docházku a
+ * zálohy, a to zvlášť pro mě a zvlášť pro zaměstnance“
+ * (docs/dochazka-menu-navrh.md, oddíl 2).
  *
- * Pracovní účet za měsíc po provozních dnech: odpracováno, hrubý
- * výdělek, zálohy a průběžný zůstatek. Počítá databáze
- * (`public.muj_pracovni_ucet` — rozklad téže mzdy jako dlaždice na
- * Docházce), sem chodí hotová čísla.
+ * Obě záložky stojí na téže databázové funkci `public.muj_pracovni_ucet`
+ * (pracovní účet za měsíc po provozních dnech) — jen každá ukáže jinou
+ * půlku. Proto jedno místo, které data načte, a dvě tenké stránky.
  *
  * PRÁVO: žádné. Na vlastní mzdu má právo každý, kdo je propojený se
  * zaměstnancem (zadání mezd, oddíl 4). Funkce nemá parametr
  * zaměstnance — kdo je „já“, říká přihlášení, ne adresa. Rozsah z adresy
  * rozhoduje jen o tom, pod jakou hlavičkou se stránka ukáže; účet je
- * vždycky za celou firmu (zálohy ze všech poboček), stejně jako dlaždice.
+ * vždycky za celou firmu (zálohy ze všech poboček).
  *
  * Výdělky a zálohy jsou mzdová data: nikdy do jazykového modelu
  * (pravidlo 8).
  */
-export default async function MujUcet({
-  params,
-  searchParams,
+export default async function StrankaUctu({
+  rozsah,
+  rezim,
+  mesicParam,
+  vysledekZalohy,
+  duvodZalohy,
 }: {
-  params: Promise<{ rozsah: string }>;
-  searchParams: Promise<{ mesic?: string }>;
+  rozsah: string;
+  rezim: RezimUctu;
+  mesicParam?: string;
+  /** Moje zálohy: výsledek potvrzení v telefonu (`?zaloha=`, `?duvod=`). */
+  vysledekZalohy?: string;
+  duvodZalohy?: string;
 }) {
-  const { rozsah } = await params;
-  const { mesic: mesicParam } = await searchParams;
-
+  // --- 1. Přístup: přihlášený člen firmy, rozsah z adresy ověřený. ---
   const user = await getUser();
   if (!user) redirect("/prihlaseni");
 
@@ -79,18 +86,20 @@ export default async function MujUcet({
   }
 
   const mesicZAdresy = platnyMesic(mesicParam);
+  const aktivni = rezim === "vydelek" ? "muj-vydelek" : "moje-zalohy";
   const zalozky = (
     <DochazkaZalozky
       rozsah={rozsah}
-      aktivni="ucet"
+      aktivni={aktivni}
       viditelne={await zalozkyDochazky(tenantId, scope.branchId)}
       mesic={mesicZAdresy}
     />
   );
+  const hlavicka = <Hlavicka rezim={rezim} />;
 
   const supabase = await getServerSupabase();
 
-  // Tentýž dotaz jako Docházka: bez záznamu není čí účet ukázat.
+  // Tentýž dotaz jako Moje docházka: bez záznamu není čí účet ukázat.
   const { data: zaznamy, error: chybaZaznamy } = await supabase
     .from("employees")
     .select("id, branch_id")
@@ -104,7 +113,7 @@ export default async function MujUcet({
   if (!ja) {
     return (
       <>
-        <Hlavicka />
+        {hlavicka}
         <div style={obal}>
           {zalozky}
           <p style={ramecek}>
@@ -113,6 +122,37 @@ export default async function MujUcet({
             ukázat. Doplní to správce firmy.
           </p>
         </div>
+      </>
+    );
+  }
+
+  /*
+    ZÁLOHY K POTVRZENÍ (25. 9. 2026) — jen v záložce Zálohy, nahoře:
+    sem vede upozornění „Máte zálohu k potvrzení". Jen vlastní a jen
+    nepotvrzené hlídá databáze (moje_nepotvrzene_zalohy), ne tenhle
+    dotaz. Kreslí se i tehdy, když firma přehled záloh neukazuje
+    (otázka 295): převzetí potvrdit musí jít vždycky.
+
+    Nenasazená migrace se promíjí: karta se nekreslí. Jiná chyba
+    obrazovku shodí — mlčky zahozená by vypadala jako „žádné
+    nepotvrzené" a člověk by se o záloze nedozvěděl.
+  */
+  let nahore: ReactNode = null;
+  if (rezim === "zalohy") {
+    const { data: zalohyData, error: chybaZaloh } = await supabase.rpc("moje_nepotvrzene_zalohy", {
+      p_tenant: tenantId,
+    });
+    if (chybaZaloh && !funkceNeexistuje(chybaZaloh)) {
+      throw new DotazSelhal("moje nepotvrzené zálohy", chybaZaloh);
+    }
+    nahore = (
+      <>
+        <HlaskaPotvrzeniZalohy vysledek={vysledekZalohy} duvod={duvodZalohy} />
+        <ZalohyKPotvrzeni
+          zalohy={(chybaZaloh ? [] : (zalohyData ?? [])) as ZalohaKPotvrzeni[]}
+          rozsah={rozsah}
+          akce={potvrditMojiZalohu}
+        />
       </>
     );
   }
@@ -131,9 +171,10 @@ export default async function MujUcet({
   if (!dnes) {
     return (
       <>
-        <Hlavicka />
+        {hlavicka}
         <div style={obal}>
           {zalozky}
+          {nahore}
           <p style={ramecek}>
             <strong>Nepodařilo se zjistit provozní den.</strong> Bez něj se
             nedá říct, který měsíc je ten běžící.
@@ -160,9 +201,10 @@ export default async function MujUcet({
   if (funkceNeexistuje(error)) {
     return (
       <>
-        <Hlavicka />
+        {hlavicka}
         <div style={obal}>
           {zalozky}
+          {nahore}
           <p style={ramecek}>Pracovní účet bude dostupný po nasazení databáze.</p>
         </div>
       </>
@@ -192,60 +234,43 @@ export default async function MujUcet({
     zobrazeni = naZobrazeni((nastaveni as { zalohy_zobrazeni?: unknown } | null)?.zalohy_zobrazeni);
   }
 
-  /*
-    Moje úseky po dnech (27. 9. 2026) — jen pro čtení. Když vedoucí úsek
-    upraví nebo stornuje, člověk to uvidí tady u dne, i kdo a proč
-    (otázka 26: jiné upozornění zatím není). Tatáž funkce jako obrazovka
-    vedoucího; „já" pozná databáze z přihlášení, ne z tohohle id.
-    Nenasazená funkce oddíl jen vynechá, jiná chyba padá.
-  */
-  const { data: usekyData, error: usekyChyba } = await supabase.rpc("useky_cloveka", {
-    p_tenant: tenantId,
-    p_employee: ja.id,
-    p_mesic: mesic,
-  });
-  if (usekyChyba && !funkceNeexistuje(usekyChyba)) throw new DotazSelhal("moje úseky", usekyChyba);
-  const mojeUseky = usekyChyba
-    ? null
-    : seskupitPoDnech(
-        ((usekyData ?? []) as Record<string, unknown>[])
-          .map(naRadekUseku)
-          .filter((r): r is RadekUseku => r !== null),
-      );
-
   const predchozi = posunMesic(mesic, -1);
   const nasledujici = posunMesic(mesic, 1);
-  const odkaz = (m: string) => `/${rozsah}/dochazka/ucet?mesic=${m.slice(0, 7)}`;
+  const zakladAdresy = rezim === "vydelek" ? "muj-vydelek" : "moje-zalohy";
+  const odkaz = (m: string) => `/${rozsah}/dochazka/${zakladAdresy}?mesic=${m.slice(0, 7)}`;
 
   return (
     <>
-      <Hlavicka />
+      {hlavicka}
       <div style={obal}>
         {zalozky}
+        {nahore}
         <UcetZamestnance
+          rezim={rezim}
           radky={radky}
           zobrazeni={zobrazeni}
           mesic={mesic}
           obdobi={obdobi}
           predchozi={{ href: odkaz(predchozi), mesic: predchozi }}
           nasledujici={nasledujici <= tenhleMesic ? { href: odkaz(nasledujici), mesic: nasledujici } : null}
-          useky={mojeUseky}
-          dnes={dnes}
-          pobocky={Object.fromEntries(ctx.branches.map((b) => [b.id, b.name]))}
         />
       </div>
     </>
   );
 }
 
-/** Hlavička jako na Docházce: jeden h1, záložky pod ním. */
-function Hlavicka() {
+/** Hlavička jako na Moje docházce: jeden h1, záložky pod ním. */
+function Hlavicka({ rezim }: { rezim: RezimUctu }) {
   return (
     <Nadpis
       oci="Provoz"
-      popis="Můj pracovní účet: odpracováno, výdělek a zálohy po dnech. Hrubá mzda, orientačně."
+      popis={
+        rezim === "vydelek"
+          ? "Můj výdělek: odpracováno a hrubý výdělek po dnech. Hrubá mzda, orientačně."
+          : "Moje zálohy: k potvrzení, po dnech a kolik zbývá k výplatě."
+      }
     >
-      Docházka
+      Moje docházka
     </Nadpis>
   );
 }
@@ -275,26 +300,6 @@ function naRadek(r: Record<string, unknown>): RadekUctu {
 /** Volba firmy; neznámá hodnota nebo žádná = výchozí „odecitat“ (jako app.nastaveni). */
 function naZobrazeni(v: unknown): Zobrazeni {
   return v === "jen_ukazat" || v === "neukazovat" ? v : "odecitat";
-}
-
-/**
- * Měsíc z adresy ve tvaru RRRR-MM, nebo null. Adrese se nevěří: nesmysl
- * se tiše nahradí měsícem provozního dne.
- */
-function platnyMesic(hodnota: string | undefined): string | null {
-  if (!hodnota || !/^\d{4}-\d{2}$/.test(hodnota)) return null;
-  const rok = Number(hodnota.slice(0, 4));
-  const m = Number(hodnota.slice(5, 7));
-  if (rok < 2000 || rok > 2100 || m < 1 || m > 12) return null;
-  return hodnota;
-}
-
-/** O kolik měsíců vedle. Čistě řetězcově — žádné Date, žádné pásmo serveru. */
-function posunMesic(prvniDen: string, o: number): string {
-  const index = Number(prvniDen.slice(0, 4)) * 12 + Number(prvniDen.slice(5, 7)) - 1 + o;
-  const rok = Math.floor(index / 12);
-  const mesic = (index % 12) + 1;
-  return `${rok}-${String(mesic).padStart(2, "0")}-01`;
 }
 
 const obal = { padding: "16px", paddingBottom: "32px" } as const;

@@ -332,8 +332,13 @@ ma('přes Silvestra', lib.posunMesic('2026-01-01', -1), '2025-12-01')
 ma('odchod po půlnoci přes konec roku', lib.dalsiDen('2026-12-31'), '2027-01-01')
 ma('odkud: výčet, ne adresa', lib.naOdkud('https://zlo.example'), null)
 ma('zpět do Výdělků i s měsícem', lib.odkazZpet('cerna-perla', 'vydelky', 'e1', '2026-09').href, '/cerna-perla/dochazka/vydelky?mesic=2026-09')
-ma('zpět do přehledu s otevřeným člověkem', lib.odkazZpet('cerna-perla', 'prehled', 'e1', '2026-09').href, '/cerna-perla/dochazka?osoba=e1')
-ma('neznámo odkud → Docházka', lib.odkazZpet('cerna-perla', null, 'e1', '2026-09').href, '/cerna-perla/dochazka')
+// Od 29. 11. 2026 je přehled lidí v Zaměstnanci → Docházka (/dochazka/lide).
+ma('zpět do přehledu s otevřeným člověkem', lib.odkazZpet('cerna-perla', 'prehled', 'e1', '2026-09').href, '/cerna-perla/dochazka/lide?osoba=e1')
+ma('zpět do seznamu Zaměstnanců i s měsícem', JSON.stringify(lib.odkazZpet('cerna-perla', 'zamestnanci', 'e1', '2026-09')),
+  JSON.stringify({ href: '/cerna-perla/dochazka/lide?mesic=2026-09', popisek: 'Zaměstnanci' }))
+ma('neznámo odkud → Zaměstnanci → Docházka', JSON.stringify(lib.odkazZpet('cerna-perla', null, 'e1', '2026-09')),
+  JSON.stringify({ href: '/cerna-perla/dochazka/lide', popisek: 'Zaměstnanci' }))
+ma('„zamestnanci“ je platné odkud, ze seznamu po lidech', lib.naOdkud('zamestnanci'), 'zamestnanci')
 ma('adresa člověka', lib.adresaCloveka('firma', 'e1', { mesic: '2026-09', odkud: 'lide' }), '/firma/dochazka/clovek/e1?mesic=2026-09&z=lide')
 
 /* ======================================================================
@@ -556,7 +561,7 @@ const SERVER = js(
 const PRAVA_ZALOZEK = js(
   'export default async function zalozkyDochazky(t, pobocka) {\n' +
     '  globalThis.__s.volani.push(["zalozky", pobocka]);\n' +
-    '  return ["dochazka", "ucet", "vydelky"];\n' +
+    '  return ["dochazka", "muj-vydelek", "moje-zalohy", "lide", "vydelky"];\n' +
     '}\n',
 )
 
@@ -631,7 +636,11 @@ ma('bez attendance.read: věta o oprávnění', text(bez.html).includes('Na doch
 ma('… na úseky se databáze VŮBEC nezeptá', bez.rpc.some((r) => r[1] === 'useky_cloveka'), false)
 ma('ptá se na attendance.read s rozsahem z adresy', JSON.stringify(bez.volani.find((v) => v[0] === 'zkusPristup')), JSON.stringify(['zkusPristup', 'attendance.read', 'cerna-perla']))
 const sam = await stranka({ pristup: () => ({ stav: 'odepren' }), clovek: [{ full_name: 'Já', branch_id: 'B1', je_sam: true }] })
-ma('bez práva, ale vlastní id → Můj účet', sam.chyba?.adresa, '/cerna-perla/dochazka/ucet')
+ma('bez práva, ale vlastní id → Moje docházka (tam jsou vlastní úseky po dnech)', sam.chyba?.adresa, '/cerna-perla/dochazka')
+const samMesic = await stranka({ pristup: () => ({ stav: 'odepren' }), clovek: [{ full_name: 'Já', branch_id: 'B1', je_sam: true }], hledani: { mesic: '2026-08' } })
+ma('… i s měsícem z adresy', samMesic.chyba?.adresa, '/cerna-perla/dochazka?mesic=2026-08')
+const samZly = await stranka({ pristup: () => ({ stav: 'odepren' }), clovek: [{ full_name: 'Já', branch_id: 'B1', je_sam: true }], hledani: { mesic: '//zlo.example' } })
+ma('… nesmysl místo měsíce do adresy nepronikne', samZly.chyba?.adresa, '/cerna-perla/dochazka')
 const nepr = await stranka({ pristup: () => ({ stav: 'neprihlasen' }) })
 ma('nepřihlášený → přihlášení', nepr.chyba?.adresa, '/prihlaseni')
 const spatneId = await stranka({ id: '../../vydelky' })
@@ -680,9 +689,13 @@ ma('budoucí měsíc → běžící', (await stranka({ hledani: { mesic: '2026-1
 const zVydelku = await stranka({ hledani: { z: 'vydelky', mesic: '2026-08' } })
 ma('z Výdělků: odkaz zpět do Výdělků téhož měsíce', /class="ds-uc-zpet"/.test(zVydelku.html) && zVydelku.html.includes('href="/cerna-perla/dochazka/vydelky?mesic=2026-08"'), true)
 ma('z Výdělků: aktivní záložka Výdělky', /href="\/cerna-perla\/dochazka\/vydelky\?mesic=2026-08" aria-current="page"/.test(zVydelku.html), true)
+ma('jinak aktivní Docházka lidí (sada Zaměstnanci, ne Moje docházka)',
+  /href="\/cerna-perla\/dochazka\/lide" aria-current="page"/.test(ok.html) && !ok.html.includes('/dochazka/muj-vydelek'), true)
 ma('šipka měsíce nese „odkud"', zVydelku.html.includes(`href="/cerna-perla/dochazka/clovek/${ID}?mesic=2026-07&amp;z=vydelky"`), true)
 const zlo = await stranka({ hledani: { z: 'https://zlo.example' } })
-ma('neznámé „odkud": zpět na Docházku, žádná cizí adresa', `${zlo.html.includes('href="/cerna-perla/dochazka"')}/${zlo.html.includes('zlo.example')}`, 'true/false')
+// Odkaz zpět, ne záložka (ta vede na /dochazka/lide taky): podle třídy.
+ma('neznámé „odkud": zpět na Zaměstnance, žádná cizí adresa',
+  `${/href="\/cerna-perla\/dochazka\/lide" class="ds-uc-zpet"/.test(zlo.html)}/${zlo.html.includes('zlo.example')}`, 'true/false')
 const hlaska = await stranka({ hledani: { chyba: 'uprava', den: '2026-09-25', text: 'Mezitím to někdo změnil — obnovte stránku.' } })
 ma('hláška z adresy v kartě dne', text(kartaDne(hlaska.html, '2026-09-25') ?? '').includes('Mezitím to někdo změnil — obnovte stránku.'), true)
 
@@ -815,7 +828,7 @@ const jinyMesic = await odeslat(akce.upravitUsek, { ...UPRAVA, prichod_id: '', o
 })
 ma('úsek zapsaný do jiného měsíce: zpět na TEN měsíc, ne na zobrazený', jinyMesic.kam, `/cerna-perla/dochazka/clovek/${ID}?mesic=2026-09&z=vydelky&ulozeno=2026-09-30#den-2026-09-30`)
 const cizi = await odeslat(akce.upravitUsek, { ...UPRAVA, zamestnanec: 'x' })
-ma('zaměstnanec, který není uuid: zpět na Docházku, žádný dotaz', `${cizi.kam}/${cizi.rpc.length}`, '/cerna-perla/dochazka/0')
+ma('zaměstnanec, který není uuid: zpět na Zaměstnance, žádný dotaz', `${cizi.kam} / ${cizi.rpc.length}`, '/cerna-perla/dochazka/lide / 0')
 
 console.log('\n== Akce: storno ==')
 const st = await odeslat(akce.stornovatUsek, { rozsah: 'cerna-perla', zamestnanec: ID, mesic: '2026-09', den: '2026-09-26', prichod_id: PRICHOD, duvod: 'píchnutí omylem' }, { odpoved: () => ({ data: [{ den: '2026-09-26', stornovano: 1 }], error: null }) })
@@ -823,7 +836,7 @@ ma('volá stornovat_usek_dochazky jen s příchodem', `${st.rpc[0]?.[1]}/${st.rp
 ma('kontrakt: právě parametry stornovat_usek_dochazky', serazeno(Object.keys(st.rpc[0]?.[2] ?? {})), serazeno(hlavicka('stornovat_usek_dochazky').parametry))
 ma('zpět na člověka se „stornovano" u dne', st.kam, `/cerna-perla/dochazka/clovek/${ID}?mesic=2026-09&stornovano=2026-09-26#den-2026-09-26`)
 const zPrehledu = await odeslat(akce.stornovatUsek, { rozsah: 'cerna-perla', zamestnanec: ID, prichod_id: PRICHOD, duvod: 'omyl', zpet: 'prehled' })
-ma('z bočního panelu: zpět do přehledu s otevřeným člověkem', zPrehledu.kam, `/cerna-perla/dochazka?osoba=${ID}&storno=ok`)
+ma('z bočního panelu: zpět do přehledu s otevřeným člověkem', zPrehledu.kam, `/cerna-perla/dochazka/lide?osoba=${ID}&storno=ok`)
 const zPrehleduChyba = await odeslat(akce.stornovatUsek, { rozsah: 'cerna-perla', zamestnanec: ID, prichod_id: PRICHOD, duvod: 'omyl', zpet: 'prehled' }, {
   odpoved: () => ({ data: null, error: { message: 'Vlastní docházku si stornovat nemůžete — udělá to majitel nebo jiný vedoucí.' } }),
 })

@@ -270,7 +270,8 @@ ma('karta přeplacené taky', JSON.stringify(kartaTelefonu(html, 'bara')), JSON.
 
 console.log('\n== Přehledové karty ==')
 const k = karty(html)
-ma('čtyři karty', Object.keys(k).length, 4)
+ma('pět karet (od 29. 11. i Náklady na lidi)', Object.keys(k).join(' | '),
+  'Vyděláno do dneška | Předběžně za měsíc | Zálohy | Zbývá k výplatě | Náklady na lidi')
 ma('vyděláno do dneška = součet', k['Vyděláno do dneška']?.hodnota, '19 550 Kč')
 ma('a varování, že někdo je bez sazby',
   k['Vyděláno do dneška']?.popisy.some((p) => p.spatne && p.text.includes('bez sazby')), true)
@@ -291,6 +292,20 @@ ma('přeplatek zvlášť: kolik a u kolika lidí',
   popisy(k['Zbývá k výplatě']).includes('přeplaceno 540 Kč u 1 člověka — od ostatních se neodečítá'), true)
 ma('a lidé bez sazby s poznámkou, že v součtu chybí',
   popisy(k['Zbývá k výplatě']).includes('1 člověk bez sazby — v součtu chybí'), true)
+
+/*
+  Náklady na lidi (otázka 290): u KAŽDÉHO to větší z vyděláno a záloh.
+  Adam bez sazby 0 / zálohy 500, Bára 960 / 1 500, Cyril 18 590 / 2 000
+  → 500 + 1 500 + 18 590 = 20 590 Kč. Jinak spočítané to vyjde jinak:
+  max ze součtů 19 550 Kč (zálohy majitele by zmizely pod mzdami
+  ostatních), vyděláno + zálohy 23 550 Kč (záloha se sazbou dvakrát).
+*/
+ma('náklady na lidi = po lidech to větší z vyděláno a záloh', k['Náklady na lidi']?.hodnota, '20 590 Kč')
+ma('… a u kolika lidí rozhodly zálohy',
+  (k['Náklady na lidi']?.popisy ?? []).filter((p) => !p.spatne).map((p) => p.text).join(' / '),
+  'u každého vyděláno, nebo zálohy, když jsou vyšší / u 2 lidí rozhodly zálohy (bez sazby, nebo si vybrali víc)')
+ma('… a varování, že kdo má dny bez sazby, může stát víc',
+  popisy(k['Náklady na lidi']).join(' / '), '1 člověk má dny bez sazby — náklad může být vyšší')
 
 const jenBezSazby = karty(vykresli([LIDE[0]]))
 ma('jen lidé bez sazby: karta „bez sazby“, ne „0 Kč“', jenBezSazby['Vyděláno do dneška']?.hodnota, 'bez sazby')
@@ -366,22 +381,29 @@ ma('bez odkazu (bez attendance.read): jméno je jen text', html.includes('/docha
    ====================================================================== */
 
 const Zalozky = await nactiKomponentu('app/[rozsah]/dochazka/zalozky.tsx', [['next/link', ODKAZ]])
-const lista = (viditelne, mesic = null) =>
-  renderToStaticMarkup(createElement(Zalozky, { rozsah: 'cerna-perla', aktivni: 'dochazka', viditelne, mesic }))
+/*
+  Od 29. 11. 2026 dvě sady: Moje docházka (dochazka · muj-vydelek ·
+  moje-zalohy) a Zaměstnanci (lide · vydelky · zalohy). Lišta kreslí jen
+  sadu AKTIVNÍ záložky; tady Zaměstnanci, Moje docházku hlídá ucet.test.mjs.
+*/
+const lista = (viditelne, mesic = null, aktivni = 'lide') =>
+  renderToStaticMarkup(createElement(Zalozky, { rozsah: 'cerna-perla', aktivni, viditelne, mesic }))
+const VSE = ['dochazka', 'muj-vydelek', 'moje-zalohy', 'lide', 'vydelky', 'zalohy']
 const odkazy = (h) => [...h.matchAll(/href="([^"]+)"/g)].map((m) => m[1])
 
 console.log('\n== Záložky ==')
-ma('všechny tři', odkazy(lista(['dochazka', 'vydelky', 'zalohy'])).join(' '),
-  '/cerna-perla/dochazka /cerna-perla/dochazka/vydelky /cerna-perla/dochazka/zalohy')
+ma('Zaměstnanci: všechny tři, ze své sady jen ony', odkazy(lista(VSE)).join(' '),
+  '/cerna-perla/dochazka/lide /cerna-perla/dochazka/vydelky /cerna-perla/dochazka/zalohy')
 ma('bez práva na výdělky se záložka Výdělky NEKRESLÍ',
-  lista(['dochazka', 'zalohy']).includes('/dochazka/vydelky'), false)
-ma('a Zálohy zůstanou', lista(['dochazka', 'zalohy']).includes('/dochazka/zalohy'), true)
-ma('jediná záložka: lišta se nekreslí vůbec', lista(['dochazka']), '')
-ma('aktivní je označená', lista(['dochazka', 'zalohy']).includes('href="/cerna-perla/dochazka" aria-current="page"'), true)
-ma('a jen ona', (lista(['dochazka', 'vydelky', 'zalohy']).match(/aria-current/g) ?? []).length, 1)
-ma('měsíc jde do Docházky i Výdělků, ne do Záloh',
-  odkazy(lista(['dochazka', 'vydelky', 'zalohy'], '2026-08')).join(' '),
-  '/cerna-perla/dochazka?mesic=2026-08 /cerna-perla/dochazka/vydelky?mesic=2026-08 /cerna-perla/dochazka/zalohy')
+  lista(['lide', 'zalohy']).includes('/dochazka/vydelky'), false)
+ma('a Zálohy zůstanou', lista(['lide', 'zalohy']).includes('/dochazka/zalohy'), true)
+ma('jediná záložka sady: lišta se nekreslí vůbec (i když Moje docházka má tři)',
+  lista(['dochazka', 'muj-vydelek', 'moje-zalohy', 'zalohy'], null, 'zalohy'), '')
+ma('aktivní je označená', lista(['lide', 'zalohy'], null, 'zalohy').includes('href="/cerna-perla/dochazka/zalohy" aria-current="page"'), true)
+ma('a jen ona', (lista(VSE).match(/aria-current/g) ?? []).length, 1)
+ma('měsíc jde do Docházky lidí i Výdělků, ne do Záloh',
+  odkazy(lista(VSE, '2026-08')).join(' '),
+  '/cerna-perla/dochazka/lide?mesic=2026-08 /cerna-perla/dochazka/vydelky?mesic=2026-08 /cerna-perla/dochazka/zalohy')
 
 /* ======================================================================
    3. KTERÉ ZÁLOŽKY SE KRESLÍ — PODLE PRÁV
@@ -426,9 +448,9 @@ async function zalozkyPro(prava, pobocka, zaznam = false) {
 
 console.log('\n== Práva → záložky ==')
 ma('bez zaměstnaneckého záznamu: jen Docházka (lišta se pak nekreslí)', await zalozkyPro([], 'B1'), 'dochazka')
-ma('číšník se záznamem: Docházka a Můj účet, výdělky ostatních ne', await zalozkyPro([], 'B1', true), 'dochazka,ucet')
-ma('vedoucí s docházkou a zálohami, BEZ payroll.read: výdělky ne',
-  await zalozkyPro([['attendance.read', 'B1'], ['advances.manage', 'B1']], 'B1'), 'dochazka,zalohy')
+ma('číšník se záznamem: Moje docházka celá, výdělky ostatních ne', await zalozkyPro([], 'B1', true), 'dochazka,muj-vydelek,moje-zalohy')
+ma('vedoucí s docházkou a zálohami, BEZ payroll.read: docházka lidí a zálohy, výdělky ne',
+  await zalozkyPro([['attendance.read', 'B1'], ['advances.manage', 'B1']], 'B1'), 'dochazka,lide,zalohy')
 ma('majitel (všechno všude)', await zalozkyPro([['payroll.read', '*'], ['advances.manage', '*']], 'B1'), 'dochazka,vydelky,zalohy')
 ma('payroll.read jen na jiné pobočce: tady výdělky ne', await zalozkyPro([['payroll.read', 'B2']], 'B1'), 'dochazka')
 ma('payroll.read na téhle pobočce: výdělky ano', await zalozkyPro([['payroll.read', 'B1']], 'B1'), 'dochazka,vydelky')
@@ -722,9 +744,11 @@ ma('ani mezi dalšími segmenty', nabidka.NABIDKA.some((p) => (p.dalsiSegmenty ?
 const dochazka = nabidka.NABIDKA.find((p) => p.segment === 'dochazka')
 ma('Docházka v nabídce je', Boolean(dochazka), true)
 ma('a nemá jenPobocka (majitel na /firma)', dochazka?.jenPobocka, undefined)
-ma('spodní lišta vedení: Dnes · Směny · Docházka · Vzkazy',
+// Otázka 294 („místo vzkazů“): kdo vidí Zaměstnance, má je v liště
+// místo Vzkazů. Lišta bere první čtyři; řadové lidi hlídá nabidka.test.mjs.
+ma('spodní lišta vedení: Dnes · Směny · Docházka · Zaměstnanci',
   nabidka.polozkyModulu({}, 'provoz').slice(0, 4).map((p) => p.segment).join(' · '),
-  'dnes · smeny · dochazka · vzkazy-a-ukoly')
+  'dnes · smeny · dochazka · dochazka/lide')
 
 /* ======================================================================
    6. PŘESMĚROVÁNÍ /zalohy
