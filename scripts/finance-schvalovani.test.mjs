@@ -312,7 +312,16 @@ const spoustUctu = migrace.match(/create function app\.platebni_ucty_hlida_presu
 ok('hlaskaPresunuUctu: obě věty, na které se ptá, databáze opravdu říká',
   /raise exception 'Kdo schvaluje platby jen na vybraných pobočkách/.test(spoustUctu) && /raise exception 'Účet už má platby/.test(spoustUctu))
 const akcePlateb = bezKomentaru(cist('app/[rozsah]/finance/platby/akce.ts'))
-ok('úprava účtu: odmítnutý přesun hlásí větou o schvalování', /hlaskaPresunuUctu\(error\) \?\? hlaskaUpravyUctu\(error\)/.test(akcePlateb))
+{
+  // Věta o schvalování musí přijít DŘÍV než obecná (hlaskaUpravyUctu by
+  // řekla jen „Účet upravuje jen…“), a jen když hlaskaPresunuUctu něco vrátí.
+  const odmitnuti = akcePlateb.match(/if \(error \|\| \(zmenene \?\? \[\]\)\.length !== 1\) \{[\s\S]*?\n {2}\}/)?.[0] ?? ''
+  const iPresun = odmitnuti.indexOf('if (presunSchvalovani) zpetNaUcty(rozsah, presunSchvalovani, ucet.id)')
+  const iObecna = odmitnuti.indexOf('zpetNaUcty(rozsah, hlaskaUpravyUctu(error), ucet.id)')
+  ok('úprava účtu: odmítnutý přesun hlásí větou o schvalování',
+    /const presunSchvalovani = hlaskaPresunuUctu\(error\)\n/.test(odmitnuti) && iPresun >= 0 && iObecna > iPresun,
+    `přesun na ${iPresun}, obecná na ${iObecna}`)
+}
 
 // Formulář limitu: předvyplní platné, prázdné pole jen s „Bez limitu“.
 const formLimitu = bezKomentaru(cist('app/[rozsah]/nastaveni/limit-schvalovani.tsx'))

@@ -245,8 +245,11 @@ export async function upravitPlatebniUcet(formData: FormData): Promise<void> {
     // Připojení jiné pobočky, živé připojení u vypnutí, chybějící právo —
     // řekne se proč, ne jen „nepodařilo". Přesun účtu s platbami (nebo
     // přesun schvalovatelem omezeným na pobočky) databáze odmítne kvůli
-    // schvalování (krok 4) — to má vlastní větu.
-    zpetNaUcty(rozsah, hlaskaPresunuUctu(error) ?? hlaskaUpravyUctu(error), ucet.id)
+    // schvalování (krok 4) — to má vlastní větu; ostatní odmítnutí řekne
+    // hlaskaUpravyUctu jako dřív.
+    const presunSchvalovani = hlaskaPresunuUctu(error)
+    if (presunSchvalovani) zpetNaUcty(rozsah, presunSchvalovani, ucet.id)
+    zpetNaUcty(rozsah, hlaskaUpravyUctu(error), ucet.id)
   }
 
   revalidatePath(`/${rozsah}/finance/platby`)
