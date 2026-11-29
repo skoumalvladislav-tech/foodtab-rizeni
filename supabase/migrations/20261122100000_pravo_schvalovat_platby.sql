@@ -39,12 +39,16 @@
 -- 7. Objednávky dodavatelům: stav „schvaleno" a schvalovatele přímým
 --    zápisem nikdo nenastaví; jen `schvalit_objednavku` s novým právem.
 --    Přihlášený zakládá jen koncept, do stavů za schválením (odesláno,
---    přijato) nejde z konceptu přímo a položky mění jen u konceptu.
+--    přijato) nejde z konceptu přímo a položky mění jen u konceptu;
+--    pobočku a dodavatele schválené objednávky nezmění.
 --    Modul je vypnutý — nic dalšího se nestaví.
 -- 8. Schválení oklikou (oddíl 14): limit u párování se měří na CELOU
 --    platbu (ne na alokaci — po kouscích by šel obejít); platební účet
---    s platbami přesune mezi pobočkami jen ten, kdo smí schvalování
---    udělit, a schvalovatel omezený na pobočky nepřesune žádný; limit
+--    s platbami nebo s živým připojením banky přesune mezi pobočkami jen
+--    ten, kdo smí schvalování udělit, a schvalovatel omezený na pobočky
+--    nepřesune žádný; připojení banky na jiný účet přesměruje taky jen
+--    ten, kdo smí schvalování udělit (schvalovatel omezený na pobočky
+--    banku nepřipojí vůbec); limit
 --    zařazení u člověka s výjimkou nezmizí přeřazením ani smazáním
 --    zařazení; archivovanou schválenou fakturu obnoví jen
 --    `obnovit_fakturu_z_archivu` s právem na její částku.
@@ -61,6 +65,10 @@
 --   politika employee_permissions_delete (20260909100000).
 --   Těla párovacích funkcí jsou přesná kopie z 20261120100000, změněné
 --   jen řádky s právem (částka + měna) a hlášky.
+-- NOVÉ SPOUŠTĚ NA EXISTUJÍCÍCH TABULKÁCH (nic se neredefinuje):
+--   platebni_ucty (přesun účtu), positions, employees (limit zařazení),
+--   faktury (obnova z archivu), objednavky_dodavatelum, objednavky_polozky,
+--   integrace_pripojeni (cíl připojení banky, 14d).
 -- =====================================================================
 
 
@@ -1514,6 +1522,9 @@ grant execute on function public.zrusit_schvalovaci_limit(uuid, uuid, uuid) to a
 -- ne z konceptu ani ze zrušené — jinak by se schválení dalo přeskočit.
 -- Přihlášený zakládá jen koncept. Položky jdou měnit jen u konceptu
 -- (spoušť na objednavky_polozky níž) — schválená částka tak platí.
+-- Pobočku a dodavatele schválené objednávky přihlášený nemění (oprava po
+-- kontrole 29. 11.: přesunem na jinou pobočku by schválení platilo tam,
+-- kde schvalovatel právo nemá).
 
 create function app.objednavky_hlida_schvaleni()
 returns trigger
@@ -1536,6 +1547,18 @@ begin
         or new.schvalil is distinct from old.schvalil
         or new.schvaleno_kdy is distinct from old.schvaleno_kdy then
     raise exception 'Objednávku schválí jen ten, kdo má právo „Schvalovat nákupy a platby" (tlačítko Schválit) — přímým zápisem ne, ani přeskočením schválení.'
+      using errcode = 'insufficient_privilege';
+  -- Schválení platí pro pobočku a dodavatele, pro které bylo dané
+  -- (schvalit_objednavku se ptá app.smi_schvalit na pobočku objednávky).
+  -- Schválenou objednávku proto přihlášený nepřesune na jinou pobočku
+  -- (ani „bez pobočky"), k jinému dodavateli ani do jiné firmy; vrátit
+  -- ji do konceptu (nebo zrušit) a změnit pak jde — znovu se schvaluje.
+  elsif coalesce(old.stav, '') = any (v_za_schvalenim)
+        and new.stav = any (v_za_schvalenim)
+        and (new.branch_id is distinct from old.branch_id
+             or new.kontakt_id is distinct from old.kontakt_id
+             or new.tenant_id is distinct from old.tenant_id) then
+    raise exception 'Schválenou objednávku nejde přesunout na jinou pobočku ani dát jinému dodavateli — schválení platí jen pro tu, pro kterou bylo dané. Vraťte ji do konceptu a nechte ji schválit znovu.'
       using errcode = 'insufficient_privilege';
   end if;
   return new;
@@ -1677,13 +1700,15 @@ grant execute on function public.schvalit_objednavku(uuid, uuid) to authenticate
 -- (politika platebni_ucty_update, krok 3). Bez zábrany by si
 -- schvalovatel omezený na pobočku firemní účet přesunul na svou pobočku,
 -- spároval a vrátil zpět. Proto přihlášený:
---   * účet, který UŽ MÁ PLATBY, přesune jen s app.smi_udelit_schvalovani
---     (majitel, nebo schvalovatel bez limitu a bez omezení poboček) —
---     přesunem se mění, které pobočce platby patří, i kdo je schvaluje;
+--   * účet, který UŽ MÁ PLATBY nebo na který míří živé připojení banky,
+--     přesune jen s app.smi_udelit_schvalovani (majitel, nebo
+--     schvalovatel bez limitu a bez omezení poboček) — přesunem se mění,
+--     které pobočce platby patří, i kdo je schvaluje;
 --   * kdo sám schvaluje jen na vybraných pobočkách, nepřesune žádný účet
 --     (ani prázdný — firemní účet je dnes bez plateb, než se napojí banka).
--- Prázdný účet dál přesune správce financí za celou firmu (krok 3:
--- oprava účtu ze smazané pobočky). ROZHODNOUT (otázka 167): správce bez
+-- Prázdný účet bez živého připojení dál přesune správce financí za celou
+-- firmu (krok 3: oprava účtu ze smazané pobočky). Kam míří připojení
+-- banky, hlídá 14d. ROZHODNOUT (otázka 167): správce bez
 -- práva schvalovat tak může prázdný firemní účet přesunout na pobočku,
 -- kde schvaluje někdo jiný (domluva dvou lidí); přísnější varianta =
 -- každý přesun účtu jen s app.smi_udelit_schvalovani.
@@ -1695,6 +1720,21 @@ as $$
   select exists (select 1 from public.transakce t where t.ucet_id = p_ucet and t.tenant_id = p_tenant)
 $$;
 
+-- Na účet míří živé připojení banky (jedna definice „živého": krok 3,
+-- app.pripojeni_je_zive). Takový účet platby dostane s příští
+-- synchronizací — přesunem by se změnilo, které pobočce patří, stejně
+-- jako u účtu, který platby už má (oprava po kontrole 29. 11.: jinak
+-- by šlo banku připojit k firemnímu účtu a ten před první
+-- synchronizací přesunout na pobočku).
+create function app.schvalovani_ucet_ma_zive_pripojeni(p_tenant uuid, p_ucet uuid)
+returns boolean
+language sql stable security definer set search_path = ''
+as $$
+  select exists (select 1 from public.integrace_pripojeni c
+                  where c.platebni_ucet_id = p_ucet and c.tenant_id = p_tenant
+                    and app.pripojeni_je_zive(c.stav, c.odpojeno_kdy))
+$$;
+
 create function app.schvaluje_jen_na_pobockach(p_tenant uuid)
 returns boolean
 language sql stable security definer set search_path = ''
@@ -1704,8 +1744,10 @@ as $$
 $$;
 
 revoke all on function app.schvalovani_ucet_ma_platby(uuid, uuid) from public, anon, authenticated, service_role;
+revoke all on function app.schvalovani_ucet_ma_zive_pripojeni(uuid, uuid) from public, anon, authenticated, service_role;
 revoke all on function app.schvaluje_jen_na_pobockach(uuid) from public, anon, authenticated, service_role;
 grant execute on function app.schvalovani_ucet_ma_platby(uuid, uuid) to authenticated;
+grant execute on function app.schvalovani_ucet_ma_zive_pripojeni(uuid, uuid) to authenticated;
 grant execute on function app.schvaluje_jen_na_pobockach(uuid) to authenticated;
 
 create function app.platebni_ucty_hlida_presun_schvalovani()
@@ -1724,8 +1766,9 @@ begin
     raise exception 'Kdo schvaluje platby jen na vybraných pobočkách, platební účty mezi pobočkami nepřesouvá — účet přesune majitel.'
       using errcode = 'insufficient_privilege';
   end if;
-  if app.schvalovani_ucet_ma_platby(old.tenant_id, old.id) then
-    raise exception 'Účet už má platby — přesunem by se změnilo, které pobočce patří a kdo je smí schvalovat. Přesune ho majitel nebo ten, kdo má právo „Schvalovat nákupy a platby" bez limitu a za celou firmu.'
+  if app.schvalovani_ucet_ma_platby(old.tenant_id, old.id)
+     or app.schvalovani_ucet_ma_zive_pripojeni(old.tenant_id, old.id) then
+    raise exception 'Účet už má platby nebo na něj míří připojení banky — přesunem by se změnilo, které pobočce platby patří a kdo je smí schvalovat. Přesune ho majitel nebo ten, kdo má právo „Schvalovat nákupy a platby" bez limitu a za celou firmu.'
       using errcode = 'insufficient_privilege';
   end if;
   return new;
@@ -1904,3 +1947,67 @@ revoke all on function app.obnovit_fakturu_z_archivu(uuid, uuid) from public, an
 revoke all on function public.obnovit_fakturu_z_archivu(uuid, uuid) from public, anon, authenticated, service_role;
 grant execute on function app.obnovit_fakturu_z_archivu(uuid, uuid) to authenticated;
 grant execute on function public.obnovit_fakturu_z_archivu(uuid, uuid) to authenticated;
+
+-- 14d. Kam míří připojení banky.
+-- Synchronizace (služba) zapisuje pohyby `banka_api` na účet, kam míří
+-- připojení (integrace_pripojeni.platebni_ucet_id), a párování se ptá
+-- na pobočku TOHO účtu. Cíl připojení mění přímým zápisem každý
+-- s integrace.manage (politika integrace_pripojeni_write, 20261007110000)
+-- a připojení za celou firmu smí ke kterémukoli účtu firmy (krok 1).
+-- Bez zábrany by schvalovatel omezený na pobočku (nebo správce integrací
+-- s ním) přesměroval připojení společného firemního účtu na účet
+-- pobočky, další platby z banky spároval jako schvalovatel té pobočky
+-- a připojení vrátil — oklikou kolem 14a (oprava po kontrole 29. 11.).
+-- Proto přihlášený:
+--   * cíl už založeného připojení (s uloženým přístupem k bance) změní —
+--     i na „žádný účet" — jen s app.smi_udelit_schvalovani; appka cíl
+--     připojení nemění nikdy (připojení se odpojí a založí znovu);
+--   * kdo sám schvaluje jen na vybraných pobočkách, banku k platebnímu
+--     účtu nepřipojí vůbec (stejně jako účet nepřesune, 14a).
+-- ROZHODNOUT (otázka 168): nové připojení k účtu pobočky dál založí
+-- správce integrací bez práva schvalovat — potřebuje k tomu přístup do
+-- banky (token, souhlas v bance), který databáze ověřit neumí, a správce
+-- integrací jedné pobočky smí banku připojit k účtu své pobočky (krok 1).
+-- Přísnější varianta = připojení k účtu pobočky jen
+-- s app.smi_udelit_schvalovani.
+-- Účet, na který živé připojení míří, přesune jen ten, kdo smí
+-- schvalování udělit (14a). Služba (synchronizace, příjem) se nehlídá.
+-- Jméno spouště ji řadí za kontrolu firmy a vypnutého účtu (spouště
+-- téže chvíle běží podle abecedy) — chyba dat se ohlásí dřív než
+-- chybějící právo. SECURITY INVOKER: rozhoduje current_user.
+
+create function app.integrace_pripojeni_hlida_cil_schvalovani()
+returns trigger
+language plpgsql
+set search_path = ''
+as $$
+begin
+  if current_user not in ('authenticated', 'anon') then
+    return new;
+  end if;
+  if tg_op = 'UPDATE' and new.platebni_ucet_id is not distinct from old.platebni_ucet_id then
+    return new;
+  end if;
+  if tg_op = 'INSERT' and new.platebni_ucet_id is null then
+    return new;
+  end if;
+  if app.smi_udelit_schvalovani(new.tenant_id)
+     and (tg_op = 'INSERT' or app.smi_udelit_schvalovani(old.tenant_id)) then
+    return new;
+  end if;
+  if app.schvaluje_jen_na_pobockach(new.tenant_id) then
+    raise exception 'Kdo schvaluje platby jen na vybraných pobočkách, banku k platebnímu účtu nepřipojuje ani připojení nepřesměruje — banku připojí majitel.'
+      using errcode = 'insufficient_privilege';
+  end if;
+  if tg_op = 'UPDATE' then
+    raise exception 'Připojení banky nejde přesměrovat na jiný platební účet — změnilo by se, kam chodí platby z banky a kdo je smí schvalovat. Přesměruje ho majitel nebo ten, kdo má právo „Schvalovat nákupy a platby" bez limitu a za celou firmu; jinak připojení odpojte a založte znovu.'
+      using errcode = 'insufficient_privilege';
+  end if;
+  return new;
+end $$;
+
+revoke all on function app.integrace_pripojeni_hlida_cil_schvalovani() from public, anon, authenticated, service_role;
+
+create trigger trg_schvalovani_cil_pripojeni
+  before insert or update of platebni_ucet_id on public.integrace_pripojeni
+  for each row execute function app.integrace_pripojeni_hlida_cil_schvalovani();

@@ -28,7 +28,7 @@ import { join } from 'node:path'
 const {
   PRAVO_SCHVALOVAT, NAZEV_PRAVA_SCHVALOVAT, PROC_NESMI_SCHVALIT, PROC_NESMI_RUCNE,
   smiSchvalitVice, smiSchvalit, smiUdelitSchvalovani, limitDoPole,
-  STAVY_SCHVALENE, PROC_NESMI_OBNOVIT, hlaskaPresunuUctu, popisLimitu,
+  STAVY_SCHVALENE, PROC_NESMI_OBNOVIT, hlaskaPresunuUctu, hlaskaPripojeniBanky, popisLimitu,
 } = await import('../lib/schvalovani.ts')
 
 let chyb = 0
@@ -321,6 +321,30 @@ const akcePlateb = bezKomentaru(cist('app/[rozsah]/finance/platby/akce.ts'))
   ok('úprava účtu: odmítnutý přesun hlásí větou o schvalování',
     /const presunSchvalovani = hlaskaPresunuUctu\(error\)\n/.test(odmitnuti) && iPresun >= 0 && iObecna > iPresun,
     `přesun na ${iPresun}, obecná na ${iObecna}`)
+}
+
+// Přesun účtu s živým připojením banky (14a) a cíl připojení (14d).
+ok('hlaskaPresunuUctu: věta o účtu s platbami říká i připojení banky, stejně jako databáze',
+  /na něj míří připojení banky/.test(presunPlatby ?? '')
+  && /raise exception 'Účet už má platby nebo na něj míří připojení banky/.test(spoustUctu)
+  && /app\.schvalovani_ucet_ma_platby\(old\.tenant_id, old\.id\)\s+or app\.schvalovani_ucet_ma_zive_pripojeni\(old\.tenant_id, old\.id\) then/.test(spoustUctu),
+  presunPlatby ?? '—')
+const spoustCile = migrace.match(/create function app\.integrace_pripojeni_hlida_cil_schvalovani\(\)[\s\S]*?end \$\$;/)?.[0] ?? ''
+const pripojeniPobocky = hlaskaPripojeniBanky({ code: '42501', message: 'Kdo schvaluje platby jen na vybraných pobočkách, banku k platebnímu účtu nepřipojuje ani připojení nepřesměruje — banku připojí majitel.' })
+ok('hlaskaPripojeniBanky: schvalovatel jen na pobočkách dostane vlastní větu, databáze ji opravdu říká',
+  /jen na vybraných pobočkách/.test(pripojeniPobocky ?? '') && /nepřipojujete/.test(pripojeniPobocky ?? '')
+  && /raise exception 'Kdo schvaluje platby jen na vybraných pobočkách, banku k platebnímu účtu nepřipojuje/.test(spoustCile),
+  pripojeniPobocky ?? '—')
+ok('hlaskaPripojeniBanky: jiný kód, jiná hláška a nic → null',
+  hlaskaPripojeniBanky({ code: '23514', message: 'banku k platebnímu účtu nepřipojuje' }) === null
+  && hlaskaPripojeniBanky({ code: '42501', message: 'Připojení banky nejde přesměrovat na jiný platební účet' }) === null
+  && hlaskaPripojeniBanky(null) === null && hlaskaPripojeniBanky(undefined) === null)
+{
+  const banka = bezKomentaru(cist('app/[rozsah]/finance/integrace/banka/akce.ts'))
+  const sVetou = banka.match(/hlaskaPripojeniBanky\((chybaPripojeni|error)\) \?\? hlaskaZalozeniPripojeni\(\1\)/g) ?? []
+  ok('Integrace banky: všechna 4 založení připojení řeknou odmítnutí kvůli schvalování vlastní větou',
+    sVetou.length === 4 && (banka.match(/hlaskaZalozeniPripojeni\((chybaPripojeni|error)\)/g) ?? []).length === 4,
+    `${sVetou.length}`)
 }
 
 // Formulář limitu: předvyplní platné, prázdné pole jen s „Bez limitu“.

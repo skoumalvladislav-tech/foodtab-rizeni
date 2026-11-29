@@ -25,6 +25,9 @@ import { ucetKbJinde } from '@/lib/kb-adaa-ucty'
 // 23505 (účet už má připojení) i 23514 (účet je vypnutý — spoušť
 // trg_pripojeni_vypnuteho_uctu, krok 3) se řekne větou, ne „nepodařilo".
 import { hlaskaZalozeniPripojeni } from '@/lib/finance-ucty-pobocek'
+// 42501: kdo schvaluje platby jen na vybraných pobočkách, banku nepřipojí
+// (spoušť trg_schvalovani_cil_pripojeni, krok 4) — vlastní věta.
+import { hlaskaPripojeniBanky } from '@/lib/schvalovani'
 
 /**
  * Stejný vzor jako `zakladniAdresa` v nastaveni/lide/akce.ts (pozvánky
@@ -125,7 +128,7 @@ export async function pripojitFioUcet(formData: FormData): Promise<void> {
     .single()
 
   if (chybaPripojeni || !pripojeni) {
-    const zprava = hlaskaZalozeniPripojeni(chybaPripojeni)
+    const zprava = hlaskaPripojeniBanky(chybaPripojeni) ?? hlaskaZalozeniPripojeni(chybaPripojeni)
     redirect(`/${rozsah}/finance/integrace/banka?chyba=${encodeURIComponent(zprava)}`)
   }
 
@@ -197,7 +200,7 @@ export async function zahajitPripojeniEnableBanking(formData: FormData): Promise
     .single()
 
   if (chybaPripojeni || !pripojeni) {
-    const zprava = hlaskaZalozeniPripojeni(chybaPripojeni)
+    const zprava = hlaskaPripojeniBanky(chybaPripojeni) ?? hlaskaZalozeniPripojeni(chybaPripojeni)
     redirect(`/${rozsah}/finance/integrace/banka?chyba=${encodeURIComponent(zprava)}`)
   }
 
@@ -257,7 +260,7 @@ export async function zahajitPripojeniSaltEdgeAkce(formData: FormData): Promise<
     .single()
 
   if (chybaPripojeni || !pripojeni) {
-    const zprava = hlaskaZalozeniPripojeni(chybaPripojeni)
+    const zprava = hlaskaPripojeniBanky(chybaPripojeni) ?? hlaskaZalozeniPripojeni(chybaPripojeni)
     redirect(`/${rozsah}/finance/integrace/banka?chyba=${encodeURIComponent(zprava)}`)
   }
 
@@ -507,7 +510,7 @@ export async function zahajitPripojeniKb(formData: FormData): Promise<void> {
       .select('id')
       .single()
     if (error || !pripojeni) {
-      const zprava = hlaskaZalozeniPripojeni(error)
+      const zprava = hlaskaPripojeniBanky(error) ?? hlaskaZalozeniPripojeni(error)
       redirect(cestaBanky(rozsah, { chyba: zprava }))
     }
     pripojeniId = pripojeni.id as string

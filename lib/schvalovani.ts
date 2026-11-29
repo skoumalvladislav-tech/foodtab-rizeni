@@ -43,8 +43,9 @@ export const PROC_NESMI_OBNOVIT =
 /**
  * Hláška, když databáze odmítne přesun platebního účtu mezi pobočkami
  * kvůli schvalování (spoušť trg_platebni_ucty_hlida_presun_schvalovani):
- * účet s platbami přesune jen majitel (nebo schvalovatel bez limitu
- * za celou firmu) a schvalovatel omezený na pobočky nepřesune žádný.
+ * účet s platbami nebo s živým připojením banky přesune jen majitel (nebo
+ * schvalovatel bez limitu za celou firmu) a schvalovatel omezený na
+ * pobočky nepřesune žádný.
  * Jiná chyba → null (rozhodne obecná hláška úpravy účtu).
  */
 export function hlaskaPresunuUctu(chyba: { code?: string | null; message?: string | null } | null | undefined): string | null {
@@ -54,7 +55,22 @@ export function hlaskaPresunuUctu(chyba: { code?: string | null; message?: strin
     return 'Platby schvalujete jen na vybraných pobočkách, proto platební účty mezi pobočkami nepřesouváte — účet přesune majitel.'
   }
   if (/Účet už má platby/.test(zprava)) {
-    return `Účet už má platby — přesunem by se změnilo, které pobočce patří a kdo je smí schvalovat. Přesune ho majitel nebo ten, kdo má právo „${NAZEV_PRAVA_SCHVALOVAT}“ bez limitu a za celou firmu.`
+    return `Účet už má platby nebo na něj míří připojení banky — přesunem by se změnilo, které pobočce platby patří a kdo je smí schvalovat. Přesune ho majitel nebo ten, kdo má právo „${NAZEV_PRAVA_SCHVALOVAT}“ bez limitu a za celou firmu.`
+  }
+  return null
+}
+
+/**
+ * Hláška, když databáze odmítne založit připojení banky kvůli
+ * schvalování (spoušť trg_schvalovani_cil_pripojeni): kdo schvaluje
+ * platby jen na vybraných pobočkách, banku nepřipojuje — rozhodoval by
+ * sám, které pobočce platby z banky patří. Jiná chyba → null (rozhodne
+ * obecná hláška založení připojení).
+ */
+export function hlaskaPripojeniBanky(chyba: { code?: string | null; message?: string | null } | null | undefined): string | null {
+  if (chyba?.code !== '42501') return null
+  if (/banku k platebnímu účtu nepřipojuje/.test(chyba.message ?? '')) {
+    return 'Platby schvalujete jen na vybraných pobočkách, proto banku k platebnímu účtu nepřipojujete — rozhodovali byste sami, které pobočce platby z banky patří. Banku připojí majitel.'
   }
   return null
 }

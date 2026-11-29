@@ -31,8 +31,11 @@
 --  12. schválení oklikou: limit na celou platbu, ne její část; přesun účtu
 --      mezi pobočkami; limit zařazení nezmizí smazáním ani přeřazením;
 --      obnova schválené faktury z archivu; jistá shoda z výpisu potvrzeného
---      bankou se zapíše jako „z banky“. Objednávky (oddíl 9): schválení nejde
---      přeskočit, položky po schválení nejdou změnit, prázdná a bez ceny.
+--      bankou se zapíše jako „z banky“; připojení banky nejde přesměrovat
+--      na jiný účet a účet, na který míří, přesunout (12g). Objednávky
+--      (oddíl 9): schválení nejde přeskočit, položky po schválení nejdou
+--      změnit, prázdná a bez ceny, schválená nejde na jinou pobočku ani
+--      k jinému dodavateli.
 --
 -- Vlastní firmy a vlastní id — CI pouští všechny scénáře v jedné databázi.
 
@@ -1014,6 +1017,45 @@ select pg_temp.check('objednávka bez položky se neschválí — 23514; s polo�
   and exists (select 1 from public.schvalovaci_zaznamy where predmet_id = :'obj4' and akce = 'objednavka_schvalena'
                 and kdo = :'maj' and castka_haleru is null and podle = 'majitel'));
 
+-- Schválení platí pro pobočku a dodavatele, pro které bylo dané —
+-- schvalit_objednavku se ptá app.smi_schvalit na pobočku objednávky.
+-- Přesunem schválené objednávky na jinou pobočku (i bez pobočky) by
+-- platila tam, kde schvalovatel právo nemá (kontrola 29. 11.).
+insert into public.kontakty (tenant_id, nazev, je_dodavatel) values (:'firma', 'Dodavatel 114 B', true) returning id as kontakt2 \gset
+insert into public.objednavky_dodavatelum (tenant_id, branch_id, kontakt_id, cislo)
+values (:'firma', :'pa', :'kontakt', 'K114-OBJ-5') returning id as obj5 \gset
+insert into public.objednavky_polozky (tenant_id, objednavka_id, nazev, mnozstvi_objednano, cena_za_jednotku_haleru)
+values (:'firma', :'obj5', 'Olej 114', 2, 20000);
+set role authenticated;
+select set_config('test.user_id', :'maj', false);
+select pg_temp.hodnota(format('select public.schvalit_objednavku(%L, %L)', :'firma', :'obj5')) as v \gset
+select set_config('test.user_id', :'bara', false);
+select pg_temp.check('Bára: schválenou objednávku nepřesune na jinou pobočku ani bez pobočky, nedá jinému dodavateli, ani odeslanou — 42501',
+  :'v' not like 'chyba%'
+  and pg_temp.spadne_hlaskou(format('update public.objednavky_dodavatelum set branch_id = %L where id = %L', :'pb', :'obj5'),
+                             '42501', 'nejde přesunout na jinou pobočku')
+  and pg_temp.spadne_hlaskou(format('update public.objednavky_dodavatelum set branch_id = null where id = %L', :'obj5'),
+                             '42501', 'nejde přesunout na jinou pobočku')
+  and pg_temp.spadne_hlaskou(format('update public.objednavky_dodavatelum set kontakt_id = %L where id = %L', :'kontakt2', :'obj4'),
+                             '42501', 'ani dát jinému dodavateli')
+  and pg_temp.spadne_hlaskou(format('update public.objednavky_dodavatelum set branch_id = %L where id = %L', :'pa', :'obj1'),
+                             '42501', 'nejde přesunout na jinou pobočku')
+  and (select stav || '|' || branch_id || '|' || kontakt_id from public.objednavky_dodavatelum where id = :'obj5')
+      = 'schvaleno|' || :'pa' || '|' || :'kontakt'
+  and (select kontakt_id from public.objednavky_dodavatelum where id = :'obj4') = :'kontakt'
+  and (select branch_id from public.objednavky_dodavatelum where id = :'obj1') is null);
+select pg_temp.zmeneno(format('update public.objednavky_dodavatelum set branch_id = %L, kontakt_id = %L where id = %L',
+  :'pa', :'kontakt2', :'obj2')) as v \gset
+select pg_temp.zmeneno(format($s$update public.objednavky_dodavatelum set stav = 'koncept', branch_id = %L where id = %L$s$,
+  :'pb', :'obj5')) as v2 \gset
+reset role;
+select set_config('test.user_id', '', false);
+select pg_temp.check('Bára: koncept přesune i dá jinému dodavateli dál, schválenou spolu s vrácením do konceptu taky — naměřeno: '
+    || :'v' || ' / ' || :'v2',
+  :'v' = '1' and :'v2' = '1'
+  and (select branch_id || '|' || kontakt_id from public.objednavky_dodavatelum where id = :'obj2') = :'pa' || '|' || :'kontakt2'
+  and (select stav || '|' || branch_id from public.objednavky_dodavatelum where id = :'obj5') = 'koncept|' || :'pb');
+
 
 \echo ''
 \echo '== 10. Zkouška 11: živé tvary faktur projdou beze změny ================='
@@ -1343,6 +1385,117 @@ select pg_temp.check('katalog: spouště oddílu 14 rozhodují s právy volajíc
                                     ('public.faktury'::regclass::oid, 'trg_faktury_hlida_obnovu_schvalene'::name))) = 5
   and has_function_privilege('authenticated', 'public.obnovit_fakturu_z_archivu(uuid, uuid)', 'execute')
   and not has_function_privilege('anon', 'public.obnovit_fakturu_z_archivu(uuid, uuid)', 'execute'));
+
+-- 12g. Kam míří připojení banky (migrace 14d, kontrola 29. 11.).
+-- Synchronizace zapisuje pohyby `banka_api` na účet, kam míří připojení,
+-- a párování se ptá na pobočku toho účtu. Přesměrováním připojení
+-- firemního účtu na účet pobočky by schvalovatel té pobočky další platby
+-- z banky spároval — oklikou kolem 12b. Pavel, Bára, Lukáš a Nina tu
+-- dostanou integrace.manage jako výjimku: politika připojení je pustí,
+-- zastavit to musí spoušť.
+insert into public.employee_permissions (tenant_id, employee_id, permission_key, granted) values
+  (:'firma', :'e_pavel', 'integrace.manage', true),
+  (:'firma', :'e_bara',  'integrace.manage', true),
+  (:'firma', :'e_luk',   'integrace.manage', true),
+  (:'firma', :'e_nina',  'integrace.manage', true);
+insert into public.platebni_ucty (tenant_id, branch_id, nazev, typ)
+values (:'firma', null, 'Krok114 12g firemní účet', 'banka') returning id as u_g_firma \gset
+insert into public.platebni_ucty (tenant_id, branch_id, nazev, typ)
+values (:'firma', null, 'Krok114 12g firemní účet 2', 'banka') returning id as u_g_firma2 \gset
+insert into public.platebni_ucty (tenant_id, branch_id, nazev, typ)
+values (:'firma', :'pa', 'Krok114 12g účet PA', 'banka') returning id as u_g_pa \gset
+insert into public.platebni_ucty (tenant_id, branch_id, nazev, typ)
+values (:'firma', :'pa', 'Krok114 12g účet PA 2', 'banka') returning id as u_g_pa2 \gset
+insert into public.integrace_pripojeni (tenant_id, oblast, poskytovatel, rezim, nazev, stav, platebni_ucet_id)
+values (:'firma', 'banka', 'krok114-banka-g', 'zakaznicky', 'Krok114 12g banka', 'pripojeno', :'u_g_firma')
+returning id as c_g \gset
+
+set role authenticated;
+select set_config('test.user_id', :'pavel', false);
+select pg_temp.check('Pavel schvaluje jen na PA: připojení firemního účtu na účet PA nepřesměruje — 42501, míří dál na firemní účet',
+  pg_temp.spadne_hlaskou(format('update public.integrace_pripojeni set platebni_ucet_id = %L where id = %L', :'u_g_pa', :'c_g'),
+                         '42501', 'banku k platebnímu účtu nepřipojuje')
+  and (select platebni_ucet_id from public.integrace_pripojeni where id = :'c_g') = :'u_g_firma');
+select set_config('test.user_id', :'bara', false);
+select pg_temp.check('Bára bez práva schvalovat: připojení nepřesměruje na účet PA ani na žádný účet — 42501',
+  pg_temp.spadne_hlaskou(format('update public.integrace_pripojeni set platebni_ucet_id = %L where id = %L', :'u_g_pa', :'c_g'),
+                         '42501', 'Připojení banky nejde přesměrovat')
+  and pg_temp.spadne_hlaskou(format('update public.integrace_pripojeni set platebni_ucet_id = null where id = %L', :'c_g'),
+                             '42501', 'Připojení banky nejde přesměrovat'));
+select pg_temp.zmeneno(format('update public.integrace_pripojeni set nazev = %L, platebni_ucet_id = %L where id = %L',
+  'Krok114 12g banka 2', :'u_g_firma', :'c_g')) as v \gset
+select set_config('test.user_id', :'luk', false);
+select pg_temp.check('Lukáš s limitem: připojení nepřesměruje — 42501, udělovat schvalování nesmí',
+  pg_temp.spadne_hlaskou(format('update public.integrace_pripojeni set platebni_ucet_id = %L where id = %L', :'u_g_pa', :'c_g'),
+                         '42501', 'Připojení banky nejde přesměrovat'));
+select set_config('test.user_id', :'nina', false);
+select pg_temp.zmeneno(format('update public.integrace_pripojeni set platebni_ucet_id = %L where id = %L', :'u_g_pa', :'c_g')) as v2 \gset
+select set_config('test.user_id', :'maj', false);
+select pg_temp.zmeneno(format('update public.integrace_pripojeni set platebni_ucet_id = %L where id = %L', :'u_g_firma', :'c_g')) as v3 \gset
+reset role;
+select set_config('test.user_id', '', false);
+select pg_temp.check('Bára připojení dál upraví, když cíl nemění; Nina bez limitu a majitelka ho přesměrují a vrátí — naměřeno: '
+    || :'v' || ' / ' || :'v2' || ' / ' || :'v3',
+  :'v' = '1' and :'v2' = '1' and :'v3' = '1'
+  and (select nazev || '|' || platebni_ucet_id from public.integrace_pripojeni where id = :'c_g') = 'Krok114 12g banka 2|' || :'u_g_firma');
+
+set role authenticated;
+select set_config('test.user_id', :'pavel', false);
+select pg_temp.check('Pavel schvaluje jen na PA: banku nepřipojí k účtu PA, ani připojením pobočky PA, ani k firemnímu účtu — 42501',
+  pg_temp.spadne_hlaskou(format('insert into public.integrace_pripojeni (tenant_id, oblast, poskytovatel, rezim, nazev, stav, platebni_ucet_id) values (%L, %L, %L, %L, %L, %L, %L)',
+    :'firma', 'banka', 'krok114-banka-g2', 'zakaznicky', 'Krok114 12g Pavel', 'pripojuje_se', :'u_g_pa2'), '42501', 'banku k platebnímu účtu nepřipojuje')
+  and pg_temp.spadne_hlaskou(format('insert into public.integrace_pripojeni (tenant_id, branch_id, oblast, poskytovatel, rezim, nazev, stav, platebni_ucet_id) values (%L, %L, %L, %L, %L, %L, %L, %L)',
+    :'firma', :'pa', 'banka', 'krok114-banka-g2', 'zakaznicky', 'Krok114 12g Pavel PA', 'pripojuje_se', :'u_g_pa2'), '42501', 'banku k platebnímu účtu nepřipojuje')
+  and pg_temp.spadne_hlaskou(format('insert into public.integrace_pripojeni (tenant_id, oblast, poskytovatel, rezim, nazev, stav, platebni_ucet_id) values (%L, %L, %L, %L, %L, %L, %L)',
+    :'firma', 'banka', 'krok114-banka-g2', 'zakaznicky', 'Krok114 12g Pavel firma', 'pripojuje_se', :'u_g_firma2'), '42501', 'banku k platebnímu účtu nepřipojuje')
+  and not exists (select 1 from public.integrace_pripojeni where tenant_id = :'firma' and poskytovatel = 'krok114-banka-g2'));
+select set_config('test.user_id', :'bara', false);
+select pg_temp.projde(format('insert into public.integrace_pripojeni (tenant_id, oblast, poskytovatel, rezim, nazev, stav, platebni_ucet_id) values (%L, %L, %L, %L, %L, %L, %L)',
+    :'firma', 'banka', 'krok114-banka-g3', 'zakaznicky', 'Krok114 12g Bára', 'pripojuje_se', :'u_g_pa2')) as v \gset
+reset role;
+select id as c_g3 from public.integrace_pripojeni where tenant_id = :'firma' and poskytovatel = 'krok114-banka-g3' \gset
+set role authenticated;
+select set_config('test.user_id', :'bara', false);
+select pg_temp.check('Bára bez práva schvalovat: nové připojení k účtu PA založí — otázka 168; přesměrovat ho pak nejde — 42501',
+  :'v'::boolean
+  and pg_temp.spadne_hlaskou(format('update public.integrace_pripojeni set platebni_ucet_id = %L where id = %L', :'u_g_firma2', :'c_g3'),
+                             '42501', 'Připojení banky nejde přesměrovat'));
+
+-- Účet, na který živé připojení míří, má platby „na cestě" — přesunem
+-- by se změnilo, které pobočce patří (14a). Jinak by šlo banku připojit
+-- k firemnímu účtu a ten před první synchronizací přesunout na pobočku.
+select pg_temp.check('Bára: firemní účet, na který míří živé připojení banky, nepřesune ani bez plateb — 42501',
+  not exists (select 1 from public.transakce where ucet_id = :'u_g_firma')
+  and pg_temp.spadne_hlaskou(format('update public.platebni_ucty set branch_id = %L where id = %L', :'pa', :'u_g_firma'),
+                             '42501', 'míří připojení banky')
+  and (select branch_id from public.platebni_ucty where id = :'u_g_firma') is null);
+select set_config('test.user_id', :'nina', false);
+select pg_temp.zmeneno(format('update public.platebni_ucty set branch_id = %L where id = %L', :'pb', :'u_g_firma')) as v \gset
+select pg_temp.zmeneno(format('update public.platebni_ucty set branch_id = null where id = %L', :'u_g_firma')) as v2 \gset
+select set_config('test.user_id', :'bara', false);
+select pg_temp.zmeneno(format($s$update public.integrace_pripojeni set stav = 'odpojeno', odpojeno_kdy = now() where id = %L$s$, :'c_g')) as v3 \gset
+select pg_temp.zmeneno(format('update public.platebni_ucty set branch_id = %L where id = %L', :'pb', :'u_g_firma')) as v4 \gset
+select pg_temp.zmeneno(format('update public.platebni_ucty set branch_id = null where id = %L', :'u_g_firma')) as v5 \gset
+reset role;
+select set_config('test.user_id', '', false);
+select pg_temp.check('účet s živým připojením přesune a vrátí Nina bez limitu; Bára připojení odpojí a prázdný účet pak přesune — otázka 167 — naměřeno: '
+    || :'v' || ' / ' || :'v2' || ' / ' || :'v3' || ' / ' || :'v4' || ' / ' || :'v5',
+  :'v' = '1' and :'v2' = '1' and :'v3' = '1' and :'v4' = '1' and :'v5' = '1'
+  and (select branch_id from public.platebni_ucty where id = :'u_g_firma') is null);
+
+-- Spouště BEFORE téže tabulky běží podle jména, typ name řadí jako C.
+-- Spoušť cíle musí být poslední, ať se chyba dat ohlásí dřív než právo.
+select pg_temp.check('katalog: spoušť cíle připojení rozhoduje s právy volajícího, je zapnutá a běží až po kontrole firmy a vypnutého účtu',
+  not (select prosecdef from pg_proc where oid = 'app.integrace_pripojeni_hlida_cil_schvalovani()'::regprocedure)
+  and exists (select 1 from pg_trigger
+               where tgrelid = 'public.integrace_pripojeni'::regclass
+                 and tgfoid = 'app.integrace_pripojeni_hlida_cil_schvalovani()'::regprocedure
+                 and not tgisinternal and tgenabled <> 'D')
+  and (select t.tgfoid from pg_trigger t
+        where t.tgrelid = 'public.integrace_pripojeni'::regclass and not t.tgisinternal and t.tgtype & 2 = 2
+        order by t.tgname desc limit 1) = 'app.integrace_pripojeni_hlida_cil_schvalovani()'::regprocedure
+  and not has_function_privilege('authenticated', 'app.integrace_pripojeni_hlida_cil_schvalovani()', 'execute')
+  and not has_function_privilege('anon', 'app.schvalovani_ucet_ma_zive_pripojeni(uuid, uuid)', 'execute'));
 
 \echo ''
 \echo '== KROK 114 HOTOV ========================================'
