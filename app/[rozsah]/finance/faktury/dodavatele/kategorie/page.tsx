@@ -5,6 +5,7 @@ import { getCurrentTenantId, zkusPristup } from '@/lib/firma'
 import { odkazNaPrihlaseni } from '@/lib/prihlaseni-adresa'
 import { pristupKFakturam } from '@/lib/faktury-pristup'
 import {
+  dodavatelCekaNaRozhodnuti,
   duvodOsireleVychozi,
   navrhnoutKategoriiDodavatele,
   predvolbaKategorieDodavatele,
@@ -34,12 +35,16 @@ export const dynamic = 'force-dynamic'
  * zařadí až tlačítko s počtem a otiskem sady ze suchého běhu — když se
  * sada mezitím změní (i při stejném počtu), databáze nic nezapíše.
  * Hromadně se zařazují jen faktury, které se počítají do nákladů, a ty,
- * kterým k tomu chybí jen DUZP (k_zarazeni). Výchozí pohled ukazuje
- * dodavatele s jakoukoli fakturou bez kategorie (bez_kategorie), i když
- * jsou to jen doklady ke kontrole — výchozí kategorii jim jde potvrdit.
+ * kterým k tomu chybí jen DUZP (k_zarazeni). Výchozí pohled ukazuje jen
+ * dodavatele, u kterých je co potvrdit nebo zařadit
+ * (dodavatelCekaNaRozhodnuti): faktury k zařazení, nebo bez potvrzené
+ * výchozí kategorie aspoň jedna faktura bez kategorie z přehledu nákladů
+ * — i doklad ke kontrole. Zbylá duplicita, archiv nebo odmítnutá faktura
+ * bez kategorie tam dodavatele nedrží.
  *
  * Výchozí kategorie, jejíž klíč dnes žádná faktura nemá, je dole zvlášť
- * s důvodem (duvodOsireleVychozi) a jde jen zrušit.
+ * s důvodem (duvodOsireleVychozi — i podle toho, jestli je kategorie
+ * zapnutá) a jde jen zrušit.
  */
 
 const karta = {
@@ -121,8 +126,9 @@ export default async function KategorieDodavatelu({
   const osirele = radky.filter((d) => d.osirela)
   const vsichni = radky.filter((d) => !d.osirela)
   const ukazatVse = sp.vse === '1'
-  // Jakákoli faktura bez kategorie (i doklad ke kontrole) — ne jen ty k hromadnému zařazení.
-  const dodavatele = ukazatVse ? vsichni : vsichni.filter((d) => d.bez_kategorie > 0)
+  // Jen dodavatelé, u kterých je co potvrdit nebo zařadit — zbylá duplicita
+  // nebo odmítnutá faktura bez kategorie je v seznamu nedrží.
+  const dodavatele = ukazatVse ? vsichni : vsichni.filter(dodavatelCekaNaRozhodnuti)
   const zaklad = `/${rozsah}/finance/faktury/dodavatele/kategorie`
 
   return (
@@ -155,14 +161,16 @@ export default async function KategorieDodavatelu({
 
         <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap', fontSize: '13px' }}>
           {ukazatVse
-            ? <Link href={zaklad}>Jen dodavatelé s nezařazenými fakturami</Link>
+            ? <Link href={zaklad}>Jen dodavatelé, u kterých je co potvrdit nebo zařadit</Link>
             : <Link href={`${zaklad}?vse=1`}>Ukázat všechny dodavatele ({vsichni.length})</Link>}
           <Link href={`/${rozsah}/finance/faktury/prehledy/kategorie`}>Náklady podle kategorie →</Link>
         </div>
 
         {dodavatele.length === 0 ? (
           <p style={{ margin: 0, fontSize: '14px', color: 'var(--muted)' }}>
-            {ukazatVse ? 'Zatím žádné faktury.' : 'Všechny faktury mají kategorii.'}
+            {ukazatVse
+              ? 'Zatím žádné faktury.'
+              : 'U žádného dodavatele teď není co potvrdit ani hromadně zařadit. Faktury bez kategorie, které se hromadně nezařazují, uvidíte po kliknutí na „Ukázat všechny dodavatele“.'}
           </p>
         ) : (
           <ul style={{ margin: 0, padding: 0, listStyle: 'none', display: 'grid', gap: '10px' }}>
@@ -187,6 +195,12 @@ export default async function KategorieDodavatelu({
                         </div>
                       ) : null}
                       {upozorneni ? <div style={{ ...tlumene, color: 'var(--mosaz)' }}>{upozorneni}</div> : null}
+                      {vychozi && !vychozi.aktivni && d.k_zarazeni > 0 ? (
+                        <div style={{ ...tlumene, color: 'var(--mosaz)' }}>
+                          Výchozí kategorie je vypnutá — faktury do ní zařadit nejde. Vyberte jinou, nebo ji
+                          v Kategoriích nákladů zapněte.
+                        </div>
+                      ) : null}
                     </div>
                     <div style={{ textAlign: 'right', fontSize: '13px' }}>
                       <div>Výchozí: <strong>{vychozi ? `${vychozi.nazev}${vychozi.aktivni ? '' : ' (vypnutá)'}` : '—'}</strong></div>
@@ -259,7 +273,7 @@ export default async function KategorieDodavatelu({
                         {d.ico ? `IČO ${d.ico}` : 'bez IČO — dodavatel podle názvu'}
                         {` · výchozí: ${vychozi ? `${vychozi.nazev}${vychozi.aktivni ? '' : ' (vypnutá)'}` : '—'}`}
                       </div>
-                      <div style={{ ...tlumene, color: 'var(--mosaz)' }}>{duvodOsireleVychozi(d)}</div>
+                      <div style={{ ...tlumene, color: 'var(--mosaz)' }}>{duvodOsireleVychozi(d, vychozi?.aktivni === true)}</div>
                     </div>
                     {smiPotvrdit && d.klic ? (
                       <form action={zrusitKategoriiDodavatele}>

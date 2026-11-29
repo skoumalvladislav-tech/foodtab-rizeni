@@ -737,6 +737,12 @@ $$;
 --                  kontrole, upomínky, duplicity, archiv, 'Ke schválení'
 --                  a 'Odmítnuto' (pocet - bez_kategorie = zařazené, z nich
 --                  počítá historie i návrh v lib/finance-kategorie-navrh.ts);
+--   bez_kategorie_v_nakladech  z nich jen ty, které patří do přehledu
+--                  nákladů (app.naklady_oddil není NULL: náklad, bez DUZP,
+--                  ke kontrole, upomínka) — bez duplicit, archivu, 'Ke
+--                  schválení' a 'Odmítnuto'. Podle něj obrazovka pozná
+--                  dodavatele, u kterého je co potvrdit (výchozí pohled);
+--                  duplicita bez kategorie by ho v něm jinak držela natrvalo;
 --   k_zarazeni, s_navrhem a otisk = suchý běh zařazení: jen faktury, které
 --                  by tlačítko „Zařadit" opravdu zařadilo
 --                  (app.faktura_k_hromadnemu_zarazeni).
@@ -750,10 +756,13 @@ $$;
 --     dodavatel podle IČO poznat nedá (bez IČO, neplatné, vlastní nebo
 --     sporné IČO), návrh dostane. Faktury téhož názvu s platným IČO se
 --     poznají podle IČO a výchozí kategorii mají zvlášť.
+-- To vše jen u ZAPNUTÉ kategorie: na vypnutou spoušť návrhu nic nenavrhne
+-- (bere jen aktivní), ať je klíč jakýkoli — obrazovka to napíše přednostně.
 -- Proto je vidět a jde zrušit.
 create function app.kategorie_dodavatelu(p_tenant uuid)
 returns table (klic text, nazev text, ico text, ico_vlastni boolean, ico_sporne boolean,
-               pocet integer, bez_kategorie integer, k_zarazeni integer, s_navrhem integer,
+               pocet integer, bez_kategorie integer, bez_kategorie_v_nakladech integer,
+               k_zarazeni integer, s_navrhem integer,
                kategorie_vychozi uuid, kategorie_historie uuid, historie_pocet integer,
                posledni timestamptz, otisk text, osirela boolean)
 language plpgsql stable security definer set search_path = ''
@@ -780,7 +789,8 @@ begin
     select pa.k, pa.ico_n, f.id as id_f, f.dodavatel as nazev_f, f.kategorie as kat, f.kategorie_navrh as navrh,
            f.prijato_kdy as prijato,
            app.faktura_k_hromadnemu_zarazeni(f.archivovano, f.duplicita, f.stav, f.ke_kontrole, f.duzp, f.kategorie)
-             as k_zarazeni
+             as k_zarazeni,
+           app.naklady_oddil(f.archivovano, f.duplicita, f.stav, f.ke_kontrole, f.duzp) as oddil
       from public.faktury f
       join paru pa on pa.nazev_raw = f.dodavatel
                   and pa.ico_raw is not distinct from f.dodavatel_ico
@@ -793,6 +803,7 @@ begin
            coalesce(bool_or(r.ico_n = v_vlastni), false) as vlastni_s,
            count(*)::integer as pocet_s,
            (count(*) filter (where r.kat is null))::integer as bez_s,
+           (count(*) filter (where r.kat is null and r.oddil is not null))::integer as bez_nakl_s,
            (count(*) filter (where r.k_zarazeni))::integer as k_zarazeni_s,
            (count(*) filter (where r.k_zarazeni and r.navrh is not null))::integer as navrh_s,
            max(r.prijato) as posledni_s,
@@ -822,6 +833,7 @@ begin
          (s.k like 'nazev:%' and s.ico_s is not null and s.ico_s is distinct from v_vlastni),
          s.pocet_s,
          s.bez_s,
+         s.bez_nakl_s,
          s.k_zarazeni_s,
          s.navrh_s,
          d.kategorie,
@@ -846,6 +858,7 @@ begin
          0,
          0,
          0,
+         0,
          o.kat,
          null::uuid,
          0,
@@ -853,7 +866,7 @@ begin
          app.otisk_faktur('{}'::uuid[]),
          true
     from osirele o
-   order by 15, 6 desc, 2;
+   order by 16, 6 desc, 2;
 end
 $$;
 
@@ -1021,7 +1034,8 @@ $$;
 
 create function public.kategorie_dodavatelu(p_tenant uuid)
 returns table (klic text, nazev text, ico text, ico_vlastni boolean, ico_sporne boolean,
-               pocet integer, bez_kategorie integer, k_zarazeni integer, s_navrhem integer,
+               pocet integer, bez_kategorie integer, bez_kategorie_v_nakladech integer,
+               k_zarazeni integer, s_navrhem integer,
                kategorie_vychozi uuid, kategorie_historie uuid, historie_pocet integer,
                posledni timestamptz, otisk text, osirela boolean)
 language sql stable security invoker set search_path = ''

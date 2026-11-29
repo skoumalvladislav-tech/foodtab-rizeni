@@ -94,6 +94,12 @@ export type DodavatelPrehledu = {
    * `pocet - bez_kategorie` = zařazené faktury.
    */
   bez_kategorie: number
+  /**
+   * Z faktur bez kategorie jen ty, které patří do přehledu nákladů (náklad,
+   * bez DUZP, ke kontrole, upomínka) — bez duplicit, archivu, „Ke schválení"
+   * a „Odmítnuto". Pro výchozí pohled (dodavatelCekaNaRozhodnuti).
+   */
+  bez_kategorie_v_nakladech: number
   /** Faktury, které by tlačítko „Zařadit" opravdu zařadilo (suchý běh). */
   k_zarazeni: number
   /** Z faktur k zařazení ty s návrhem (suchý běh). */
@@ -236,14 +242,42 @@ export function upozorneniIcaFirmy(icoZNastaveni: string | null | undefined): st
 }
 
 /**
+ * Patří dodavatel do výchozího pohledu Kategorií dodavatelů — je u něj co
+ * potvrdit nebo zařadit? Ano, když:
+ *   - má faktury k hromadnému zařazení (k_zarazeni) — čeká na tlačítko
+ *     Zařadit, nebo ještě na potvrzení (či výměnu vypnuté) výchozí
+ *     kategorie; nebo
+ *   - nemá potvrzenou výchozí kategorii a má fakturu bez kategorie, která
+ *     patří do přehledu nákladů (i doklad ke kontrole nebo upomínku —
+ *     výchozí kategorii jde potvrdit dopředu).
+ * Duplicity, archiv, „Ke schválení" a „Odmítnuto" bez kategorie dodavatele
+ * ve výchozím pohledu nedrží: hromadně se nezařazují a do nákladů se
+ * nepočítají, takže by v něm zůstal natrvalo bez jakékoli akce.
+ */
+export function dodavatelCekaNaRozhodnuti(
+  d: Pick<DodavatelPrehledu, 'k_zarazeni' | 'kategorie_vychozi' | 'bez_kategorie_v_nakladech'>,
+): boolean {
+  return d.k_zarazeni > 0 || (!d.kategorie_vychozi && d.bez_kategorie_v_nakladech > 0)
+}
+
+/**
  * Co se stane s výchozí kategorií, jejíž klíč dnes žádná faktura nemá
  * (osiřelé potvrzení). Tatáž pravidla jako app.dodavatel_klic a spoušť
- * návrhu: klíč podle NÁZVU platí dál pro každý další doklad téhož názvu,
- * u kterého se dodavatel podle IČO poznat nedá (paragon bez IČO); klíč
- * podle IČO pod vlastním nebo sporným IČO nic nenavrhne; IČO bez faktur
- * navrhne nové faktuře s tímto IČO.
+ * návrhu: VYPNUTÁ kategorie nic nenavrhne, ať je klíč jakýkoli (spoušť
+ * bere jen aktivní); jinak klíč podle NÁZVU platí dál pro každý další
+ * doklad téhož názvu, u kterého se dodavatel podle IČO poznat nedá
+ * (paragon bez IČO); klíč podle IČO pod vlastním nebo sporným IČO nic
+ * nenavrhne; IČO bez faktur navrhne nové faktuře s tímto IČO.
+ * `kategorieAktivni` = je výchozí kategorie v číselníku zapnutá.
  */
-export function duvodOsireleVychozi(d: Pick<DodavatelPrehledu, 'klic' | 'ico_vlastni' | 'ico_sporne'>): string {
+export function duvodOsireleVychozi(
+  d: Pick<DodavatelPrehledu, 'klic' | 'ico_vlastni' | 'ico_sporne'>,
+  kategorieAktivni: boolean,
+): string {
+  if (!kategorieAktivni) {
+    return 'Kategorie je vypnutá, takže nic nenavrhne ani novým dokladům — dokud ji v Kategoriích nákladů'
+      + ' zase nezapnete.'
+  }
   if (d.klic?.startsWith('nazev:')) {
     return 'Platí dál pro doklady s tímto názvem bez IČO (nebo s IČO, podle kterého dodavatele poznat nejde) — ty ji dostanou'
       + ' jako návrh. Dnes se podle tohoto názvu nepozná žádná faktura; faktury téhož názvu s platným IČO se poznají'

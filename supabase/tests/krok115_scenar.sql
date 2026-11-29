@@ -30,9 +30,13 @@
 --      a jen ty, které se v nákladech počítají — doklady ke kontrole,
 --      upomínky, duplicity, archiv, Ke schválení a Odmítnuto ne; audit;
 --      počet bez kategorie zahrnuje i ty nezařaditelné, počet k zařazení
---      ne; osiřelé potvrzení pod IČO, které se stalo sporným: vidět a jde
---      zrušit; osiřelé potvrzení podle názvu: jinak označené a platí dál
---      pro paragon bez IČO; zrušení klíče podle dřívější normalizace;
+--      ne, počet bez kategorie v nákladech jen ty z přehledu nákladů
+--      (zbylá duplicita a odmítnutá faktura dodavatele nedrží ve
+--      výchozím pohledu); osiřelé potvrzení pod IČO, které se stalo
+--      sporným: vidět a jde zrušit; osiřelé potvrzení podle názvu: jinak
+--      označené a platí dál pro paragon bez IČO; osiřelé potvrzení na
+--      vypnutou kategorii nic nenavrhne, po zapnutí ano; zrušení klíče
+--      podle dřívější normalizace;
 --   8. náklady podle kategorie: jen CZK v hlavním součtu (prázdná =
 --      CZK), jiné měny zvlášť, Nezařazeno s návrhem, vynechané
 --      duplicity (příznak i předpona), Ke schválení, Odmítnuto, archiv;
@@ -1063,6 +1067,16 @@ select pg_temp.check('přehled dodavatelů: mlékárna — 10 faktur, všech 10 
   coalesce((select d.pocet || '/' || d.bez_kategorie || '/' || d.k_zarazeni || '/' || d.s_navrhem
               from public.kategorie_dodavatelu(:'firma') d where d.klic = 'nazev:krok115 mlekarna horak'), '(nic)')
     = '10/10/2/2');
+-- Z faktur bez kategorie do přehledu nákladů patří obyčejné M1, M2, oba
+-- doklady ke kontrole a upomínka — duplicity, archiv, Ke schválení
+-- a Odmítnuto ne. Podle toho výchozí pohled obrazovky pozná, u koho je co
+-- potvrdit (dodavatelCekaNaRozhodnuti).
+select pg_temp.check('přehled dodavatelů: mlékárna před zařazením — z 10 bez kategorie patří do nákladů 5 — naměřeno: '
+    || coalesce((select d.bez_kategorie || '/' || d.bez_kategorie_v_nakladech
+                   from public.kategorie_dodavatelu(:'firma') d where d.klic = 'nazev:krok115 mlekarna horak'), '(nic)'),
+  coalesce((select d.bez_kategorie || '/' || d.bez_kategorie_v_nakladech
+              from public.kategorie_dodavatelu(:'firma') d where d.klic = 'nazev:krok115 mlekarna horak'), '(nic)')
+    = '10/5');
 -- Otisk sady, kterou majitelka viděla (M1, M2). Pak se sada změní při
 -- stejném počtu: M1 zařadí ručně správce Faktur, přibude M3.
 select set_config('test.user_id', :'maj', false);
@@ -1110,8 +1124,87 @@ select pg_temp.check('přehled po zařazení mlékárny: 11 faktur, 8 bez katego
                    || '/' || coalesce((d.kategorie_historie = :'k_potraviny')::text, 'žádná') || '/' || d.historie_pocet
               from public.kategorie_dodavatelu(:'firma') d where d.klic = 'nazev:krok115 mlekarna horak'), '(nic)')
     = '11/8/0/true/2');
+select pg_temp.check('přehled po zařazení mlékárny: z 8 bez kategorie patří do nákladů 3 — dva doklady ke kontrole a upomínka — naměřeno: '
+    || coalesce((select d.bez_kategorie || '/' || d.bez_kategorie_v_nakladech
+                   from public.kategorie_dodavatelu(:'firma') d where d.klic = 'nazev:krok115 mlekarna horak'), '(nic)'),
+  coalesce((select d.bez_kategorie || '/' || d.bez_kategorie_v_nakladech
+              from public.kategorie_dodavatelu(:'firma') d where d.klic = 'nazev:krok115 mlekarna horak'), '(nic)')
+    = '8/3');
 reset role;
 select set_config('test.user_id', '', false);
+
+-- Dodavatel, kterému po potvrzení a zařazení zbyla jen duplicita
+-- a odmítnutá faktura bez kategorie: v nákladech nic, k zařazení nic —
+-- ve výchozím pohledu obrazovky nesmí zůstat natrvalo.
+select pg_temp.faktura(:'firma', 'Krok115 Dupl s.r.o.', null, 'K115-DU1') as f_du1 \gset
+select pg_temp.faktura(:'firma', 'Krok115 Dupl s.r.o.', null, 'K115-DU2') as f_du2 \gset
+select pg_temp.faktura(:'firma', 'Krok115 Dupl s.r.o.', null, 'K115-DU3', 100000, 'CZK', null,
+  'Duplicitní - zkontrolovat (Ke kontrole úhrady)') as f_du3 \gset
+select pg_temp.faktura(:'firma', 'Krok115 Dupl s.r.o.', null, 'K115-DU4', 100000, 'CZK', null,
+  'Odmítnuto') as f_du4 \gset
+set role authenticated;
+select set_config('test.user_id', :'maj', false);
+select pg_temp.check('příprava: majitelka potvrdí dodavatele Dupl → Potraviny',
+  pg_temp.projde(format('select public.nastavit_kategorii_dodavatele(%L, %L, %L)', :'firma', 'nazev:krok115 dupl', :'k_potraviny')));
+select pg_temp.check('příprava: majitelka zařadí obě obyčejné faktury Dupl: 2',
+  pg_temp.cislo(format('select public.zaradit_faktury_dodavatele(%L, %L, 2, %L)', :'firma', 'nazev:krok115 dupl',
+    pg_temp.otisk(:'firma', 'nazev:krok115 dupl'))) = 2);
+select set_config('test.user_id', :'cte_fak', false);
+select pg_temp.check('přehled dodavatelů: Dupl po zařazení — 4 faktury, 2 bez kategorie: duplicita a Odmítnuto, v nákladech 0, k zařazení 0 — naměřeno: '
+    || coalesce((select d.pocet || '/' || d.bez_kategorie || '/' || d.bez_kategorie_v_nakladech || '/' || d.k_zarazeni
+                   from public.kategorie_dodavatelu(:'firma') d where d.klic = 'nazev:krok115 dupl'), '(nic)'),
+  coalesce((select d.pocet || '/' || d.bez_kategorie || '/' || d.bez_kategorie_v_nakladech || '/' || d.k_zarazeni
+              from public.kategorie_dodavatelu(:'firma') d where d.klic = 'nazev:krok115 dupl'), '(nic)')
+    = '4/2/0/0');
+reset role;
+select set_config('test.user_id', '', false);
+
+-- Osiřelé potvrzení na VYPNUTOU kategorii nic nenavrhne — spoušť bere
+-- jen aktivní kategorii, ať je klíč jakýkoli. Obrazovka to musí napsat
+-- (duvodOsireleVychozi s aktivitou kategorie), ne slibovat návrh. Po
+-- zapnutí se zase navrhuje. Vlastní kategorie, ať vypnutí nesahá na jiné.
+set role authenticated;
+select set_config('test.user_id', :'spr_fin', false);
+select pg_temp.check('příprava: správa financí přidá kategorii Krok115 Vrabčí',
+  pg_temp.projde(format($s$insert into public.nakladove_kategorie (tenant_id, skupina, nazev)
+                           values (%L, 'Ostatní', 'Krok115 Vrabčí')$s$, :'firma')));
+reset role;
+select set_config('test.user_id', '', false);
+select id as k_vrabci from public.nakladove_kategorie where tenant_id = :'firma' and nazev = 'Krok115 Vrabčí' \gset
+select pg_temp.faktura(:'firma', 'Krok115 Vrabec', null, 'K115-VR1', 5000) as f_vr1 \gset
+set role authenticated;
+select set_config('test.user_id', :'maj', false);
+select pg_temp.check('příprava: majitelka potvrdí Vrabce podle názvu → Krok115 Vrabčí',
+  pg_temp.projde(format('select public.nastavit_kategorii_dodavatele(%L, %L, %L)', :'firma', 'nazev:krok115 vrabec', :'k_vrabci')));
+select pg_temp.check('příprava: majitelka smaže paragon Vrabce: 1 řádek',
+  pg_temp.zmeneno(format('delete from public.faktury where tenant_id = %L and id = %L', :'firma', :'f_vr1')) = 1);
+select set_config('test.user_id', :'spr_fin', false);
+select pg_temp.check('příprava: správa financí kategorii Krok115 Vrabčí vypne: 1 řádek',
+  pg_temp.zmeneno(format('update public.nakladove_kategorie set aktivni = false where id = %L', :'k_vrabci')) = 1);
+select set_config('test.user_id', :'cte_fak', false);
+select pg_temp.check('přehled dodavatelů: osiřelé potvrzení Vrabce podle názvu je vidět a míří na vypnutou kategorii — naměřeno: '
+    || coalesce((select d.osirela || '/' || (d.kategorie_vychozi = :'k_vrabci') || '/' || k.aktivni
+                   from public.kategorie_dodavatelu(:'firma') d
+                   join public.nakladove_kategorie k on k.id = d.kategorie_vychozi
+                  where d.klic = 'nazev:krok115 vrabec'), '(nic)'),
+  coalesce((select d.osirela || '/' || (d.kategorie_vychozi = :'k_vrabci') || '/' || k.aktivni
+              from public.kategorie_dodavatelu(:'firma') d
+              join public.nakladove_kategorie k on k.id = d.kategorie_vychozi
+             where d.klic = 'nazev:krok115 vrabec'), '(nic)')
+    = 'true/true/false');
+reset role;
+select set_config('test.user_id', '', false);
+set role service_role;
+select pg_temp.faktura(:'firma', 'Krok115 Vrabec', null, 'K115-VR2', 5000) as f_vr2 \gset
+reset role;
+select pg_temp.check('osiřelé potvrzení na vypnutou kategorii: nový paragon Vrabce od příjmu bez návrhu',
+  pg_temp.kat(:'f_vr2') = '-/-');
+update public.nakladove_kategorie set aktivni = true where id = :'k_vrabci';
+set role service_role;
+select pg_temp.faktura(:'firma', 'Krok115 Vrabec', null, 'K115-VR3', 5000) as f_vr3 \gset
+reset role;
+select pg_temp.check('po zapnutí kategorie Krok115 Vrabčí: další paragon Vrabce návrh dostane',
+  pg_temp.kat(:'f_vr3') = '-/' || :'k_vrabci');
 
 
 \echo ''

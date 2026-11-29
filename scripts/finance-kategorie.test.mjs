@@ -31,6 +31,7 @@ const {
 const {
   KODY_VYCHOZI_SADY, PRAVIDLA_NAZVU, pravidloProNazev, navrhnoutKategoriiDodavatele, upozorneniKIcu,
   predvolbaKategorieDodavatele, upozorneniIcaFirmy, volbyKategorie, duvodOsireleVychozi,
+  dodavatelCekaNaRozhodnuti,
 } = await import('../lib/finance-kategorie-navrh.ts')
 const {
   sestavPrehledNakladu, menaNeboCzk, obdobiZParametru, NEZNAMA_SKUPINA,
@@ -188,11 +189,17 @@ console.log('\n== Návrh kategorie dodavatele (jen navrhuje) ==')
   }
   // Osiřelé potvrzení: podle názvu platí dál (paragon bez IČO návrh dostane),
   // pod vlastním nebo sporným IČO nic nenavrhne, IČO bez faktur navrhne nové faktuře.
+  const OSIRELE = {
+    nazev: { klic: 'nazev:krok115 kos', ico_vlastni: false, ico_sporne: false },
+    vlastni: { klic: 'ico:21249946', ico_vlastni: true, ico_sporne: false },
+    sporne: { klic: 'ico:22222227', ico_vlastni: false, ico_sporne: true },
+    bezFaktur: { klic: 'ico:77777778', ico_vlastni: false, ico_sporne: false },
+  }
   {
-    const nazev = duvodOsireleVychozi({ klic: 'nazev:krok115 kos', ico_vlastni: false, ico_sporne: false })
-    const vlastni = duvodOsireleVychozi({ klic: 'ico:21249946', ico_vlastni: true, ico_sporne: false })
-    const sporne = duvodOsireleVychozi({ klic: 'ico:22222227', ico_vlastni: false, ico_sporne: true })
-    const bezFaktur = duvodOsireleVychozi({ klic: 'ico:77777778', ico_vlastni: false, ico_sporne: false })
+    const nazev = duvodOsireleVychozi(OSIRELE.nazev, true)
+    const vlastni = duvodOsireleVychozi(OSIRELE.vlastni, true)
+    const sporne = duvodOsireleVychozi(OSIRELE.sporne, true)
+    const bezFaktur = duvodOsireleVychozi(OSIRELE.bezFaktur, true)
     ok(`osiřelé potvrzení: podle názvu platí dál, vlastní a sporné IČO nic nenavrhne, IČO bez faktur navrhne nové faktuře — naměřeno: ${
       [nazev, vlastni, sporne, bezFaktur].map((t) => t.slice(0, 40)).join(' | ')}`,
       /Platí dál/.test(nazev) && /dostanou\s+jako návrh/.test(nazev) && !/nic nenavrhne/.test(nazev)
@@ -200,6 +207,36 @@ console.log('\n== Návrh kategorie dodavatele (jen navrhuje) ==')
       && /víc různých dodavatelů/.test(sporne) && /nic nenavrhne/.test(sporne)
       && /Nová faktura s tímto IČO/.test(bezFaktur) && !/nic nenavrhne/.test(bezFaktur)
       && new Set([nazev, vlastni, sporne, bezFaktur]).size === 4)
+  }
+  // Na VYPNUTOU kategorii spoušť návrhu nic nenavrhne (bere jen aktivní,
+  // krok115 „Vrabec“) — ať je klíč jakýkoli, text nesmí slibovat návrh.
+  {
+    const vypnute = Object.fromEntries(Object.entries(OSIRELE).map(([k, d]) => [k, duvodOsireleVychozi(d, false)]))
+    ok(`osiřelé potvrzení na vypnutou kategorii: u názvu, IČO bez faktur, sporného i vlastního IČO nic nenavrhne — naměřeno: ${
+      Object.entries(vypnute).map(([k, t]) => `${k}=${t.slice(0, 30)}`).join(' | ')}`,
+      Object.values(vypnute).every((t) => /Kategorie je vypnutá/.test(t) && /nic nenavrhne/.test(t)
+        && !/jako návrh/.test(t) && !/začne se zase navrhovat/.test(t)))
+  }
+  // Výchozí pohled Kategorií dodavatelů: jen ti, u kterých je co potvrdit
+  // nebo zařadit. Duplicita nebo odmítnutá faktura bez kategorie (bez_kategorie
+  // > 0, ale v nákladech 0) dodavatele nedrží; doklad ke kontrole bez
+  // potvrzené výchozí kategorie ano.
+  {
+    const r = (jine) => ({ k_zarazeni: 0, kategorie_vychozi: null, bez_kategorie_v_nakladech: 0, bez_kategorie: 0, ...jine })
+    const pripady = {
+      kZarazeniSVychozi: dodavatelCekaNaRozhodnuti(r({ k_zarazeni: 2, kategorie_vychozi: 'k-pivo', bez_kategorie_v_nakladech: 2, bez_kategorie: 2 })),
+      kZarazeniBezVychozi: dodavatelCekaNaRozhodnuti(r({ k_zarazeni: 1, bez_kategorie_v_nakladech: 1, bez_kategorie: 1 })),
+      keKontroleBezVychozi: dodavatelCekaNaRozhodnuti(r({ bez_kategorie_v_nakladech: 2, bez_kategorie: 2 })),
+    }
+    const nepatri = {
+      hotovyZbylaDuplicita: dodavatelCekaNaRozhodnuti(r({ kategorie_vychozi: 'k-potraviny', bez_kategorie: 2 })),
+      bezVychoziJenDuplicita: dodavatelCekaNaRozhodnuti(r({ bez_kategorie: 1 })),
+      hotovyKeKontrole: dodavatelCekaNaRozhodnuti(r({ kategorie_vychozi: 'k-potraviny', bez_kategorie_v_nakladech: 3, bez_kategorie: 8 })),
+      vseZarazeno: dodavatelCekaNaRozhodnuti(r({})),
+    }
+    ok(`výchozí pohled: k zařazení nebo bez výchozí kategorie s fakturou z nákladů ano; zbylá duplicita či doklad ke kontrole u hotového dodavatele ne — naměřeno: ${
+      JSON.stringify({ ...pripady, ...nepatri })}`,
+      Object.values(pripady).every((v) => v === true) && Object.values(nepatri).every((v) => v === false))
   }
   ok('upozornění: vlastní IČO a sporné IČO', /IČO vaší firmy/.test(upozorneniKIcu({ ico_vlastni: true, ico_sporne: false, ico: '21249946' }) ?? '')
     && /víc různých dodavatelů/.test(upozorneniKIcu({ ico_vlastni: false, ico_sporne: true, ico: '22222227' }) ?? '')
@@ -374,17 +411,28 @@ console.log('\n== Obrazovky: přístup prvním řádkem, data jen přes RPC ==')
   ok('kategorie dodavatelů: osiřelá potvrzení zvlášť s tlačítkem Zrušit, ne mezi běžnými dodavateli',
     dodavatele.includes('radky.filter((d) => d.osirela)') && dodavatele.includes('radky.filter((d) => !d.osirela)')
     && dodavatele.includes('osirele.map((d) =>'))
-  ok('kategorie dodavatelů: u osiřelého potvrzení důvod z duvodOsireleVychozi, nadpis netvrdí, že nic nenavrhnou',
-    dodavatele.includes('{duvodOsireleVychozi(d)}') && !dodavatele.includes('dnes nic nenavrhnou')
+  ok('kategorie dodavatelů: u osiřelého potvrzení důvod z duvodOsireleVychozi i podle toho, jestli je kategorie zapnutá, nadpis netvrdí, že nic nenavrhnou',
+    dodavatele.includes('{duvodOsireleVychozi(d, vychozi?.aktivni === true)}') && !dodavatele.includes('dnes nic nenavrhnou')
     && !dodavatele.includes('Žádná faktura teď tomuhle dodavateli nepatří'))
-  // Výchozí pohled a „Všechny faktury mají kategorii." stojí na VŠECH fakturách
-  // bez kategorie (bez_kategorie); tlačítko Zařadit na suchém běhu (k_zarazeni).
-  ok('kategorie dodavatelů: výchozí pohled podle všech faktur bez kategorie, tlačítko Zařadit s počtem k zařazení',
-    dodavatele.includes('vsichni.filter((d) => d.bez_kategorie > 0)')
+  // Výchozí pohled stojí na dodavatelCekaNaRozhodnuti (zbylá duplicita ho
+  // nedrží), prázdný stav netvrdí, že všechny faktury mají kategorii;
+  // tlačítko Zařadit na suchém běhu (k_zarazeni).
+  ok('kategorie dodavatelů: výchozí pohled z dodavatelCekaNaRozhodnuti, prázdný stav netvrdí „všechny mají kategorii“, tlačítko Zařadit s počtem k zařazení',
+    dodavatele.includes('vsichni.filter(dodavatelCekaNaRozhodnuti)')
+    && !dodavatele.includes('d.bez_kategorie > 0') && !dodavatele.includes('Všechny faktury mají kategorii')
+    && !dodavatele.includes('s nezařazenými fakturami')
     && dodavatele.includes('<input type="hidden" name="pocet" value={d.k_zarazeni} />')
     && dodavatele.includes('Zařadit {faktur(d.k_zarazeni)} do')
     && dodavatele.includes('vychozi?.aktivni && d.k_zarazeni > 0 ?')
     && !/d\.bez_kategorie\}\s*\/>/.test(dodavatele) && !dodavatele.includes('faktur(d.bez_kategorie)'))
+  ok('přehled dodavatelů: sloupec bez_kategorie_v_nakladech v obou funkcích migrace i v typu řádku, z app.naklady_oddil',
+    (MIGRACE.match(/pocet integer, bez_kategorie integer, bez_kategorie_v_nakladech integer,/g) ?? []).length === 2
+    && /count\(\*\) filter \(where r\.kat is null and r\.oddil is not null\)\)::integer as bez_nakl_s/.test(MIGRACE)
+    && /app\.naklady_oddil\(f\.archivovano, f\.duplicita, f\.stav, f\.ke_kontrole, f\.duzp\) as oddil/.test(MIGRACE)
+    && /\n\s+bez_kategorie_v_nakladech: number\n/.test(cist('lib/finance-kategorie-navrh.ts')))
+  ok('kategorie dodavatelů: u vypnuté výchozí kategorie s fakturami k zařazení vysvětlení, proč chybí tlačítko Zařadit',
+    dodavatele.includes('vychozi && !vychozi.aktivni && d.k_zarazeni > 0 ?')
+    && dodavatele.includes('Výchozí kategorie je vypnutá — faktury do ní zařadit nejde.'))
   ok('kategorie dodavatelů: text o hromadném zařazení zmiňuje i faktury bez DUZP',
     /Hromadně se zařazují faktury, které se počítají do nákladů, a faktury, kterým k tomu chybí jen DUZP/.test(dodavatele))
   {
