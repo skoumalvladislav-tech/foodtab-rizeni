@@ -2,6 +2,7 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 
 import { hodinyAMinuty, koruny, nazevMesice, sazbaZaHodinu } from "@/lib/mzdy";
+import { soucetNakladuLidi } from "@/lib/naklady-lidi";
 import { pocet } from "@/lib/sklonovani";
 import { KpiKarta, PanelHlava } from "../../dnes/prvky";
 
@@ -89,6 +90,7 @@ export default function TabulkaVydelku({
 }) {
   const serazene = [...radky].sort((a, b) => a.full_name.localeCompare(b.full_name, "cs"));
   const s = souhrn(serazene);
+  const n = soucetNakladuLidi(serazene);
   const nazev = `${velkym(nazevMesice(mesic))} ${mesic.slice(0, 4)}`;
 
   return (
@@ -199,6 +201,30 @@ export default function TabulkaVydelku({
               />
               <Varovani
                 text={s.bezSazby > 0 ? `${pocet(s.bezSazby, "člověk", "lidé", "lidí")} bez sazby — v součtu chybí` : null}
+              />
+            </KpiKarta>
+
+            {/*
+              Náklady na lidi (29. 11. 2026, otázka 290): u každého to větší
+              z vyděláno a záloh — tak jsou v nákladech i zálohy majitele
+              a vedení bez sazby, a záloha člověka se sazbou se nepočítá
+              dvakrát. Totéž číslo jako Finance → Náklady práce; pravidlo
+              je jedno, v lib/naklady-lidi.ts.
+            */}
+            <KpiKarta
+              ikona="lide"
+              ton="neutral"
+              titulek="Náklady na lidi"
+              hodnota={koruny(n.haleru)}
+              popisy={[
+                "u každého vyděláno, nebo zálohy, když jsou vyšší",
+                n.zeZaloh > 0
+                  ? `u ${pocet(n.zeZaloh, "člověka", "lidí", "lidí")} rozhodly zálohy (bez sazby, nebo si vybrali víc)`
+                  : null,
+              ]}
+            >
+              <Varovani
+                text={n.bezSazby > 0 ? `${pocet(n.bezSazby, "člověk má", "lidé mají", "lidí má")} dny bez sazby — náklad může být vyšší` : null}
               />
             </KpiKarta>
           </div>

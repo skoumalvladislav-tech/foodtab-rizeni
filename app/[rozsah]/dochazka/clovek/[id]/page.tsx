@@ -51,7 +51,7 @@ export const dynamic = "force-dynamic";
  *     vlastní docházku jen majitel — rozhoduje databáze, tlačítka se
  *     podle ní jen kreslí (`smi_spravovat`).
  *   * kdo na docházku ostatních nemá a otevře svou vlastní adresu, jde
- *     na Můj účet.
+ *     na Moje docházku (do 29. 11. 2026 na Můj účet).
  *
  * ID z adresy je návrh: ověřuje se tvarem a pak databází
  * (`public.dochazka_clovek` — jméno jen tomu, kdo toho člověka smí vidět).
@@ -111,12 +111,13 @@ export default async function DochazkaCloveka({
   const clovek = ((lide ?? []) as { full_name: string; branch_id: string | null; je_sam: boolean }[])[0];
 
   if (pristup.stav === "odepren") {
-    // Vlastní docházku má každý na Můj účet — bez práva na ostatní.
-    if (clovek?.je_sam) redirect(`/${rozsah}/dochazka/ucet`);
+    // Vlastní úseky po dnech má každý v Moje docházka (od 29. 11. 2026;
+    // do té doby v záložce Můj účet) — bez práva na ostatní.
+    if (clovek?.je_sam) redirect(`/${rozsah}/dochazka${platnyMesic(sp.mesic) ? `?mesic=${sp.mesic}` : ""}`);
     return (
       <Sdeleni nadpis="Na docházku ostatních nemáte oprávnění">
         Docházku ostatních po dnech vidí jen ten, kdo docházku spravuje nebo čte (
-        <code>attendance.read</code>). Svoji vlastní najdete na záložce Můj účet.
+        <code>attendance.read</code>). Svoji vlastní najdete v Moje docházka.
       </Sdeleni>
     );
   }
@@ -134,7 +135,7 @@ export default async function DochazkaCloveka({
   /*
     Kotva provozního dne: pobočka z adresy, jinak domovská pobočka
     člověka, jinak první pobočka firmy (majitel pobočku nemá) — jako
-    Výdělky a Můj účet.
+    Výdělky a Moje docházka → Výdělek.
   */
   const kotva = scope.branchId ?? clovek.branch_id ?? ctx.branches[0]?.id ?? null;
   const dnes = kotva ? await provozniDen(kotva) : null;
@@ -143,7 +144,9 @@ export default async function DochazkaCloveka({
   const zalozky = (
     <DochazkaZalozky
       rozsah={rozsah}
-      aktivni={odkud === "vydelky" ? "vydelky" : "dochazka"}
+      // Docházka člověka patří pod Zaměstnance (29. 11. 2026): svítí
+      // Výdělky, když se přišlo z nich, jinak Zaměstnanci → Docházka.
+      aktivni={odkud === "vydelky" ? "vydelky" : "lide"}
       viditelne={await zalozkyDochazky(tenantId, scope.branchId)}
       mesic={mesicZAdresy}
     />

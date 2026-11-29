@@ -101,6 +101,9 @@ export function odkazUpozorneni(rozsah: string, z: RadekUpozorneni, konverzace?:
 
   if (z.druh === 'dochazka.zapomenuty_odchod') {
     if (jeSlug(telo.pobocka_slug) && jeUuid(telo.zamestnanec) && jeDen(telo.den)) {
+      // Schválně Moje docházka, ne Zaměstnanci (29. 11. 2026): upozornění
+      // dostává i sám zaměstnanec. Kdo vidí docházku ostatních, toho
+      // stránka přepošle k formuláři v Zaměstnanci → Docházka.
       return `/${telo.pobocka_slug}/dochazka?doplnit=${telo.zamestnanec}&den=${telo.den}`
     }
     return vychozi

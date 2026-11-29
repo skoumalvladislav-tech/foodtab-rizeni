@@ -5,6 +5,7 @@ import { canSee, type Context } from '@/lib/authz'
 import { nactiCashflowPrehled, nactiVysledovkuCelofirmy } from '@/lib/finance-prehled'
 import { nactiPrehledTrzeb } from '@/lib/pokladna-trzby-nacteni'
 import { sestavitFinanceKpi, type FinanceKpi, type RadekFoodcostBeverage } from '@/lib/finance-kpi-vypocet'
+import { soucetNakladuLidi, type RadekNakladu as RadekNakladuLidi } from '@/lib/naklady-lidi'
 import type { Rozsah, SrovnaniMesice } from '@/lib/finance-obdobi'
 
 export type { DvojiceTrendu, FinanceKpi, RadekNakladu } from '@/lib/finance-kpi-vypocet'
@@ -122,8 +123,14 @@ export async function nactiFinanceKpi(
 }
 
 /**
- * Součet skutečně vyplacené mzdy za KALENDÁŘNÍ měsíc — za celou firmu
- * (`pobocka` null, napříč všemi pobočkami), nebo za jednu pobočku.
+ * Náklady na lidi za KALENDÁŘNÍ měsíc — za celou firmu (`pobocka` null,
+ * napříč všemi pobočkami), nebo za jednu pobočku.
+ *
+ * Od 29. 11. 2026 (otázka 290) to není jen součet vydělaných mezd: u
+ * každého člověka se počítá TO VĚTŠÍ z vyděláno a záloh v měsíci
+ * (lib/naklady-lidi.ts, totéž číslo jako karta „Náklady na lidi“ ve
+ * Výdělcích). Tak se do nákladů dostanou i zálohy majitele a vedení bez
+ * sazby; u lidí se sazbou je záloha už ve vydělané mzdě.
  *
  * ROZHODNOUT: `vydelky_prehled` s `p_branch` počítá lidi podle DOMOVSKÉ
  * pobočky (`employees.branch_id`, jako employee_earnings), ne podle
@@ -137,5 +144,5 @@ async function nactiSoucetMzdyHaleru(tenantId: string, pobocka: string | null, l
   const supabase = await getServerSupabase()
   const { data, error } = await supabase.rpc('vydelky_prehled', { p_tenant: tenantId, p_branch: pobocka, p_mesic: libovolnyDenVMesici })
   if (error) throw error
-  return ((data ?? []) as { vydelano_haleru: number }[]).reduce((s, r) => s + Number(r.vydelano_haleru), 0)
+  return soucetNakladuLidi((data ?? []) as RadekNakladuLidi[]).haleru
 }

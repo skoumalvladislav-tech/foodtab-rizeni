@@ -42,8 +42,11 @@ type Navrat = {
 }
 
 function navrat(formData: FormData): Navrat {
+  // Rozsah jde do adresy přesměrování dřív, než ho ověří zkusPristup:
+  // pouští se jen tvar slugu (`/evil.cz` by udělal `//evil.cz/…`).
+  const rozsah = String(formData.get('rozsah') ?? '')
   return {
-    rozsah: String(formData.get('rozsah') ?? ''),
+    rozsah: /^[a-z0-9-]+$/.test(rozsah) ? rozsah : 'firma',
     zamestnanec: String(formData.get('zamestnanec') ?? ''),
     mesic: platnyMesic(String(formData.get('mesic') ?? '')),
     odkud: naOdkud(String(formData.get('z') ?? '')),
@@ -60,10 +63,13 @@ function zpetNaCloveka(n: Navrat, vysledek: Record<string, string>): string {
   return `${zaklad}${zaklad.includes('?') ? '&' : '?'}${q}${kotva}`
 }
 
-/** Zpět do živého přehledu s otevřeným panelem toho člověka. */
+/**
+ * Zpět do živého přehledu s otevřeným panelem toho člověka. Přehled je
+ * od 29. 11. 2026 v Zaměstnanci → Docházka (`/dochazka/lide`).
+ */
 function zpetDoPrehledu(n: Navrat, vysledek: Record<string, string>): string {
   const q = new URLSearchParams({ osoba: n.zamestnanec, ...vysledek }).toString()
-  return `/${n.rozsah}/dochazka?${q}`
+  return `/${n.rozsah}/dochazka/lide?${q}`
 }
 
 /** „2026-09-25" + „21:40" → „2026-09-25T21:40"; cokoli jiného → null. */
@@ -82,7 +88,7 @@ function uuidNeboNull(v: FormDataEntryValue | null): string | null | 'neplatne' 
 }
 
 async function zacatek(n: Navrat): Promise<string> {
-  if (!JE_UUID.test(n.zamestnanec)) redirect(`/${n.rozsah}/dochazka`)
+  if (!JE_UUID.test(n.zamestnanec)) redirect(`/${n.rozsah}/dochazka/lide`)
 
   const tenantId = await getCurrentTenantId()
   if (!tenantId) redirect('/')
@@ -152,6 +158,7 @@ export async function upravitUsek(formData: FormData): Promise<void> {
   // pokus by skončil „překryvem" s tím prvním.
   const den = platnyDen(String((data as { den?: string }[] | null)?.[0]?.den ?? '')) ?? n.den
   revalidatePath(`/${n.rozsah}/dochazka`)
+  revalidatePath(`/${n.rozsah}/dochazka/lide`)
   redirect(zpetNaCloveka(naDen(n, den), den ? { ulozeno: den } : { ulozeno: '1' }))
 }
 
@@ -201,6 +208,7 @@ export async function stornovatUsek(formData: FormData): Promise<void> {
 
   const den = platnyDen(String((data as { den?: string }[] | null)?.[0]?.den ?? '')) ?? n.den
   revalidatePath(`/${n.rozsah}/dochazka`)
+  revalidatePath(`/${n.rozsah}/dochazka/lide`)
   redirect(
     n.doPrehledu
       ? zpetDoPrehledu(n, { storno: 'ok' })

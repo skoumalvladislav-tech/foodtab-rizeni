@@ -430,10 +430,10 @@ export function naZdi(z: ZaznamUseku | null): { datum: string; cas: string } | n
 export const JE_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 /** Odkud se na obrazovku přišlo — výčet, ne adresa (vzor `zpet` v dochazka/akce.ts). */
-export type Odkud = 'vydelky' | 'prehled' | 'lide'
+export type Odkud = 'vydelky' | 'prehled' | 'lide' | 'zamestnanci'
 
 export function naOdkud(v: unknown): Odkud | null {
-  return v === 'vydelky' || v === 'prehled' || v === 'lide' ? v : null
+  return v === 'vydelky' || v === 'prehled' || v === 'lide' || v === 'zamestnanci' ? v : null
 }
 
 /** Odkaz zpět podle toho, odkud se přišlo. */
@@ -445,8 +445,11 @@ export function odkazZpet(
 ): { href: string; popisek: string } {
   if (odkud === 'vydelky') return { href: `/${rozsah}/dochazka/vydelky?mesic=${mesic}`, popisek: 'Výdělky' }
   if (odkud === 'lide') return { href: `/${rozsah}/nastaveni/lide`, popisek: 'Lidé' }
-  if (odkud === 'prehled') return { href: `/${rozsah}/dochazka?osoba=${osoba}`, popisek: 'Přehled docházky' }
-  return { href: `/${rozsah}/dochazka`, popisek: 'Docházka' }
+  // Od 29. 11. 2026 je přehled lidí v Zaměstnanci → Docházka; na
+  // `/dochazka` je Moje docházka (docs/dochazka-menu-navrh.md).
+  if (odkud === 'prehled') return { href: `/${rozsah}/dochazka/lide?osoba=${osoba}`, popisek: 'Přehled docházky' }
+  if (odkud === 'zamestnanci') return { href: `/${rozsah}/dochazka/lide?mesic=${mesic}`, popisek: 'Zaměstnanci' }
+  return { href: `/${rozsah}/dochazka/lide`, popisek: 'Zaměstnanci' }
 }
 
 /** Adresa obrazovky člověka (měsíc RRRR-MM, odkud). */

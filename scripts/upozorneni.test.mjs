@@ -526,9 +526,12 @@ ma('checklist → běh na pobočce běhu, u problému položka',
   cil('checklist.problem', { beh: U, pobocka_slug: 'bernard-bar', polozka: U2 }), `/bernard-bar/ukoly/checklisty/${U}/polozka/${U2}`)
 ma('checklist s podvrženým slugem → obecná stránka',
   cil('checklist.prideleno', { beh: U, pobocka_slug: '//zly.example' }), '/perla/upozorneni')
-ma('záloha k potvrzení → Docházka', cil('zaloha.vyplacena'), '/perla/dochazka')
+// Od 29. 11. 2026 má záloha k potvrzení vlastní záložku Moje zálohy.
+ma('záloha k potvrzení → Moje docházka → Zálohy', cil('zaloha.vyplacena'), '/perla/dochazka/moje-zalohy')
 ma('potvrzená záloha vydávajícímu → Zálohy', cil('zaloha.potvrzena'), '/perla/dochazka/zalohy')
-ma('zapomenutý odchod → předvyplněný formulář',
+// Zapomenutý odchod dostává vedoucí i sám zaměstnanec: proto Moje
+// docházka, která vedoucího přepošle k formuláři (kiosek.test.mjs, oddíl 4).
+ma('zapomenutý odchod → Moje docházka s parametry formuláře (ne rovnou Zaměstnanci)',
   cil('dochazka.zapomenuty_odchod', { pobocka_slug: 'perla', zamestnanec: U, den: '2026-09-26' }),
   `/perla/dochazka?doplnit=${U}&den=2026-09-26`)
 ma('marketing žádost → fronta ke schválení', cil('marketing.zadost'), '/perla/marketing/schvalovani')

@@ -1,8 +1,30 @@
 # Docházka: rozdělení na „moje“ a „zaměstnanci“ (návrh, 29. 11. 2026)
 
-Větev `dochazka-menu-rozdeleni` (z `main` 8984750). **Tohle je návrh.
-Ve velkém se začne předělávat až po souhlasu majitele.** Otázky k němu
+Větev `dochazka-menu-rozdeleni` (z `main` 8984750). Otázky k návrhu
 jsou v `docs/hlaseni/otazky.md` pod čísly 290–295.
+
+## Stav (29. 11. 2026 večer)
+
+Majitel návrh schválil („ok pravidlo 290 platí, pust fazi 1“; „beru si
+zálohy přes foodtab, 292 ano, 293 ano, 294 místo vzkazů, 295 ne“).
+Fáze 1 i 2 jsou ve větvi hotové, s testy a schválnými rozbitími.
+**Nesloučeno, bez `db push`, nenasazeno.**
+
+| Otázka | Rozhodnutí | Kde |
+|---|---|---|
+| 290 | náklad na člověka = to větší z vyděláno a záloh | `lib/naklady-lidi.ts`, Výdělky (karta Náklady na lidi), Finance (Náklady práce) |
+| 291 | majitel si zálohy přes Foodtab bere → výjimka „ne majitel“ pryč | migrace `20261201110000_zaloha_i_majiteli.sql`, scénář `krok131` |
+| 292 | lidé bez domovské pobočky jen v pohledu Celá firma | beze změny (`vydelky_prehled`) |
+| 293 | Po lidech s hodinami | migrace `20261201100000_dochazka_po_lidech.sql`, scénář `krok130`; do `db push` seznam bez hodin |
+| 294 | Zaměstnanci ve spodní liště MÍSTO Vzkazů (kdo je vidí) | `nabidka.ts`: Zaměstnanci před Vzkazy |
+| 295 | „ne“ = záložka Moje zálohy zůstane i u firmy, která zálohy neukazuje | beze změny; jinak by šlo o malou úpravu `zalozky-prava.ts` |
+
+Odchylka od tabulky „Odkazy“ níž: **upozornění „zapomenutý odchod“
+vede dál na `/…/dochazka?doplnit=…`.** Dostává ho i sám zaměstnanec,
+který docházku ostatních nevidí — odkaz na Zaměstnance by ho poslal
+na „nemáte oprávnění“. Moje docházka proto přesměruje na
+`/…/dochazka/lide` i s parametry jen toho, kdo docházku lidí vidí
+(`lib/dochazka-lide.ts`, `scripts/kiosek.test.mjs`).
 
 ## Zadání
 
@@ -87,16 +109,17 @@ Provoz
   Dnes
   Rozpis směn
   Moje docházka        ← každý (dnešní položka „Docházka“, jen pro mě)
-  Vzkazy a úkoly
   Zaměstnanci          ← NOVÁ: jen kdo má docházku, mzdy nebo zálohy lidí
+  Vzkazy a úkoly
   Receptury
   Rezervace a akce
   …
 ```
 
-Na telefonu zůstává spodní lišta **Dnes · Směny · Docházka · Vzkazy**.
-Bere první čtyři položky, proto stojí „Zaměstnanci“ až za Vzkazy
-a vedení je najde pod „Více“ (otázka 294).
+Spodní lišta na telefonu bere první čtyři viditelné položky. Řadový
+člověk má dál **Dnes · Směny · Docházka · Vzkazy**; kdo Zaměstnance
+vidí, má **Dnes · Směny · Docházka · Zaměstnanci** a Vzkazy pod „Více“
+(otázka 294, rozhodnutí „místo vzkazů“).
 
 ### Moje docházka: záložky Docházka · Výdělek · Zálohy
 
@@ -165,7 +188,7 @@ Zaměstnanci → Docházka.
 | Odkud | Dnes vede na | Nově |
 |---|---|---|
 | QR z tabletu | `/<pobočka>/dochazka?kod=…` | beze změny (Moje docházka, píchačka) |
-| Upozornění „zapomenutý odchod“ | `/<pobočka>/dochazka?doplnit=…&den=…` | `/<pobočka>/dochazka/lide?doplnit=…&den=…` |
+| Upozornění „zapomenutý odchod“ | `/<pobočka>/dochazka?doplnit=…&den=…` | beze změny; Moje docházka přesměruje na `/<pobočka>/dochazka/lide?doplnit=…&den=…` jen toho, kdo docházku lidí vidí (viz Stav nahoře) |
 | Rozpis směn → panel směny | `/…/dochazka?osoba=…` | `/…/dochazka/lide?osoba=…` |
 | Dnes → „Zkontrolovat docházku“ | `/…/dochazka` | vedení `/…/dochazka/lide`, ostatní `/…/dochazka` |
 | Upozornění „záloha vyplacena“ | `/…/dochazka` | `/…/dochazka/moje-zalohy` |
@@ -173,15 +196,17 @@ Zaměstnanci → Docházka.
 | Stará záložka Můj účet | `/…/dochazka/ucet` | přesměrování na `/…/dochazka/muj-vydelek` |
 
 Push zprávy, které už odešly, mají starou adresu. `/dochazka`
-s parametrem `doplnit` nebo `osoba` proto přesměruje na Zaměstnance
-a parametry nechá. Upozornění v aplikaci (zvoneček) si adresu skládají
-při zobrazení, takže se opraví samy.
+s parametrem `doplnit`, `osoba` nebo `storno` proto přesměruje na
+Zaměstnance a parametry nechá — ale jen toho, kdo docházku lidí vidí.
+Výsledek píchnutí (`?chyba=…&text=…`) zůstane u píchačky.
+Upozornění v aplikaci (zvoneček) si adresu skládají při zobrazení,
+takže se opraví samy.
 
 ---
 
 ## 3. Zálohy vedení v celkových nákladech
 
-### Pravidlo (návrh, otázka 290)
+### Pravidlo (otázka 290, schváleno 29. 11.)
 
 > **Náklad na člověka za měsíc = to větší z dvou čísel: kolik podle
 > docházky vydělal (hrubě), nebo kolik si za ten měsíc vybral na
@@ -239,7 +264,7 @@ ať se Finance a Výdělky nerozejdou.
 
 ## 4. Co se změní v databázi a co jen v aplikaci
 
-### Fáze 1: jen aplikace (bez migrace, bez `db push`)
+### Fáze 1: jen aplikace (bez migrace, bez `db push`) — HOTOVO ve větvi
 
 1. Menu: Moje docházka + Zaměstnanci (`app/[rozsah]/nabidka.ts`).
 2. Záložky ve dvou sadách (`dochazka/zalozky.tsx`,
@@ -256,10 +281,17 @@ ať se Finance a Výdělky nerozejdou.
 6. Odkazy a přesměrování z tabulky v oddílu 2.
 7. Testy: `scripts/vydelky.test.mjs` (záložky, stránky), `zalohy.test.mjs`
    (místo záloh k potvrzení), `nabidka.test.mjs` (nová položka, pořadí
-   lišty), nový test pravidla nákladů a stránky Zaměstnanci →
-   Docházka. Ke každé nové kontrole schválné rozbití.
+   lišty), `ucet.test.mjs` (Výdělek a Zálohy jako dvě stránky),
+   `kiosek.test.mjs` (Moje docházka), `dochazka-cloveka.test.mjs`
+   (odkaz zpět), `upozorneni.test.mjs` (adresy upozornění) a nový
+   `dochazka-lide.test.mjs` (staré odkazy, v práci / neukončené podle
+   dne pobočky, pravidlo nákladů, vykreslení Po lidech). Ke každé nové
+   kontrole schválné rozbití.
 
-### Fáze 2: s migrací (`db push` jen na výslovný pokyn)
+   Zálohy k potvrzení jsou jen v Moje docházka → Zálohy; funkce
+   `mistoZaloh` (o místě karty na staré Docházce) je pryč.
+
+### Fáze 2: s migrací (`db push` jen na výslovný pokyn) — HOTOVO ve větvi, NENASAZENO
 
 8. **Po lidech s hodinami za měsíc** (otázka 293): nová funkce
    `public.dochazka_po_lidech(firma, pobočka, měsíc)` → u každého
@@ -273,7 +305,9 @@ ať se Finance a Výdělky nerozejdou.
    seznam lidí ukáže bez hodin (obrazovka nenasazenou funkci promine).
 9. **Majitel jako příjemce zálohy** (otázka 291), jen pokud si majitel
    zálohy přes Foodtab bere a nemá domovskou pobočku ani směnu:
-   z `app.patri_k_zaloze` vypustit výjimku „ne majitel“.
+   z `app.patri_k_zaloze` vypustit výjimku „ne majitel“. Majitel to
+   potvrdil („beru si zálohy přes foodtab“): bez domovské pobočky se
+   teď nabízí každý, majitel taky (`or e.branch_id is null`).
 
 ---
 

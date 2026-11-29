@@ -29,7 +29,8 @@
 --      — okno výplaty je stejné jako okno obrazovky;
 --   d) kdo na Perle nepracuje (bez směny, jen zrušená, směna mimo okno,
 --      smazaný), v nabídce není a výplata spadne;
---   e) majitel bez pobočky a bez směny v nabídce není;
+--   e) majitel bez pobočky a bez směny v nabídce JE (od 20261201110000,
+--      otázka 291; do té doby tu stálo „není");
 --   f) cizí firma (pobočka, zaměstnanec, člověk bez pobočky) a člověk
 --      bez práva. Právo se ptá PRVNÍ: kdo ho nemá, dostane „oprávnění"
 --      i u cizí pobočky a i u člověka, který tu nepracuje;
@@ -495,16 +496,15 @@ select pg_temp.check('nikomu z nich se nic nezapsalo',
 set role authenticated;
 select set_config('test.user_id', '57570000-0000-0000-0000-000000000001', false);
 
-select pg_temp.check('majitel bez pobočky v nabídce Perly NENÍ',
-  not exists (select 1 from public.lide_pro_zalohy(:'tenant', :'perla',
-                              current_date - 7, current_date + 7) l
-              where l.employee_id = :'majitel57'));
-
-select pg_temp.check('a výplata mu na Perle spadne na „nepracuje"',
-  pg_temp.spadne_hlaskou(format(
-    'select public.vyplatit_zalohu(%L, %L, 10000, %L, %L)',
-    :'tenant', :'majitel57', 'krok57 e', :'perla'),
-    '23514', 'na téhle pobočce nepracuje'));
+-- Do 1. 12. 2026 tu stálo „NENÍ" a výplata padala na „nepracuje".
+-- Majitel si zálohy přes Foodtab bere (otázka 291, migrace
+-- 20261201110000_zaloha_i_majiteli.sql), takže se nabízí jako ostatní
+-- lidé bez pobočky. Výplatu majiteli (i s úklidem zálohy) zkouší
+-- krok131 — tady by zapsaná záloha zablokovala úklid zaměstnanců na konci.
+select pg_temp.check('majitel bez pobočky v nabídce Perly JE (otázka 291)',
+  exists (select 1 from public.lide_pro_zalohy(:'tenant', :'perla',
+                          current_date - 7, current_date + 7) l
+          where l.employee_id = :'majitel57' and l.bez_pobocky));
 
 reset role;
 

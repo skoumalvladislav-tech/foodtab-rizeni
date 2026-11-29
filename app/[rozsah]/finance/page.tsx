@@ -242,13 +242,15 @@ export default async function FinancePrehled({
             {smiVidetMzdy ? (
               <FinanceKpiKarta
                 ikona="lide" titulek="Náklady práce" hodnota={procentoNeboPomlcka(kpi.nakladyPraceProcento)}
-                // Na pobočce mzdy lidí s DOMOVSKOU pobočkou (vydelky_prehled) — viz ROZHODNOUT v lib/finance-kpi.ts.
+                // Náklad na člověka = to větší z vyděláno a záloh (lib/naklady-lidi.ts, otázka 290) —
+                // tak jsou v nákladech i zálohy majitele a vedení bez sazby.
+                // Na pobočce lidé s DOMOVSKOU pobočkou (vydelky_prehled) — viz ROZHODNOUT v lib/finance-kpi.ts.
                 // „–" musí říct proč, jinak by popisek vedle pomlčky vypadal jako výše mezd.
                 zdroj={
                   !naPobocce
-                    ? undefined
+                    ? 'mzdy podle docházky, nebo zálohy, když jsou vyšší'
                     : kpi.nakladyPraceProcento !== null
-                      ? `mzdy lidí s domovskou pobočkou „${nazevPobocky}“`
+                      ? `lidé s domovskou pobočkou „${nazevPobocky}“: mzdy, nebo zálohy, když jsou vyšší`
                       : !kpi.trzbyMajiData
                         ? 'bez tržeb pobočky to nejde spočítat'
                         : 'tržby pobočky za tento měsíc chybí nebo nejsou úplné'

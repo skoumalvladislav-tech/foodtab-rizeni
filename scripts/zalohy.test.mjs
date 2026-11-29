@@ -310,19 +310,18 @@ ma('tlačítko na kartě nese pro čtečku částku a den (a každé jiné)',
 
 const kartaModul = await nactiModul('app/[rozsah]/dochazka/zalohy-k-potvrzeni.tsx', [['next/link', ODKAZ]])
 
-console.log('\n== Docházka: kde karta je a hláška po potvrzení ==')
+console.log('\n== Moje zálohy: kde karta je a hláška po potvrzení ==')
 
 /*
-  Kde se karta kreslí, rozhoduje `mistoZaloh` — vytažené ze stránky, ať
-  to jde ověřit spuštěním. Schválné rozbití „karta i při píchání" dřív
-  prošlo, protože to nehlídalo nic.
+  Do 29. 11. 2026 kreslila kartu Docházka a o místě rozhodovala
+  `mistoZaloh` (při píchání žádná, u vedoucího v přehledu). Od rozdělení
+  Docházky je karta jen v Moje docházka → Zálohy, nahoře; Moje docházka
+  má místo ní jeden řádek s odkazem. Že se karta na stránce Záloh
+  opravdu VYKRESLÍ nad přehledem (i když firma zálohy neukazuje), hlídá
+  scripts/ucet.test.mjs vykreslením stránky. Tady zapojení a hláška.
 */
-const { mistoZaloh, HlaskaPotvrzeniZalohy } = kartaModul
-ma('při píchání (po QR) se karta nekreslí — ani vedoucímu s přehledem',
-  [mistoZaloh({ pichaSe: true, prehled: false }), mistoZaloh({ pichaSe: true, prehled: true })].join(','), 'zadne,zadne')
-ma('vedoucí s živým přehledem ji má V PŘEHLEDU (pod záložkami, nad kartami)',
-  mistoZaloh({ pichaSe: false, prehled: true }), 'v-prehledu')
-ma('ostatní nahoře nad píchačkou', mistoZaloh({ pichaSe: false, prehled: false }), 'nahore')
+const { HlaskaPotvrzeniZalohy } = kartaModul
+ma('mistoZaloh už není (o místě karty není co rozhodovat)', 'mistoZaloh' in kartaModul, false)
 
 const hlaska = (vysledek, duvod) =>
   text(renderToStaticMarkup(createElement(HlaskaPotvrzeniZalohy, { vysledek, duvod })))
@@ -334,32 +333,25 @@ ma('chyba: jen hláška databáze, žádné „potvrzená" vedle ní',
 ma('chyba bez důvodu ani cizí hodnota nic neukáže',
   [hlaska('chyba', '  '), hlaska('cokoli'), hlaska(undefined)].join('|'), '||')
 
-const dochazka = fs.readFileSync(new URL('app/[rozsah]/dochazka/page.tsx', KOREN), 'utf8')
-ma('Docházka se ptá databáze na MOJE nepotvrzené',
-  /rpc\(\s*"moje_nepotvrzene_zalohy",\s*\{ p_tenant: tenantId \}/.test(dochazka), true)
+const mojeZalohy = fs.readFileSync(new URL('app/[rozsah]/dochazka/ucet/stranka.tsx', KOREN), 'utf8')
+ma('Moje zálohy se ptají databáze na MOJE nepotvrzené',
+  /rpc\("moje_nepotvrzene_zalohy",\s*\{\s*p_tenant: tenantId,?\s*\}/.test(mojeZalohy), true)
 ma('… a kartu opravdu kreslí s akcí potvrzení v telefonu',
-  /<ZalohyKPotvrzeni\s+zalohy=\{zalohyKPotvrzeni\}\s+rozsah=\{rozsah\}\s+akce=\{potvrditMojiZalohu\}/.test(dochazka), true)
+  /<ZalohyKPotvrzeni\s+zalohy=\{[^}]*\}\s+rozsah=\{rozsah\}\s+akce=\{potvrditMojiZalohu\}/.test(mojeZalohy), true)
 ma('… a potvrzovací akci bere ze záloh (ne vlastní kopii)',
-  dochazka.includes('import { potvrditMojiZalohu } from "./zalohy/akce";'), true)
+  mojeZalohy.includes('import { potvrditMojiZalohu } from "../zalohy/akce";'), true)
 ma('nenasazená funkce kartu jen schová, jiná chyba stránku shodí',
-  /if \(chybaZaloh && !funkceNeexistuje\(chybaZaloh\)\) \{\s*throw new DotazSelhal/.test(dochazka), true)
-/*
-  Stránka se celá vykreslit nedá (desítky dotazů). Hlídá se proto, že
-  místo bere z `mistoZaloh` se skutečným `pichaSe` a že ho OPRAVDU
-  použije: kartu schová při píchání, v přehledu ji předá přehledu a pod
-  ním ji pak nekreslí podruhé.
-*/
-ma('místo karty bere z mistoZaloh se skutečným pichaSe a přehledem',
-  /const kdeZalohy = mistoZaloh\(\{ pichaSe, prehled: Boolean\(prehled\) \}\)/.test(dochazka), true)
-ma('… při „zadne" kartu nekreslí',
-  /\{kdeZalohy === "zadne" \? null : \(\s*<ZalohyKPotvrzeni/.test(dochazka), true)
-ma('… přehledu ji předá jen při „v-prehledu"',
-  /podZalozkami=\{kdeZalohy === "v-prehledu" \? blokZaloh : null\}/.test(dochazka), true)
-ma('… a pod přehledem pak ne podruhé',
-  /\{kdeZalohy === "v-prehledu" \? null : blokZaloh\}/.test(dochazka), true)
+  /if \(chybaZaloh && !funkceNeexistuje\(chybaZaloh\)\) \{\s*throw new DotazSelhal/.test(mojeZalohy), true)
 ma('hlášku kreslí HlaskaPotvrzeniZalohy (ne vlastní kopie ve stránce)',
-  /<HlaskaPotvrzeniZalohy vysledek=\{vysledekZalohy\} duvod=\{duvodZalohy\} \/>/.test(dochazka) &&
-    !dochazka.includes('Záloha je potvrzená'), true)
+  /<HlaskaPotvrzeniZalohy vysledek=\{vysledekZalohy\} duvod=\{duvodZalohy\} \/>/.test(mojeZalohy) &&
+    !mojeZalohy.includes('Záloha je potvrzená'), true)
+
+const dochazka = fs.readFileSync(new URL('app/[rozsah]/dochazka/page.tsx', KOREN), 'utf8')
+ma('Moje docházka kartu nekreslí — jen odkaz „Potvrdit převzetí“ do Záloh',
+  !/<ZalohyKPotvrzeni\b/.test(dochazka) &&
+    /<Link href=\{`\/\$\{rozsah\}\/dochazka\/moje-zalohy`\}>Potvrdit převzetí<\/Link>/.test(dochazka), true)
+ma('… a odkaz jen tehdy, když nějaká čeká (počet z moje_nepotvrzene_zalohy)',
+  /\{zalohKPotvrzeni > 0 \? \(/.test(dochazka) && /rpc\(\s*"moje_nepotvrzene_zalohy"/.test(dochazka), true)
 
 /*
   Přehled vedoucího se VYKRESLÍ a hledá se, kde v něm zálohy jsou: pod
@@ -613,13 +605,13 @@ ma('telefon: volá potvrdit_moji_zalohu s firmou a zálohou z formuláře',
   JSON.stringify(telefon.rpc), JSON.stringify([['potvrdit_moji_zalohu', { p_tenant: 't1', p_zaloha: 'z-z-formulare' }]]))
 ma('… push hned se zdrojem ZÁLOHA a s id z DATABÁZE, ne z formuláře',
   JSON.stringify(telefon.push), JSON.stringify([[{ typ: 'zaloha', id: 'z-z-databaze' }, 't1']]))
-ma('… zpět na Docházku s hláškou', telefon.adresa, '/cerna-perla/dochazka?zaloha=potvrzena')
-ma('… a Docházku obnoví', telefon.cesty.includes('/cerna-perla/dochazka'), true)
+ma('… zpět na Moje zálohy s hláškou', telefon.adresa, '/cerna-perla/dochazka/moje-zalohy?zaloha=potvrzena')
+ma('… a Moje zálohy obnoví', telefon.cesty.includes('/cerna-perla/dochazka/moje-zalohy'), true)
 
 const telefonChyba = await spustit(akce.potvrditMojiZalohu, { zaloha: 'z1' }, { odpoved: CHYBA_DB })
 ma('telefon, databáze odmítla: ŽÁDNÝ push', telefonChyba.push.length, 0)
 ma('… a hláška databáze do adresy (vlastní klíč, ne chyba=)',
-  telefonChyba.adresa, '/cerna-perla/dochazka?zaloha=chyba&duvod=' + encodeURIComponent('Takovou zálohu tu nemáte.'))
+  telefonChyba.adresa, '/cerna-perla/dochazka/moje-zalohy?zaloha=chyba&duvod=' + encodeURIComponent('Takovou zálohu tu nemáte.'))
 
 const nemajitel = await spustit(akce.potvrditZaZamestnance, { zaloha: 'z1' }, { ctx: { jeMajitel: false } })
 ma('za zaměstnance, NE-majitel: databáze se vůbec nezeptá', nemajitel.rpc.length, 0)
@@ -651,7 +643,7 @@ const podvrzenyMajitel = await spustit(akce.potvrditZaZamestnance, { zaloha: 'z1
 ma('za zaměstnance, podvržený rozsah: taky na úvod a bez dotazu',
   podvrzenyMajitel.adresa === '/' && podvrzenyMajitel.rpc.length === 0, true)
 const zFirmy = await spustit(akce.potvrditMojiZalohu, { zaloha: 'z1', rozsah: 'firma' })
-ma('platný rozsah firmy vede zpět na firemní Docházku', zFirmy.adresa, '/firma/dochazka?zaloha=potvrzena')
+ma('platný rozsah firmy vede zpět na firemní Moje zálohy', zFirmy.adresa, '/firma/dochazka/moje-zalohy?zaloha=potvrzena')
 
 async function vyplatit(odpoved) {
   globalThis.__akce = { ctx: null, odpoved, rpc: [], push: [], cesty: [] }
@@ -676,7 +668,7 @@ for (const druh of ['zaloha.vyplacena', 'zaloha.potvrzena', 'zaloha.potvrzena_za
   ma(`${druh}: má vlastní nadpis (ne obecné „Upozornění")`, nadpis !== 'Upozornění' && nadpis.length > 0, true)
   ma(`${druh}: push nenese částku ani jméno`, /\d|Radek/.test(push.body + push.title), false)
 }
-ma('výzva vede do Docházky (tam je karta s tlačítkem)', odkazNaZalohu('cerna-perla', 'zaloha.vyplacena')?.href, '/cerna-perla/dochazka')
+ma('výzva vede do Moje docházka → Zálohy (tam je karta s tlačítkem)', odkazNaZalohu('cerna-perla', 'zaloha.vyplacena')?.href, '/cerna-perla/dochazka/moje-zalohy')
 ma('potvrzení vydávajícímu vede do Záloh', odkazNaZalohu('cerna-perla', 'zaloha.potvrzena')?.href, '/cerna-perla/dochazka/zalohy')
 ma('„za vás" nikam nevede (není co udělat)', odkazNaZalohu('cerna-perla', 'zaloha.potvrzena_za_vas'), null)
 ma('věta vydávajícímu: kdo, kolik a jak',
@@ -724,9 +716,9 @@ const polozka = (druh) => {
   const i = htmlUpozorneni.indexOf(nadpisUpozorneni(druh, TELO, obdobiRozpisu))
   return i < 0 ? '' : htmlUpozorneni.slice(i, htmlUpozorneni.indexOf('</li>', i))
 }
-ma('upozornění „k potvrzení": věta s částkou a tlačítko do Docházky',
+ma('upozornění „k potvrzení": věta s částkou a tlačítko do Moje zálohy',
   text(polozka('zaloha.vyplacena')).includes('1 500 Kč') &&
-    /href="\/cerna-perla\/dochazka"[^>]*>Potvrdit převzetí</.test(polozka('zaloha.vyplacena')), true)
+    /href="\/cerna-perla\/dochazka\/moje-zalohy"[^>]*>Potvrdit převzetí</.test(polozka('zaloha.vyplacena')), true)
 ma('upozornění „potvrzeno": kdo a jak, odkaz do Záloh',
   text(polozka('zaloha.potvrzena')).includes('Radek Šedesát: 1 500 Kč') &&
     /href="\/cerna-perla\/dochazka\/zalohy"/.test(polozka('zaloha.potvrzena')), true)

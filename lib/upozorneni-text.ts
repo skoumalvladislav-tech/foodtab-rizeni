@@ -730,12 +730,13 @@ export function popisSmenaOdmitnuta(telo: TeloUpozorneni): string {
 }
 
 /**
- * Kam vede tlačítko u zálohy. Výzva k potvrzení → Docházka (tam je
- * karta s tlačítkem), potvrzení vydávajícímu → Zálohy. Kdo za sebe
+ * Kam vede tlačítko u zálohy. Výzva k potvrzení → Moje docházka →
+ * Zálohy (tam je karta s tlačítkem; do 29. 11. 2026 byla na Docházce),
+ * potvrzení vydávajícímu → Zaměstnanci → Zálohy. Kdo za sebe
  * potvrzení nedělal, nemá kam jít — `null`.
  */
 export function odkazNaZalohu(rozsah: string, druh: string): { href: string; popisek: string } | null {
-  if (druh === 'zaloha.vyplacena') return { href: `/${rozsah}/dochazka`, popisek: 'Potvrdit převzetí' }
+  if (druh === 'zaloha.vyplacena') return { href: `/${rozsah}/dochazka/moje-zalohy`, popisek: 'Potvrdit převzetí' }
   if (druh === 'zaloha.potvrzena') return { href: `/${rozsah}/dochazka/zalohy`, popisek: 'Otevřít zálohy' }
   return null
 }

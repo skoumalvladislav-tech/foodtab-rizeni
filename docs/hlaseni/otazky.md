@@ -2138,6 +2138,10 @@ nikdo).
 
 ## 290. Zálohy v nákladech: počítat „to větší z vyděláno a zálohy“?
 
+> **ROZHODNUTÍ ŠÉFÍKA (29. 11.): „pravidlo 290 platí."** Náklad na
+> člověka za měsíc = to větší z vyděláno a zálohy (`lib/naklady-lidi.ts`,
+> Finance → Náklady práce a Výdělky → Náklady na lidi). Bez migrace.
+
 **Vzniklo:** 29. 11. 2026, návrh rozdělení Docházky
 (`docs/dochazka-menu-navrh.md`, oddíl 3). Zadání: zálohy vedení se
 počítají do celkových nákladů, stejně jako zálohy zaměstnanců.
@@ -2159,6 +2163,13 @@ počítají do celkových nákladů, stejně jako zálohy zaměstnanců.
 
 ## 291. Bere si majitel zálohy přes Foodtab?
 
+> **ROZHODNUTÍ ŠÉFÍKA (29. 11.): „beru si zálohy přes foodtab."**
+> Výjimka „ne majitel“ se ruší migrací
+> `20261201110000_zaloha_i_majiteli.sql` (scénář krok131, krok57 oddíl e
+> upravený). Majitel bez pobočky se nabízí na každé pobočce firmy jako
+> ostatní lidé „celé firmy“. **Do ostré databáze až po `db push` na
+> pokyn.**
+
 **Vzniklo:** 29. 11. 2026, tamtéž (oddíl 1, „Zálohy v nákladech dnes“).
 
 - **Teď:** majitel **bez domovské pobočky** se v nabídce „Komu“ u záloh
@@ -2174,6 +2185,9 @@ počítají do celkových nákladů, stejně jako zálohy zaměstnanců.
 
 ## 292. Majitel a vedení bez domovské pobočky v nákladech pobočky
 
+> **ROZHODNUTÍ ŠÉFÍKA (29. 11.): „292 ano."** Zůstává, jak je: kdo nemá
+> domovskou pobočku, je v nákladech jen v pohledu Celá firma.
+
 **Vzniklo:** 29. 11. 2026, tamtéž (oddíl 3).
 
 - **Teď a v návrhu:** mzdy i zálohy se na pobočce počítají podle
@@ -2186,6 +2200,12 @@ počítají do celkových nákladů, stejně jako zálohy zaměstnanců.
   po dnech, bod C migrace 20260925130000).
 
 ## 293. Přehled po lidech s hodinami za měsíc (fáze 2, migrace)
+
+> **ROZHODNUTÍ ŠÉFÍKA (29. 11.): „293 ano."** Fáze 2 je hotová ve větvi
+> `dochazka-menu-rozdeleni`: `public.dochazka_po_lidech`
+> (`20261201100000_dochazka_po_lidech.sql`, scénář krok130). Do `db push`
+> ukazuje obrazovka seznam lidí bez hodin a s poznámkou, že hodiny
+> přibudou po nasazení databáze.
 
 **Vzniklo:** 29. 11. 2026, tamtéž (oddíl 4, bod 8).
 
@@ -2202,6 +2222,11 @@ počítají do celkových nákladů, stejně jako zálohy zaměstnanců.
 
 ## 294. Zaměstnanci na telefonu pod „Více“?
 
+> **ROZHODNUTÍ ŠÉFÍKA (29. 11.): „294 místo vzkazů."** Zaměstnanci stojí
+> v menu před Vzkazy a úkoly, takže kdo je vidí (docházka, mzdy nebo
+> zálohy ostatních), má je na telefonu ve spodní liště místo Vzkazů.
+> Vzkazy jsou pro něj pod „Více“. Ostatním lišta zůstává.
+
 **Vzniklo:** 29. 11. 2026, tamtéž (oddíl 2).
 
 - **Návrh:** spodní lišta zůstává Dnes · Směny · Docházka · Vzkazy.
@@ -2212,6 +2237,13 @@ počítají do celkových nákladů, stejně jako zálohy zaměstnanců.
   (proto se Vzkazy do lišty 8. 9. dostaly).
 
 ## 295. Moje zálohy při volbě firmy „neukazovat“
+
+> **ROZHODNUTÍ ŠÉFÍKA (29. 11.): „295 ne."** Čteno jako „ne jinak“: záložka
+> Moje zálohy zůstává vždycky, při „neukazovat“ ukáže jen zálohy
+> k potvrzení a větu, že přehled firma neukazuje. Kdyby „ne“ mělo
+> znamenat „záložku při neukazovat schovat“, je to malá úprava
+> v `app/[rozsah]/dochazka/zalozky-prava.ts` (přečíst volbu firmy)
+> a vrátit zálohy k potvrzení na Moje docházku. Bez migrace.
 
 **Vzniklo:** 29. 11. 2026, tamtéž (oddíl 2, Moje docházka → Zálohy).
 
