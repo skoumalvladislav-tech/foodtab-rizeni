@@ -1103,11 +1103,11 @@ select pg_temp.check('hromadné zařazení: doklady ke kontrole, upomínka, dupl
 set role authenticated;
 select set_config('test.user_id', :'cte_fak', false);
 select pg_temp.check('přehled po zařazení mlékárny: 11 faktur, 8 bez kategorie, 0 k zařazení, z historie Potraviny 2× — naměřeno: '
-    || coalesce((select d.pocet || '/' || d.bez_kategorie || '/' || d.k_zarazeni || '/' || (d.kategorie_historie = :'k_potraviny')
-                        || '/' || d.historie_pocet
+    || coalesce((select d.pocet || '/' || d.bez_kategorie || '/' || d.k_zarazeni
+                        || '/' || coalesce((d.kategorie_historie = :'k_potraviny')::text, 'žádná') || '/' || d.historie_pocet
                    from public.kategorie_dodavatelu(:'firma') d where d.klic = 'nazev:krok115 mlekarna horak'), '(nic)'),
-  coalesce((select d.pocet || '/' || d.bez_kategorie || '/' || d.k_zarazeni || '/' || (d.kategorie_historie = :'k_potraviny')
-                   || '/' || d.historie_pocet
+  coalesce((select d.pocet || '/' || d.bez_kategorie || '/' || d.k_zarazeni
+                   || '/' || coalesce((d.kategorie_historie = :'k_potraviny')::text, 'žádná') || '/' || d.historie_pocet
               from public.kategorie_dodavatelu(:'firma') d where d.klic = 'nazev:krok115 mlekarna horak'), '(nic)')
     = '11/8/0/true/2');
 reset role;
