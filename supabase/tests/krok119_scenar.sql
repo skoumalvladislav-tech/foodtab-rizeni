@@ -969,6 +969,11 @@ select set_config('test.user_id', :'maj', false);
 select pg_temp.oznac(:'firma', array[:'f_jista', :'f_jista_eur']::uuid[], 3) as v \gset
 select pg_temp.check('hromadné označení: potvrzený počet nesouhlasí — nic — naměřeno: ' || :'v',
   :'v' like 'chyba 23514: Potvrzený počet (3) nesouhlasí s počtem faktur v seznamu (2)%');
+-- Menší počet než faktur v seznamu (1 za 2 jisté faktury) se odmítne taky — člověk potvrdil
+-- méně, než by se označilo. Bez téhle kontroly by prošla podmínka „jen větší počet je chyba".
+select pg_temp.oznac(:'firma', array[:'f_jista', :'f_jista_eur']::uuid[], 1) as v \gset
+select pg_temp.check('hromadné označení: potvrzený počet MENŠÍ než faktur v seznamu — nic — naměřeno: ' || :'v',
+  :'v' like 'chyba 23514: Potvrzený počet (1) nesouhlasí s počtem faktur v seznamu (2)%');
 select pg_temp.oznac(:'firma', array[:'f_jista']::uuid[], null) as v \gset
 select pg_temp.check('hromadné označení: bez potvrzeného počtu — nic — naměřeno: ' || :'v',
   :'v' like 'chyba 23514: Potvrzený počet (žádný) nesouhlasí%');
