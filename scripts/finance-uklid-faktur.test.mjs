@@ -8,7 +8,8 @@
  * Hlídá:
  *   1. lib/finance-uklid-faktur.ts proti databázi: každý kód, který umí
  *      vrátit app.posoudit_jistou_shodu a suchý běh, má lidský text;
- *      skupiny a jejich pořadí i strop 200 jsou tytéž jako v migraci;
+ *      skupiny a jejich pořadí i strop 200 jsou tytéž jako v migraci
+ *      (vždy v POSLEDNÍ definici funkce ve všech migracích);
  *   2. čtení formuláře (jen tvar — počet a seznam posuzuje databáze),
  *      hlášky databáze pro člověka, id faktury v hlášce jménem;
  *   3. SKUTEČNOU stránku app/[rozsah]/finance/platby/uklid/page.tsx
@@ -40,6 +41,7 @@ import {
   souhrnSkupin,
 } from '../lib/finance-uklid-faktur.ts'
 import { nactiModul } from './vykreslit.mjs'
+import { posledniDefinice, vsechnyMigrace } from './migrace-posledni-definice.mjs'
 
 const KOREN = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -62,38 +64,41 @@ const text = (html) => html.replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').rep
 /** Celá značka <input …> s daným jménem (pořadí atributů si React volí sám). */
 const vstup = (html, jmeno) => html.match(new RegExp(`<input[^>]*name="${jmeno}"[^>]*>`))?.[0] ?? ''
 
-const MIGRACE_PAROVANI = 'supabase/migrations/20261120100000_parovani_pravidla.sql'
-const MIGRACE_UKLIDU = 'supabase/migrations/20261127100000_uklid_faktur_suchy_beh.sql'
-
 /* =====================================================================
  * 1. Texty a čísla proti migracím
  * ===================================================================== */
 
+// Z POSLEDNÍ definice každé funkce ve všech migracích, ne ze souboru,
+// kde vznikla: souběžné kroky Fáze 0 smí funkci později změnit (create
+// or replace), třeba přidat kód do app.posoudit_jistou_shodu. Text pro
+// nový kód pak musí přibýt i tady v lib/finance-uklid-faktur.ts.
 console.log('\n== Sdílené texty a čísla = databáze ==')
 {
-  const par = cist(MIGRACE_PAROVANI)
-  const a = par.indexOf('create function app.posoudit_jistou_shodu(')
-  const b = par.indexOf('revoke all on function app.posoudit_jistou_shodu(', a)
-  const telo = a >= 0 && b > a ? par.slice(a, b) : ''
+  const migrace = vsechnyMigrace(KOREN)
+  const posouzeni = posledniDefinice(migrace, 'app', 'posoudit_jistou_shodu')
+  const telo = posouzeni?.telo ?? ''
   const kody = [...new Set([...telo.matchAll(/return '([a-z_]+)'/g)].map((m) => m[1]))]
-  ok(`posoudit_jistou_shodu se vyřízla a vrací aspoň 15 kódů — naměřeno: ${kody.length}`, kody.length >= 15)
+  ok(`posoudit_jistou_shodu se vyřízla z poslední definice a vrací aspoň 15 kódů — naměřeno: ${kody.length}, ${posouzeni ? posouzeni.soubor : 'definice nenalezena'}`,
+    kody.length >= 15)
   const bezTextu = kody.filter((k) => !DUVODY_UKLIDU[k])
   ok(`každý kód posoudit_jistou_shodu má lidský text${bezTextu.length ? ' — chybí: ' + bezTextu.join(', ') : ''}`,
     kody.length > 0 && bezTextu.length === 0)
 
-  const uk = cist(MIGRACE_UKLIDU)
-  const radky = uk.slice(uk.indexOf('create function app.uklid_faktur_suchy_beh_radky('), uk.indexOf('revoke all on function app.uklid_faktur_suchy_beh_radky('))
+  const radkyDef = posledniDefinice(migrace, 'app', 'uklid_faktur_suchy_beh_radky')
+  const radky = radkyDef?.telo ?? ''
   const vlastni = [...radky.matchAll(/when '[a-z_]+' then '([a-z_+]+)'/g)].map((m) => m[1])
     .concat([...radky.matchAll(/else '([a-z_+]+)' end/g)].map((m) => m[1]))
-  ok(`kódy suchého běhu mají text — naměřeno: ${vlastni.join(', ')}`,
+  ok(`kódy suchého běhu mají text — naměřeno: ${vlastni.join(', ')}; ${radkyDef ? radkyDef.soubor : 'definice nenalezena'}`,
     ['vs+castka+ucet', 'bez_platby', 'castka+dodavatel+okno'].every((k) => vlastni.includes(k)) && vlastni.every((k) => DUVODY_UKLIDU[k]))
 
   const poradi = radky.match(/array_position\(array\[([^\]]+)\]/)?.[1]
   const zMigrace = poradi ? [...poradi.matchAll(/'([a-z_0-9]+)'/g)].map((m) => m[1]) : []
   ok(`skupiny a jejich pořadí jako v migraci — naměřeno: ${zMigrace.join(', ')}`,
     zMigrace.length === 8 && JSON.stringify(zMigrace) === JSON.stringify([...SKUPINY_UKLIDU]))
-  const strop = uk.match(/if v_pocet > (\d+) then/)?.[1]
-  ok(`strop jednoho volání = databáze — naměřeno: ${strop} / ${NEJVIC_NAJEDNOU}`, Number(strop) === NEJVIC_NAJEDNOU)
+  const oznaceni = posledniDefinice(migrace, 'app', 'uklid_faktur_oznacit_uhrazene')
+  const strop = (oznaceni?.telo ?? '').match(/if v_pocet > (\d+) then/)?.[1]
+  ok(`strop jednoho volání = databáze — naměřeno: ${strop} / ${NEJVIC_NAJEDNOU}, ${oznaceni ? oznaceni.soubor : 'definice nenalezena'}`,
+    Number(strop) === NEJVIC_NAJEDNOU)
 }
 
 /* =====================================================================

@@ -275,7 +275,11 @@ revoke all on function app.uklid_faktur_suchy_beh_radky(uuid) from public, anon,
 -- ale JEDINÉ, co schvalovateli s finance.read jen na pobočce nedá pohyby
 -- firemního účtu a účtů ostatních poboček (uvnitř definer funkce RLS
 -- transakce_read neplatí a suchý běh pohyby po účtech nefiltruje).
--- Text hlídá scripts/finance-sucha-uhrada.test.mjs. PO KROKU 4 přidat do
+-- Text hlídají dvě kontroly, obě i po pozdějším create or replace v jiné
+-- migraci (tak přijde přepnutí po kroku 4): scripts/finance-sucha-
+-- uhrada.test.mjs čte POSLEDNÍ definici ve všech migracích a krok119
+-- (oddíl 1) skutečnou definici v databázi. Kdo bránu přepisuje, musí
+-- polovinu finance.read přenést. PO KROKU 4 přidat do
 -- krok119 schvalovatele, který není majitel, má faktury.read za celou
 -- firmu a finance.read jen na pobočce: suchý běh i označení musí skončit
 -- 42501. Rozbít smazáním poloviny finance.read — spadnout má právě ta

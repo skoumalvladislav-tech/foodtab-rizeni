@@ -699,6 +699,23 @@ select pg_temp.check('katalog: app.* úklidu jsou SECURITY DEFINER, public obál
      from pg_proc p join pg_namespace n on n.oid = p.pronamespace
     where n.nspname in ('app', 'public') and p.proname like 'uklid\_faktur\_%'));
 
+-- Brána Faktur i Financí za celou firmu, viz komentář v migraci u
+-- app.uklid_faktur_suchy_beh: polovinu finance.read dnes chováním shodit
+-- nejde, majitel má v aktivním modulu všechna práva. Proto aspoň text
+-- SKUTEČNÉ definice v databázi — po všech migracích, takže i po
+-- pozdějším create or replace jinou migrací, třeba přepnutí na
+-- app.smi_schvalit po kroku 4. Komentáře se nepočítají, mezery se slijí.
+-- Jen text: chování po kroku 4 musí ověřit kontrola schvalovatele, který
+-- není majitel a má finance.read jen na pobočce.
+select coalesce(string_agg(p.proname || '=' || (
+         regexp_replace(regexp_replace(p.prosrc, '--[^\n]*', '', 'g'), '\s+', ' ', 'g')
+           ~ 'if not \(coalesce\(app\.has_access\(p_tenant, ''faktury\.read'', null\), false\) and coalesce\(app\.has_access\(p_tenant, ''finance\.read'', null\), false\)\) then raise exception ''[^'']+'' using errcode = ''insufficient_privilege'''
+       )::text, ', ' order by p.proname), 'nic') as v
+  from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+ where n.nspname = 'app' and p.proname in ('uklid_faktur_suchy_beh', 'uklid_faktur_oznacit_uhrazene') \gset
+select pg_temp.check('katalog: skutečná definice suchého běhu i hromadného označení má v bráně faktury.read i finance.read za celou firmu, jen text — naměřeno: ' || :'v',
+  :'v' = 'uklid_faktur_oznacit_uhrazene=true, uklid_faktur_suchy_beh=true');
+
 
 \echo ''
 \echo '== 2. Suchý běh jen majitel =============================================='

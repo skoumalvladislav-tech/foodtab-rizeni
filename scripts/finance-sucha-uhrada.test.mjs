@@ -17,7 +17,10 @@
  *     jsou přesně sloupce z migrací před Fází 0 a soubor si jako první
  *     příkaz nastaví pásmo UTC;
  *   * obě funkce majitele mají v bráně has_access na Faktury i Finance
- *     za celou firmu (jen text — chování dnes shodit nejde, viz níž);
+ *     za celou firmu (jen text — chování dnes shodit nejde, viz níž),
+ *     a to v POSLEDNÍ definici ve všech migracích (i po pozdějším
+ *     create or replace jinou migrací); totéž párování přes
+ *     app.sparovat_platbu_s_fakturou;
  *   * scripts/finance-sucha-uhrada.mjs: načtení exportu v různých
  *     podobách, odmítnutí cizího, exportu bez vybrané firmy a s jinou
  *     než jednou firmou, součty po měnách (prázdná zvlášť), hlášení,
@@ -32,6 +35,7 @@ import { fileURLToPath } from 'node:url'
 
 const KOREN = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const S = await import('./finance-sucha-uhrada.mjs')
+const { posledniDefinice, vsechnyMigrace } = await import('./migrace-posledni-definice.mjs')
 
 let chyb = 0
 const ok = (popis, podminka) => {
@@ -227,9 +231,14 @@ console.log('\n== Migrace kroku 9: jen nové funkce ==')
   const ciziMimo = cizi.filter((x) => !/ (app|public)\.uklid_faktur_\w+$/.test(x))
   ok(`granty a změny jen na vlastní funkce uklid_faktur_* — naměřeno: ${cizi.length} příkazů${ciziMimo.length ? ', CIZÍ: ' + ciziMimo.join(', ') : ''}`,
     cizi.length >= 6 && ciziMimo.length === 0 && !/\balter\s+function\b/i.test(holy))
-  const telo = holy.slice(holy.search(/create\s+function\s+app\.uklid_faktur_oznacit_uhrazene/i))
-  ok('hromadné označení páruje přes app.sparovat_platbu_s_fakturou, stav přímo nepíše',
-    /perform\s+app\.sparovat_platbu_s_fakturou\(/i.test(telo) && !/update\s+public\.faktury/i.test(holy))
+  // Funkce kroku 9 se smí později měnit (create or replace v pozdější
+  // migraci — přepnutí po kroku 4), proto se tělo bere z POSLEDNÍ
+  // definice ve všech migracích, ne jen ze souboru kroku 9.
+  const migrace = vsechnyMigrace(KOREN)
+  const oznaceni = posledniDefinice(migrace, 'app', 'uklid_faktur_oznacit_uhrazene')
+  ok(`hromadné označení páruje přes app.sparovat_platbu_s_fakturou, stav přímo nepíše — naměřeno: ${oznaceni ? oznaceni.soubor : 'definice nenalezena'}`,
+    oznaceni != null && /perform\s+app\.sparovat_platbu_s_fakturou\(/i.test(oznaceni.telo)
+      && !/update\s+public\.faktury/i.test(oznaceni.telo) && !/update\s+public\.faktury/i.test(holy))
   // Druhá linie místo RLS v obou funkcích pro majitele: has_access na
   // Faktury I Finance za celou firmu (pobočka null). Pro majitele je dnes
   // polovina finance.read totéž co faktury.read (obě práva jsou v modulu
@@ -239,13 +248,13 @@ console.log('\n== Migrace kroku 9: jen nové funkce ==')
   // celé firmy. Tahle kontrola hlídá JEN TEXT — ať polovina při slučování
   // nebo úpravě nezmizí; chování po kroku 4 musí ověřit nová kontrola
   // v krok119 (viz komentář v migraci u app.uklid_faktur_suchy_beh).
-  const bezKomentaru = sql.replace(/--[^\n]*/g, '')
+  // Čte se POSLEDNÍ definice ve všech migracích: přepnutí po kroku 4
+  // přijde pozdější migrací s create or replace. Skutečnou definici
+  // v databázi po všech migracích hlídá ještě krok119 (oddíl 1).
   for (const fce of ['uklid_faktur_suchy_beh', 'uklid_faktur_oznacit_uhrazene']) {
-    const zac = bezKomentaru.search(new RegExp(`create\\s+function\\s+app\\.${fce}\\s*\\(`, 'i'))
-    const a = zac < 0 ? -1 : bezKomentaru.indexOf('$$', zac)
-    const b = a < 0 ? -1 : bezKomentaru.indexOf('$$', a + 2)
-    const telo = a < 0 || b < 0 ? '' : bezKomentaru.slice(a, b)
-    ok(`app.${fce}: brána má has_access na faktury.read i finance.read za celou firmu, jen text — naměřeno: tělo ${telo.length} znaků`,
+    const d = posledniDefinice(migrace, 'app', fce)
+    const telo = d?.telo ?? ''
+    ok(`app.${fce}: poslední definice ve všech migracích má v bráně has_access na faktury.read i finance.read za celou firmu, jen text — naměřeno: ${d ? d.soubor : 'definice nenalezena'}, tělo ${telo.length} znaků`,
       telo.length > 500
         && /if\s+not\s+\(\s*coalesce\(app\.has_access\(p_tenant, 'faktury\.read', null\), false\)\s+and\s+coalesce\(app\.has_access\(p_tenant, 'finance\.read', null\), false\)\s*\)\s+then\s+raise\s+exception\s+'[^']+'\s+using\s+errcode\s*=\s*'insufficient_privilege'/i.test(telo))
   }
@@ -254,6 +263,29 @@ console.log('\n== Migrace kroku 9: jen nové funkce ==')
     otazky.length >= 3 && otazky.every((n) => n >= 260 && n <= 279))
   const poKroku4 = sql.split('\n').filter((r) => /^\s*-- PO KROKU 4: app\.smi_schvalit\s*$/.test(r))
   ok(`místa PO KROKU 4 u obou kontrol práva — naměřeno: ${poKroku4.length}`, poKroku4.length === 2)
+}
+
+// Hledání poslední definice samo: kdyby přestalo poznat pozdější
+// create or replace, kontroly brány výš by tiše četly zase jen krok 9.
+console.log('\n== Hledání poslední definice funkce ve všech migracích ==')
+{
+  const vzor = [
+    { soubor: '20261201100000_pozdejsi.sql', text:
+      '-- create or replace function app.x(p uuid) v komentáři se nepočítá\n'
+      + 'create or replace function "app"."x"(p uuid) returns int language plpgsql as $telo$ begin return 2; end $telo$;\n'
+      + '-- create function app.x(p uuid) as $$ ani tahle v komentáři $$\n' },
+    { soubor: '20261101100000_drivejsi.sql', text: 'create function app.x(p uuid) returns int language sql as $$ select 1 $$;\r\n' },
+    { soubor: '20261102100000_jina.sql', text: 'create or replace function app.xy(p uuid) returns int language sql as $$ select 3 $$;\n' },
+  ]
+  const d = posledniDefinice(vzor, 'app', 'x')
+  ok(`poslední definice: vyhraje pozdější migrace s create or replace, jménem v uvozovkách a vlastní dolarovou značkou, komentář ani jiná funkce se nepočítá — naměřeno: ${d ? `${d.soubor}: ${d.telo.trim()}` : 'nic'}`,
+    d != null && d.soubor === '20261201100000_pozdejsi.sql' && d.telo.trim() === 'begin return 2; end')
+  const vJednom = posledniDefinice([{ soubor: 'a.sql',
+    text: 'create function app.x() returns int language sql as $$ jedna $$;\ncreate or replace function app.x() returns int language sql as $$ dva $$;\n' }], 'app', 'x')
+  ok(`poslední definice: v jednom souboru vyhraje ta níž — naměřeno: ${vJednom ? vJednom.telo.trim() : 'nic'}`,
+    vJednom?.telo.trim() === 'dva')
+  ok('poslední definice: funkce, kterou žádná migrace nedefinuje, je null',
+    posledniDefinice(vzor, 'app', 'neni') === null)
 }
 
 /* --- načtení exportu --------------------------------------------------------- */
