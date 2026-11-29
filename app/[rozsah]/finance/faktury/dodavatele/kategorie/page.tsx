@@ -245,8 +245,8 @@ export default async function KategorieDodavatelu({
           <section style={{ ...karta, display: 'grid', gap: '10px', borderColor: 'var(--mosaz)' }}>
             <h2 style={{ margin: 0, fontSize: '15px' }}>Výchozí kategorie bez dnešních faktur</h2>
             <p style={{ margin: 0, ...tlumene }}>
-              Tyhle výchozí kategorie dnes nepatří žádné faktuře ze seznamu výše. U každé je napsané, jestli a kdy se
-              ještě bude navrhovat novým dokladům. Když ji nechcete, zrušte ji.
+              Tyhle výchozí kategorie dnes nepatří žádné faktuře. U každé je napsané, jestli a kdy se ještě bude
+              navrhovat novým dokladům. Když ji nechcete, zrušte ji.
             </p>
             <ul style={{ margin: 0, padding: 0, listStyle: 'none', display: 'grid', gap: '8px' }}>
               {osirele.map((d) => {
