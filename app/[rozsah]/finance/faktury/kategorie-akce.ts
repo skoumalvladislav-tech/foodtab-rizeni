@@ -6,7 +6,7 @@ import { redirect } from 'next/navigation'
 import { TENANT_SCOPE_SEGMENT } from '@/lib/authz'
 import { getCurrentTenantId, zkusPristup } from '@/lib/firma'
 import { pristupKFakturam } from '@/lib/faktury-pristup'
-import { jePlatnyKlicDodavatele } from '@/lib/dodavatel-normalizace'
+import { jePlatnyKlicDodavatele, jeTvarKliceDodavatele } from '@/lib/dodavatel-normalizace'
 
 /**
  * Kategorie nákladů ve Fakturách (Finance Fáze 0, krok 5) — serverové akce.
@@ -118,15 +118,16 @@ export async function potvrditKategoriiDodavatele(formData: FormData): Promise<v
 
 /**
  * Zrušení výchozí kategorie dodavatele (vlastní tlačítko). Jde i u
- * potvrzení, jehož IČO se mezitím stalo sporným nebo vlastním — databáze
- * u zrušení kontroluje jen tvar klíče.
+ * potvrzení, jehož IČO se mezitím stalo sporným nebo vlastním, a u klíče
+ * uloženého podle dřívější normalizace názvu — databáze i akce u zrušení
+ * kontrolují jen tvar klíče (jeTvarKliceDodavatele), ne dnešní normalizaci.
  */
 export async function zrusitKategoriiDodavatele(formData: FormData): Promise<void> {
   const p = await pripravit(DODAVATELE)
   const chyba = (text: string): never => redirect(`${DODAVATELE}?chyba=${encodeURIComponent(text)}`)
 
   const klic = String(formData.get('klic') ?? '')
-  if (!jePlatnyKlicDodavatele(klic)) chyba('Neplatný dodavatel.')
+  if (!jeTvarKliceDodavatele(klic)) chyba('Neplatný dodavatel.')
 
   const { error } = await p.supabase.rpc('nastavit_kategorii_dodavatele', {
     p_tenant: p.tenantId,

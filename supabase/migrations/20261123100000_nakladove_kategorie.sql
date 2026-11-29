@@ -548,8 +548,11 @@ $$;
 
 -- Je klíč dodavatele použitelný pro výchozí kategorii? NULL = ano,
 -- jinak hláška proč ne (vlastní IČO, sporné IČO, nesmyslný klíč).
--- p_jen_tvar = jen tvar klíče (pro ZRUŠENÍ výchozí kategorie): potvrzení,
--- jehož IČO se mezitím stalo sporným nebo vlastním, musí jít zrušit.
+-- p_jen_tvar = jen tvar klíče podle CHECK tabulky dodavatel_kategorie
+-- (pro ZRUŠENÍ výchozí kategorie). Smazání nic nepřiřazuje, takže musí
+-- jít zrušit i potvrzení, jehož IČO se mezitím stalo sporným nebo
+-- vlastním, a potvrzení uložené podle dřívější normalizace názvu (krok 6
+-- a otázka 184 ji mohou změnit — starý klíč pak dnešní normalizace nedá).
 create function app.dodavatel_klic_chyba(p_tenant uuid, p_klic text, p_jen_tvar boolean default false)
 returns text
 language plpgsql stable security definer set search_path = ''
@@ -557,13 +560,17 @@ as $$
 declare
   v_ico text;
 begin
+  if p_jen_tvar then
+    if char_length(p_klic) <= 300
+       and p_klic ~ '^(ico:[0-9]{8}|nazev:[a-z0-9]+( [a-z0-9]+)*)$' then
+      return null;
+    end if;
+    return 'Neplatný klíč dodavatele.';
+  end if;
   if p_klic like 'ico:%' then
     v_ico := app.dodavatel_normalizovat_ico(substr(p_klic, 5));
     if v_ico is null or 'ico:' || v_ico <> p_klic then
       return 'Neplatné IČO dodavatele.';
-    end if;
-    if p_jen_tvar then
-      return null;
     end if;
     if v_ico = app.dodavatel_ico_firmy(p_tenant) then
       return 'To je IČO vaší firmy — dodavatele podle něj poznat nejde. Kategorii nastavte u jednotlivých faktur.';
@@ -599,9 +606,10 @@ $$;
 -- Mění JEN budoucí návrhy; existující faktury nezařadí (na to je
 -- zaradit_faktury_dodavatele se suchým během).
 --
--- Zrušení ověří jen tvar klíče: vlastní ani sporné IČO zrušení nebrání
--- (potvrzení pod IČO, které se mezitím stalo sporným, by jinak nešlo
--- smazat a po zmizení druhého názvu by se tiše zase navrhovalo).
+-- Zrušení ověří jen tvar klíče: vlastní ani sporné IČO ani dnešní
+-- normalizace názvu zrušení nebrání (potvrzení pod IČO, které se mezitím
+-- stalo sporným, by jinak nešlo smazat a po zmizení druhého názvu by se
+-- tiše zase navrhovalo).
 create function app.nastavit_kategorii_dodavatele(p_tenant uuid, p_klic text, p_kategorie uuid)
 returns void
 language plpgsql security definer set search_path = ''
@@ -722,19 +730,30 @@ $$;
 
 -- Dodavatelé firmy pro hromadné potvrzení: klíč, nejčastější název,
 -- IČO a jeho upozornění, počty, potvrzená výchozí kategorie a nejčastější
--- kategorie z historie. bez_kategorie, s_navrhem a otisk = suchý běh
--- zařazení: jen faktury, které by tlačítko „Zařadit" opravdu zařadilo
--- (app.faktura_k_hromadnemu_zarazeni — bez dokladů ke kontrole, upomínek,
--- duplicit, archivu, 'Ke schválení' a 'Odmítnuto'). Řádek s klíčem NULL
--- = doklady bez názvu i IČO (nejde potvrdit).
+-- kategorie z historie. Řádek s klíčem NULL = doklady bez názvu i IČO
+-- (nejde potvrdit).
+--   pocet          všechny faktury dodavatele;
+--   bez_kategorie  všechny jeho faktury bez kategorie — i doklady ke
+--                  kontrole, upomínky, duplicity, archiv, 'Ke schválení'
+--                  a 'Odmítnuto' (pocet - bez_kategorie = zařazené, z nich
+--                  počítá historie i návrh v lib/finance-kategorie-navrh.ts);
+--   k_zarazeni, s_navrhem a otisk = suchý běh zařazení: jen faktury, které
+--                  by tlačítko „Zařadit" opravdu zařadilo
+--                  (app.faktura_k_hromadnemu_zarazeni).
 --
 -- Osiřelé potvrzení (osirela): výchozí kategorie, jejíž klíč dnes žádná
--- faktura nemá — IČO se mezitím stalo sporným nebo vlastním, nebo
--- dodavatel už faktury nemá. Dnes nic nenavrhne, ale kdyby se klíč znovu
--- objevil, začne se navrhovat — proto je vidět a jde zrušit.
+-- faktura nemá. Co s ní bude dál, záleží na klíči (obrazovka to rozliší):
+--   * IČO, které se mezitím stalo sporným nebo vlastním — dnes nic
+--     nenavrhne; kdyby se to změnilo, začne se zase navrhovat;
+--   * IČO bez faktur — nová faktura s tímto IČO návrh dostane;
+--   * název — platí dál: každý další doklad téhož názvu, u kterého se
+--     dodavatel podle IČO poznat nedá (bez IČO, neplatné, vlastní nebo
+--     sporné IČO), návrh dostane. Faktury téhož názvu s platným IČO se
+--     poznají podle IČO a výchozí kategorii mají zvlášť.
+-- Proto je vidět a jde zrušit.
 create function app.kategorie_dodavatelu(p_tenant uuid)
 returns table (klic text, nazev text, ico text, ico_vlastni boolean, ico_sporne boolean,
-               pocet integer, bez_kategorie integer, s_navrhem integer,
+               pocet integer, bez_kategorie integer, k_zarazeni integer, s_navrhem integer,
                kategorie_vychozi uuid, kategorie_historie uuid, historie_pocet integer,
                posledni timestamptz, otisk text, osirela boolean)
 language plpgsql stable security definer set search_path = ''
@@ -773,7 +792,8 @@ begin
            max(r.ico_n) as ico_s,
            coalesce(bool_or(r.ico_n = v_vlastni), false) as vlastni_s,
            count(*)::integer as pocet_s,
-           (count(*) filter (where r.k_zarazeni))::integer as bez_s,
+           (count(*) filter (where r.kat is null))::integer as bez_s,
+           (count(*) filter (where r.k_zarazeni))::integer as k_zarazeni_s,
            (count(*) filter (where r.k_zarazeni and r.navrh is not null))::integer as navrh_s,
            max(r.prijato) as posledni_s,
            app.otisk_faktur(array_agg(r.id_f) filter (where r.k_zarazeni)) as otisk_s
@@ -802,6 +822,7 @@ begin
          (s.k like 'nazev:%' and s.ico_s is not null and s.ico_s is distinct from v_vlastni),
          s.pocet_s,
          s.bez_s,
+         s.k_zarazeni_s,
          s.navrh_s,
          d.kategorie,
          h.kat,
@@ -824,6 +845,7 @@ begin
          0,
          0,
          0,
+         0,
          o.kat,
          null::uuid,
          0,
@@ -831,7 +853,7 @@ begin
          app.otisk_faktur('{}'::uuid[]),
          true
     from osirele o
-   order by 14, 6 desc, 2;
+   order by 15, 6 desc, 2;
 end
 $$;
 
@@ -999,7 +1021,7 @@ $$;
 
 create function public.kategorie_dodavatelu(p_tenant uuid)
 returns table (klic text, nazev text, ico text, ico_vlastni boolean, ico_sporne boolean,
-               pocet integer, bez_kategorie integer, s_navrhem integer,
+               pocet integer, bez_kategorie integer, k_zarazeni integer, s_navrhem integer,
                kategorie_vychozi uuid, kategorie_historie uuid, historie_pocet integer,
                posledni timestamptz, otisk text, osirela boolean)
 language sql stable security invoker set search_path = ''

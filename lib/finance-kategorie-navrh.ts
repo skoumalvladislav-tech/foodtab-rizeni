@@ -86,9 +86,17 @@ export type DodavatelPrehledu = {
   ico: string | null
   ico_vlastni: boolean
   ico_sporne: boolean
+  /** Všechny faktury dodavatele. */
   pocet: number
-  /** Faktury, které by tlačítko „Zařadit" opravdu zařadilo (suchý běh). */
+  /**
+   * Všechny faktury dodavatele bez kategorie — i doklady ke kontrole,
+   * upomínky, duplicity, archiv, „Ke schválení" a „Odmítnuto".
+   * `pocet - bez_kategorie` = zařazené faktury.
+   */
   bez_kategorie: number
+  /** Faktury, které by tlačítko „Zařadit" opravdu zařadilo (suchý běh). */
+  k_zarazeni: number
+  /** Z faktur k zařazení ty s návrhem (suchý běh). */
   s_navrhem: number
   kategorie_vychozi: string | null
   kategorie_historie: string | null
@@ -96,7 +104,7 @@ export type DodavatelPrehledu = {
   posledni: string | null
   /** Otisk sady ze suchého běhu — tlačítko „Zařadit" ho pošle zpátky. */
   otisk: string
-  /** Potvrzení, jehož klíč dnes žádná faktura nemá (IČO se stalo sporným nebo vlastním). */
+  /** Potvrzení, jehož klíč dnes žádná faktura nemá (důvod: duvodOsireleVychozi). */
   osirela: boolean
 }
 
@@ -155,6 +163,10 @@ export function pravidloProNazev(nazev: string | null | undefined): { pravidlo: 
  *      (aktivní) kategorii;
  *   2. název — první pravidlo, jehož kód má ve firmě aktivní kategorii;
  *   3. jinak nic.
+ * Zařazené = faktury s kategorií (`pocet - bez_kategorie`). Ne
+ * `pocet - k_zarazeni`: nezařazené doklady ke kontrole, upomínky
+ * a duplicity by se jinak počítaly mezi zařazené a návrh z historie by
+ * zmizel nebo ukázal špatný počet.
  * Potvrzenou výchozí kategorii obrazovka ukáže zvlášť — návrh ji nemění.
  */
 export function navrhnoutKategoriiDodavatele(
@@ -221,6 +233,30 @@ export function upozorneniIcaFirmy(icoZNastaveni: string | null | undefined): st
   return `${vyplneno ? 'IČO firmy v nastavení je neplatné (neprojde kontrolní číslicí)' : 'Firma nemá v nastavení vyplněné IČO'}`
     + ' — bere se jako prázdné. Když je na dokladu omylem vaše IČO místo dodavatelova, pozná se to jen tehdy,'
     + ' když je pod ním víc různých dodavatelů.'
+}
+
+/**
+ * Co se stane s výchozí kategorií, jejíž klíč dnes žádná faktura nemá
+ * (osiřelé potvrzení). Tatáž pravidla jako app.dodavatel_klic a spoušť
+ * návrhu: klíč podle NÁZVU platí dál pro každý další doklad téhož názvu,
+ * u kterého se dodavatel podle IČO poznat nedá (paragon bez IČO); klíč
+ * podle IČO pod vlastním nebo sporným IČO nic nenavrhne; IČO bez faktur
+ * navrhne nové faktuře s tímto IČO.
+ */
+export function duvodOsireleVychozi(d: Pick<DodavatelPrehledu, 'klic' | 'ico_vlastni' | 'ico_sporne'>): string {
+  if (d.klic?.startsWith('nazev:')) {
+    return 'Platí dál pro doklady s tímto názvem bez IČO (nebo s IČO, podle kterého dodavatele poznat nejde) — ty ji dostanou'
+      + ' jako návrh. Dnes se podle tohoto názvu nepozná žádná faktura; faktury téhož názvu s platným IČO se poznají'
+      + ' podle IČO a výchozí kategorii mají zvlášť.'
+  }
+  if (d.ico_vlastni) {
+    return 'Je to IČO vaší firmy — podle něj se dodavatel nepozná, takže dnes nic nenavrhne.'
+  }
+  if (d.ico_sporne) {
+    return 'Pod tímto IČO je teď víc různých dodavatelů, takže dnes nic nenavrhne. Kdyby druhý dodavatel zmizel'
+      + ' (oprava čtení, smazání), začne se zase navrhovat.'
+  }
+  return 'Pod tímto IČO dnes žádná faktura není. Nová faktura s tímto IČO ji dostane jako návrh.'
 }
 
 /** Upozornění k IČO dodavatele pro obrazovku (nic se podle nich neděje samo). */

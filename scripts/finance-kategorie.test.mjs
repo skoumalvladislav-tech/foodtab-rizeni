@@ -26,10 +26,11 @@ import { existsSync, readFileSync } from 'node:fs'
 
 const {
   normalizovatIcoDodavatele, normalizovatNazevDodavatele, jePlatnyKlicDodavatele, PRAVNI_FORMY, VZOR_PRAVNI_FORMY, BILE_ZNAKY,
+  jeTvarKliceDodavatele, VZOR_KLICE_DODAVATELE,
 } = await import('../lib/dodavatel-normalizace.ts')
 const {
   KODY_VYCHOZI_SADY, PRAVIDLA_NAZVU, pravidloProNazev, navrhnoutKategoriiDodavatele, upozorneniKIcu,
-  predvolbaKategorieDodavatele, upozorneniIcaFirmy, volbyKategorie,
+  predvolbaKategorieDodavatele, upozorneniIcaFirmy, volbyKategorie, duvodOsireleVychozi,
 } = await import('../lib/finance-kategorie-navrh.ts')
 const {
   sestavPrehledNakladu, menaNeboCzk, obdobiZParametru, NEZNAMA_SKUPINA,
@@ -125,6 +126,15 @@ console.log('\n== Klíč dodavatele: tvar, který přijme databáze ==')
   ok('nesmysl a prázdno ne', !jePlatnyKlicDodavatele('pekarna') && !jePlatnyKlicDodavatele('') && !jePlatnyKlicDodavatele(null))
   ok('migrace hlídá tentýž tvar klíče (CHECK na dodavatel_kategorie.klic)',
     MIGRACE.includes("klic ~ '^(ico:[0-9]{8}|nazev:[a-z0-9]+( [a-z0-9]+)*)$'"))
+  // Zrušení: jen tvar klíče (CHECK), ne dnešní normalizace — v TS i v databázi.
+  ok('zrušení: tvar klíče v TS = CHECK tabulky = kontrola zrušení v app.dodavatel_klic_chyba (doslova v SQL)',
+    MIGRACE.includes(`and klic ~ '${VZOR_KLICE_DODAVATELE}'),`)
+    && MIGRACE.includes(`and p_klic ~ '${VZOR_KLICE_DODAVATELE}' then`))
+  ok('zrušení: klíč podle dřívější normalizace má platný tvar, ač ho dnešní normalizace nedá; nesmysl ne',
+    jeTvarKliceDodavatele('nazev:krok115 kos s r o') && !jePlatnyKlicDodavatele('nazev:krok115 kos s r o')
+    && jeTvarKliceDodavatele('ico:22222227') && jeTvarKliceDodavatele('nazev:pekarna novak')
+    && !jeTvarKliceDodavatele('pivovar') && !jeTvarKliceDodavatele('nazev:Pekárna') && !jeTvarKliceDodavatele('ico:123')
+    && !jeTvarKliceDodavatele('') && !jeTvarKliceDodavatele(null) && !jeTvarKliceDodavatele(`nazev:${'a'.repeat(300)}`))
   ok('doklad bez IČO: jiný název je jiný dodavatel',
     normalizovatNazevDodavatele('Pekárna Novák s. r. o.') === normalizovatNazevDodavatele('Pekárna Novák')
     && normalizovatNazevDodavatele('Pekárna Nováková') !== normalizovatNazevDodavatele('Pekárna Novák'))
@@ -143,7 +153,7 @@ console.log('\n== Návrh kategorie dodavatele (jen navrhuje) ==')
 
   const K = (id, kod, aktivni = true) => ({ id, nazev: kod, skupina: 'S', kod, aktivni })
   const kategorie = KODY_VYCHOZI_SADY.map((kod) => K(`k-${kod}`, kod))
-  const d = (nazev, jine = {}) => ({ nazev, pocet: 3, bez_kategorie: 3, kategorie_historie: null, historie_pocet: 0, ...jine })
+  const d = (nazev, jine = {}) => ({ nazev, pocet: 3, bez_kategorie: 3, k_zarazeni: 3, kategorie_historie: null, historie_pocet: 0, ...jine })
 
   const prazdroj = navrhnoutKategoriiDodavatele(d('Plzeňský Prazdroj, a. s.'), kategorie)
   ok('Plzeňský Prazdroj → Pivo (podle názvu, jistě)', prazdroj?.kategorieId === 'k-pivo' && prazdroj?.zdroj === 'nazev')
@@ -164,6 +174,33 @@ console.log('\n== Návrh kategorie dodavatele (jen navrhuje) ==')
       ?.kategorieId === 'k-pivo')
   ok('jediná zařazená faktura historií není',
     navrhnoutKategoriiDodavatele(d('Restaurace U Kocoura', { pocet: 2, bez_kategorie: 1, kategorie_historie: 'k-ostatni', historie_pocet: 1 }), kategorie) === null)
+  // Nezařazené doklady ke kontrole, upomínky a duplicity nejsou k hromadnému
+  // zařazení (k_zarazeni), ale zařazené taky ne: 6 faktur = 3 v Potravinách,
+  // 2 ke kontrole a 1 k zařazení (bez kategorie 3, k zařazení 1).
+  {
+    const ke = navrhnoutKategoriiDodavatele(
+      d('Restaurace U Kocoura', { pocet: 6, bez_kategorie: 3, k_zarazeni: 1, kategorie_historie: 'k-potraviny', historie_pocet: 3 }), kategorie)
+    const dup = navrhnoutKategoriiDodavatele(
+      d('Restaurace U Kocoura', { pocet: 6, bez_kategorie: 2, k_zarazeni: 0, kategorie_historie: 'k-potraviny', historie_pocet: 4 }), kategorie)
+    ok(`historie: doklady ke kontrole a duplicity bez kategorie se mezi zařazené nepočítají — 3 ze 3 a 4 ze 4 — naměřeno: ${ke?.duvod ?? 'nic'} | ${dup?.duvod ?? 'nic'}`,
+      ke?.kategorieId === 'k-potraviny' && ke?.zdroj === 'historie' && ke?.duvod.startsWith('3 z 3 ')
+      && dup?.kategorieId === 'k-potraviny' && dup?.duvod.startsWith('4 z 4 '))
+  }
+  // Osiřelé potvrzení: podle názvu platí dál (paragon bez IČO návrh dostane),
+  // pod vlastním nebo sporným IČO nic nenavrhne, IČO bez faktur navrhne nové faktuře.
+  {
+    const nazev = duvodOsireleVychozi({ klic: 'nazev:krok115 kos', ico_vlastni: false, ico_sporne: false })
+    const vlastni = duvodOsireleVychozi({ klic: 'ico:21249946', ico_vlastni: true, ico_sporne: false })
+    const sporne = duvodOsireleVychozi({ klic: 'ico:22222227', ico_vlastni: false, ico_sporne: true })
+    const bezFaktur = duvodOsireleVychozi({ klic: 'ico:77777778', ico_vlastni: false, ico_sporne: false })
+    ok(`osiřelé potvrzení: podle názvu platí dál, vlastní a sporné IČO nic nenavrhne, IČO bez faktur navrhne nové faktuře — naměřeno: ${
+      [nazev, vlastni, sporne, bezFaktur].map((t) => t.slice(0, 40)).join(' | ')}`,
+      /Platí dál/.test(nazev) && /dostanou\s+jako návrh/.test(nazev) && !/nic nenavrhne/.test(nazev)
+      && /IČO vaší firmy/.test(vlastni) && /nic nenavrhne/.test(vlastni)
+      && /víc různých dodavatelů/.test(sporne) && /nic nenavrhne/.test(sporne)
+      && /Nová faktura s tímto IČO/.test(bezFaktur) && !/nic nenavrhne/.test(bezFaktur)
+      && new Set([nazev, vlastni, sporne, bezFaktur]).size === 4)
+  }
   ok('upozornění: vlastní IČO a sporné IČO', /IČO vaší firmy/.test(upozorneniKIcu({ ico_vlastni: true, ico_sporne: false, ico: '21249946' }) ?? '')
     && /víc různých dodavatelů/.test(upozorneniKIcu({ ico_vlastni: false, ico_sporne: true, ico: '22222227' }) ?? '')
     && upozorneniKIcu({ ico_vlastni: false, ico_sporne: false, ico: '12345679' }) === null)
@@ -337,6 +374,33 @@ console.log('\n== Obrazovky: přístup prvním řádkem, data jen přes RPC ==')
   ok('kategorie dodavatelů: osiřelá potvrzení zvlášť s tlačítkem Zrušit, ne mezi běžnými dodavateli',
     dodavatele.includes('radky.filter((d) => d.osirela)') && dodavatele.includes('radky.filter((d) => !d.osirela)')
     && dodavatele.includes('osirele.map((d) =>'))
+  ok('kategorie dodavatelů: u osiřelého potvrzení důvod z duvodOsireleVychozi, nadpis netvrdí, že nic nenavrhnou',
+    dodavatele.includes('{duvodOsireleVychozi(d)}') && !dodavatele.includes('dnes nic nenavrhnou')
+    && !dodavatele.includes('Žádná faktura teď tomuhle dodavateli nepatří'))
+  // Výchozí pohled a „Všechny faktury mají kategorii." stojí na VŠECH fakturách
+  // bez kategorie (bez_kategorie); tlačítko Zařadit na suchém běhu (k_zarazeni).
+  ok('kategorie dodavatelů: výchozí pohled podle všech faktur bez kategorie, tlačítko Zařadit s počtem k zařazení',
+    dodavatele.includes('vsichni.filter((d) => d.bez_kategorie > 0)')
+    && dodavatele.includes('<input type="hidden" name="pocet" value={d.k_zarazeni} />')
+    && dodavatele.includes('Zařadit {faktur(d.k_zarazeni)} do')
+    && dodavatele.includes('vychozi?.aktivni && d.k_zarazeni > 0 ?')
+    && !/d\.bez_kategorie\}\s*\/>/.test(dodavatele) && !dodavatele.includes('faktur(d.bez_kategorie)'))
+  ok('kategorie dodavatelů: text o hromadném zařazení zmiňuje i faktury bez DUZP',
+    /Hromadně se zařazují faktury, které se počítají do nákladů, a faktury, kterým k tomu chybí jen DUZP/.test(dodavatele))
+  {
+    /** Tělo jedné exportované akce (do další exportované funkce). */
+    const teloAkce = (jmeno) => {
+      const i = akce.indexOf(`export async function ${jmeno}(`)
+      if (i < 0) return ''
+      const dalsi = akce.indexOf('\nexport async function ', i + 1)
+      return akce.slice(i, dalsi < 0 ? undefined : dalsi)
+    }
+    const zrusit = teloAkce('zrusitKategoriiDodavatele')
+    const potvrdit = teloAkce('potvrditKategoriiDodavatele')
+    ok('zrušení výchozí kategorie kontroluje jen tvar klíče (jeTvarKliceDodavatele), potvrzení dnešní normalizaci',
+      zrusit.includes('if (!jeTvarKliceDodavatele(klic)) chyba(') && !zrusit.includes('jePlatnyKlicDodavatele(')
+      && potvrdit.includes('if (!jePlatnyKlicDodavatele(klic)') && !potvrdit.includes('jeTvarKliceDodavatele('))
+  }
   ok('přehled nákladů neslibuje doplnění DUZP, které aplikace neumí',
     !prehled.includes('dokud DUZP nedoplníte') && prehled.includes('DUZP se u uložené faktury v aplikaci zatím doplnit nedá'))
   const ciselnik = bezKomentaru(cistJestli('app/[rozsah]/finance/kategorie-nakladu/akce.ts'))

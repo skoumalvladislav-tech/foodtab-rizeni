@@ -80,6 +80,25 @@ export function jePlatnyKlicDodavatele(klic: string | null | undefined): boolean
 }
 
 /**
+ * Tvar klíče podle CHECK tabulky dodavatel_kategorie — tentýž text jako
+ * v migraci (CHECK i app.dodavatel_klic_chyba při zrušení; test porovnává
+ * text).
+ */
+export const VZOR_KLICE_DODAVATELE = '^(ico:[0-9]{8}|nazev:[a-z0-9]+( [a-z0-9]+)*)$'
+
+const TVAR_KLICE = new RegExp(VZOR_KLICE_DODAVATELE)
+
+/**
+ * Klíč, který jde ZRUŠIT: jen tvar, ne dnešní normalizace. Zrušit se musí
+ * dát i potvrzení uložené podle dřívější normalizace názvu nebo pod IČO,
+ * které se mezitím stalo sporným či vlastním. Potvrzení nového klíče
+ * hlídá přísnější jePlatnyKlicDodavatele.
+ */
+export function jeTvarKliceDodavatele(klic: string | null | undefined): boolean {
+  return typeof klic === 'string' && klic.length <= 300 && TVAR_KLICE.test(klic)
+}
+
+/**
  * Vlastní IČO firmy pro upozornění na obrazovce: platné = normalizované,
  * jinak `null` (obrazovka pak řekne, že vlastní IČO ve firmě chybí nebo
  * je neplatné — dodavatele pod ním pak pozná jen podle sporného IČO).
