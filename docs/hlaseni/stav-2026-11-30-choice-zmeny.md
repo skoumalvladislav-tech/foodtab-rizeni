@@ -22,8 +22,10 @@
   (https://github.com/skoumalvladislav-tech/foodtab-rizeni/pull/186),
   nic není nasazené.** Migrace `20261202100000_rezervace_zmeny_zdroje.sql`
   je jen napsaná, `db push` neproběhl.
-- **CI: Aplikace po opravě testu `svatky` (viz níž), Databáze padá jen
-  na `krok64`** — ten padá i na čistém `main`, není to tahle změna.
+- **CI: Aplikace po opravě testu `svatky` (viz níž). Databáze padala
+  na `krok64`** — ten padal i na čistém `main`, příčinou nebyla tahle
+  změna, ale pevná data ve scénáři. **Na pokyn Šéfíka jsem ho opravil
+  v téhle větvi** (viz Čísla).
 - **Po nasazení je potřeba jednou zaškrtnout nové právo** u obsluhy
   v Nastavení → Zařazení. Bez toho úkol nedostane nikdo (zapisovatel
   ho uvidí v detailu rezervace jako „Čeká na obsluhu“).
@@ -35,6 +37,8 @@
 | Databáze: tabulka změn, komu doručit, spoušť po příchodu, samo uzavření po načtení z Choice, nové právo; scénář `krok140` | `53f55aa` | ano |
 | Aplikace: formulář a rámeček v detailu, stránka úkolu, odkaz ze zvonečku i z push, service worker, nové právo v `lib/authz.ts` a `krok3`, testy | `2a39bb4` | ne (bez migrace se nic nového neukáže) |
 | Dokumentace (`docs/rezervace-choice.md`), otázky 296–297, tohle hlášení | (commit s hlášením) | — |
+| Test `svatky`: podstrčené akce znají nové funkce | `475324c` | — |
+| Scénář `krok64` (rozpis směn): okno si vybírá sám, ne pevná data | (commit s opravou krok64) | — (jen test) |
 
 ## Čísla — a z čeho jsou
 
@@ -44,26 +48,39 @@
 - **Workflow Databáze proti PostgreSQL (běh 46474342151, PR #186):
   `krok140` i `krok3` (katalog oprávnění s novým právem) prošly.**
   Spadl jediný scénář, `krok64` — viz další bod.
-- **Celá řada scénářů v PGlite: 4 661 kontrol prošlo, 126 scénářů,
-  2 spadly** — `krok64` a `krok101`. **Ani jeden nezpůsobila tahle
-  změna**, ověřeno srovnáním:
-  - `krok64` („vydání ohlásí jednu zprávu“) padá **stejně na čistém
-    `main`** (řada až po `krok64`: 2 410 kontrol na obou, tatáž chyba).
-    Sám s `etapa0` prochází. Kontrola má napevno okno 1.–8. 12. 2026
-    a dnes je 30. 11. — nejspíš se do něj trefí směny, které dřívější
-    scénáře zakládají „ode dneška“. Je to třída „pevné datum
-    v posuvném okně“ z CLAUDE.md, **neověřil jsem to ale do konce**.
-    **Ve workflow Databáze to opravdu spadlo** (PR #186, 30. 11.), na
-    téže kontrole „vydání ohlásí jednu zprávu (Petra — obě její směny
-    v jedné)“. `main` přitom 29. 11. prošel — sedí to na závislost na
-    datu, ale v PostgreSQL jsem `main` dnes nepouštěl, srovnání je jen
-    z PGlite. **Spadne to dnes u každého PR**, dokud se scénář neopraví.
-    Neopravoval jsem to, je to rozpis směn, mimo tuhle práci — navrhl
-    jsem na to samostatnou relaci.
-  - `krok101` padá stejně i bez mé migrace — místní běh nepřečte
-    hodnotu v uvozovkách (`invalid input syntax for type uuid`). Proti
-    PostgreSQL to rozhodne workflow Databáze.
-  - `krok3` (katalog oprávnění s novým právem) v řadě prošel.
+- **Celá řada scénářů v PGlite před opravou `krok64`: 4 661 kontrol,
+  126 scénářů, 2 spadly** — `krok64` a `krok101`. Ani jeden nezpůsobila
+  tahle změna (`krok64` padal stejně na čistém `main`, 2 410 kontrol
+  v řadě po `krok64` na obou).
+- **`krok64` — příčina zjištěná a opravená.** Scénář měl napevno data
+  1.–20. 12. 2026 a vydával rozpis Perly za 1.–8. 12. Jenže `krok39`
+  zakládá na Perle dvě směny vedoucí Kláry na „zítra“ a od 30. 11. do
+  7. 12. to zítra padá právě do toho okna. Rozpis pak ohlásil dvě
+  zprávy (Petra + Klára) místo jedné. Do 29. 11. to vycházelo, proto
+  `main` včera prošel. Zjištěno výpisem směn v okně po `krok63`, ne
+  odhadem. Je to potřetí táž třída „pevné datum v posuvném okně“
+  z CLAUDE.md (po `krok5` a `krok23`). A měl ještě druhou časovanou
+  nástrahu: `moje_smeny_k_potvrzeni` vidí jen 14 dní zpátky, takže by
+  po 3. 1. 2027 spadl znovu, jinde.
+  **Oprava:** scénář si okno vybírá sám, začíná týden za poslední
+  směnou, kterou na Perle kdokoli má (nejdřív týden po dnešním
+  provozním dni). Všech 32 pevných dat je nahrazeno odvozenými, se
+  stejnými rozestupy. Dvě nové kontroly v oddílu 0: okno je prázdné
+  a je v budoucnu — kdyby se tam zase něco cizího dostalo, spadne to
+  na přípravě, ne o kus dál jako „chyba vydávání“. Platí to v kteroukoli
+  hodinu i den, protože okno je vždycky za vším, co tam leží.
+  Aplikace ani databáze se neměnila, jen scénář.
+- **Celá řada v PGlite po opravě: 4 731 kontrol, 126 scénářů, spadl
+  jen `krok101`** — místní běh nepřečte hodnotu v uvozovkách
+  (`invalid input syntax for type uuid`), proti PostgreSQL v CI prošel.
+  `krok64` 75 kontrol (z toho 2 nové), i samostatně (`etapa0` +
+  `krok40` + `krok64`). Proti PostgreSQL rozhodne nový běh CI.
+- **Schválná rozbití `krok64`: 3, všechna chycena** na kontrole, na
+  kterou mířila: původní pevné 1. 12. a „zítra bez ohledu na cizí
+  směny“ spadly na „okno je prázdné“, okno v roce 2020 na „je
+  v budoucnu“. Dvě rozbití na první kontrolu proto, že první je
+  dnešní skutečný stav a druhé ukazuje, že nestačí jen „od zítřka“ —
+  musí se brát ohled na cizí směny.
 - **Aplikační testy (Node, bez databáze):** `upozorneni` 255 (z toho
   27 nových v oddílu „Změna v Choice“), `rezervace-zmena` 55 (nový
   soubor), `rezervace` 391 (z toho 5 nových a 2 nové akce v kontrole
@@ -92,9 +109,8 @@
      ale ten, který už odešel, zůstane otevřený, dokud ho někdo
      nepotvrdí nebo neodvolá.
 2. **Sloučení PR #186** do `main`, pak počkat na workflow Databáze
-   a Aplikace na `main`. Databáze bude červená kvůli `krok64`, dokud
-   se neopraví (viz Čísla) — to není tahle změna, ale před `db push`
-   je dobré mít `krok64` opravený, ať je vidět celý obrázek.
+   a Aplikace na `main`. Oprava `krok64` jde s tímhle PR, takže se
+   spraví i `main`.
 3. **`db push` až po „Ready“ na Vercelu.** Kód bez migrace ukáže
    detail jako dřív (formulář se nenabídne, stránka úkolu řekne „ještě
    není spuštěné“). Obráceně by to nešlo: s migrací a starým kódem by
@@ -139,7 +155,16 @@ opatrnější variantu a napsal, co se změní, když to má být jinak.
   v testovací databázi by stránka úkolu ukázala jen „ještě není
   spuštěné“. Ověřeno je jen to, co ověří testy: texty, odkazy, push,
   výpočty, přístup podle zdrojáku, vykreslení detailu bez změny.
-- **`krok64` padá i na `main`** (viz Čísla) — nahlásil jsem, neopravoval.
+- **`krok64` padal i na `main`** (viz Čísla). Nejdřív jsem ho jen
+  nahlásil jako cizí práci, na pokyn Šéfíka jsem ho pak opravil tady.
+  Můj první odhad příčiny („směny, které dřívější scénáře zakládají
+  ode dneška“) byl správně jen napůl — teprve výpis ukázal, že jde
+  konkrétně o dvě „zítřejší“ směny z `krok39`, a přitom vyšla najevo
+  i druhá nástraha (14 dní v `moje_smeny_k_potvrzeni`).
+- **Dočasný soubor `supabase/tests/zz_diag64.sql`** (výpis směn v okně
+  při hledání příčiny) jsem nedokázal smazat — smazání mi oprávnění
+  nepovolilo. Není v žádném commitu ani v `run.sh`, nic nespouští;
+  stačí ho ručně smazat.
 - **Push po příchodu může přijít až za 15 minut.** Kdo je v práci, když
   se změna pošle, dostane push hned. Kdo si píchne až potom, má úkol
   ve zvonečku hned, ale push odešle až pravidelná úloha. Spoušť
@@ -148,8 +173,9 @@ opatrnější variantu a napsal, co se změní, když to má být jinak.
 ## Kde jsem skončil a co zbývá
 
 Krok je celý: databáze, aplikace, testy, dokumentace, PR #186. Workflow
-Databáze proti PostgreSQL proběhl — `krok140` a `krok3` prošly, padá jen
-cizí `krok64`. Zbývá to, co je výš u Šéfíka (otázky, sloučení,
+Databáze proti PostgreSQL proběhl — `krok140` a `krok3` prošly, padal
+jen `krok64`, který je teď opravený (místně zelený, výsledek CI na
+opravu ještě nemám). Zbývá to, co je výš u Šéfíka (otázky, sloučení,
 `db push`, zaškrtnout právo).
 
 ## Nenasazoval jsem
