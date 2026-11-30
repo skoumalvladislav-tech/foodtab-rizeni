@@ -29,11 +29,10 @@
   (běh 46483494954) i Aplikace. Databáze předtím na PR padala na
   `krok64` — padal i na čistém `main`, příčinou nebyla tahle změna,
   ale pevná data ve scénáři. Opravený je v téhle větvi (viz Čísla).
-- **Teď chybí jen zaškrtnout právo** (níž) — do té doby úkol nedostane
-  nikdo.
-- **Po nasazení je potřeba jednou zaškrtnout nové právo** u obsluhy
-  v Nastavení → Zařazení. Bez toho úkol nedostane nikdo (zapisovatel
-  ho uvidí v detailu rezervace jako „Čeká na obsluhu“).
+- **Právo je zaškrtnuté a funkce běží** (30. 11. večer): zařazení
+  **Číšník/servírka** a **Majitel/ka** — 8 lidí, 7 z nich s účtem.
+  **Obsluha brig.** ho nemá. Podrobnosti v oddílu „Zaškrtnuté právo“
+  dole.
 
 ## Co je hotové
 
@@ -114,11 +113,8 @@
    - 297 — úkol k rezervaci, jejíž den už proběhl, se nikomu nepošle,
      ale ten, který už odešel, zůstane otevřený, dokud ho někdo
      nepotvrdí nebo neodvolá.
-2. **Zaškrtnout právo** „Dostávat úkoly změnit rezervaci v Choice“
-   u zařazení obsluhy (Nastavení → Zařazení), na obou pobočkách.
-   Po nasazení ho nemá nikdo (ověřeno: 0 zařazení s tímhle právem).
-
-Sloučení, CI na `main` a `db push` jsou hotové (viz „Nasazení“).
+Sloučení, CI na `main`, `db push` i zaškrtnutí práva jsou hotové (viz
+„Nasazení“ a „Zaškrtnuté právo“).
 
 ## Otázky
 
@@ -181,8 +177,8 @@ opatrnější variantu a napsal, co se změní, když to má být jinak.
 
 Krok je celý a nasazený: databáze, aplikace, testy, dokumentace,
 sloučení do `main` (`a10ccf1`), CI na `main` zelené včetně opraveného
-`krok64`, `db push` do `foodtab-test`. Zbývá to, co je výš u Šéfíka
-(otázky 296–297, zaškrtnout právo).
+`krok64`, `db push` do `foodtab-test`, právo zaškrtnuté. Zbývají jen
+otázky 296–297 výš u Šéfíka.
 
 ## Nasazení (30. 11. 2026)
 
@@ -223,9 +219,38 @@ Na pokyn Šéfíka („db push“), podle kontrolního seznamu `nasazeni`:
    | granty pro `anon` a `authenticated` | žádné — ani `truncate` |
    | řádků v tabulce | 0 |
    | právo `rezervace.zmeny_zdroje` | existuje, modul `provoz`, citlivé = ne (otázka 296) |
-   | zařazení s tímhle právem | 0 — zaškrtnout musí Šéfík |
+   | zařazení s tímhle právem | 0 (hned po nasazení; zaškrtnuté později, viz níž) |
    | spouště | všechny tři zapnuté (`po_prichodu` na `attendance_events`, `po_nacteni` na `rezervace`, `hlida` na nové tabulce) |
    | funkce `rezervace_zmen*` | 15; žádná z `app.*` nejde zavolat jako `anon` ani `authenticated` |
 
    Předpověď byla: nová prázdná tabulka za dvěma liniemi, právo bez
    zařazení, zapnuté spouště. Sedí bez rozdílu.
+
+## Zaškrtnuté právo (30. 11. 2026, 19:52)
+
+> **ROZHODNUTÍ ŠÉFÍKA (30. 11.):** „zaškrtni právo obsluze na
+> pobočkách“ — z nabídnutých zařazení „Jen Číšník/servírka“, cestou
+> „Obrazovka v prohlížeči“; pak „přidej i majitele“. Obsluha brig.
+> právo nedostala — kontakt hosta (otázka 296) tak brigádníci
+> neuvidí, a když jsou na směně sami, úkol počká na prvního z obou
+> zařazení, kdo si píchne.
+
+- **Jak:** na obrazovce Nastavení → Zařazení
+  (`foodtab-rizeni.vercel.app/firma/nastaveni/role`) v prohlížeči
+  Šéfíka, přihlášeného jeho účtem — tedy přes kontrolu v aplikaci
+  (`settings.manage`) i RLS, ne přímým zápisem do databáze. Každé
+  zařazení se ukládalo zvlášť a před uložením jsem na snímku ověřil,
+  že se v oddílu nezměnilo nic jiného.
+- **Co obrazovka hlásila:** „Číšník/servírka uloženo — přidáno 1“
+  a „Majitel/ka uloženo — přidáno 1“, obojí s odebráno 0.
+- **Ověření čtecím dotazem nad `foodtab-test`:**
+
+  | co | výsledek |
+  |---|---|
+  | zařazení s právem | Číšník/servírka, Majitel/ka |
+  | lidí s tím zařazením | 8, z toho 7 s účtem |
+  | pobočky | Bernard Bar Tábor, Restaurace Černá Perla |
+  | audit | 2× `opravneni_zarazeni.insert`, `actor_type = user`, jméno u záznamu je |
+
+- **Majitel/ka:** oba lidé s tímhle zařazením nemají v záznamu
+  pobočku. Úkol dostanou na pobočce, kde mají píchnutý příchod.
