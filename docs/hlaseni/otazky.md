@@ -2254,3 +2254,39 @@ počítají do celkových nákladů, stejně jako zálohy zaměstnanců.
   dnes dlaždice a Můj účet.
 - **Když to má být jinak:** při „neukazovat“ záložku úplně schovat
   a zálohy k potvrzení nechat na Moje docházce, kde jsou dnes.
+
+## 296. Kdo s právem „úkoly v Choice“ vidí kontakt hosta
+
+**Vzniklo:** 30. 11. 2026, změna rezervace v Choice rukama obsluhy
+(`docs/rezervace-choice.md`, „Když se má změnit rezervace v Choice“).
+
+- **Vybral jsem:** kdo má právo „Dostávat úkoly změnit rezervaci
+  v Choice“, vidí na stránce úkolu jméno hosta, čas, počet a **nový
+  telefon nebo e-mail**, když se právě ten mění (i dnešní telefon
+  z Choice, aby věděl, co přepisuje). Jinak by změnu na tabletu
+  neudělal. Právo **není označené jako citlivé**, protože ho má
+  dostat běžná obsluha.
+- **Proč opatrně dost:** do push na zamčené obrazovce jméno ani
+  kontakt nejdou nikdy (jen číslo rezervace, den, čas, počet,
+  pobočka). Kontakt ukazuje až stránka po přihlášení a jen tomu, kdo
+  právo má **na té pobočce**.
+- **Když to má být jinak:** (a) právo označit jako citlivé — v migraci
+  jedno slovo (`sensitive true`, nová migrace), Nastavení → Zařazení
+  ho pak ukáže se štítkem „citlivé“; nebo (b) obsluze kontakt neukazovat vůbec a změnu
+  kontaktu dělat jen tomu, kdo rezervace zapisuje — úprava ve funkci
+  `rezervace_zmena_zdroje` (maskovat i pro `zmeny_zdroje`) a nová
+  migrace.
+
+## 297. Úkol v Choice k rezervaci, jejíž den už proběhl
+
+**Vzniklo:** 30. 11. 2026, tamtéž.
+
+- **Vybral jsem:** úkol k rezervaci, jejíž den už proběhl, se nikomu
+  nepošle (ani tomu, kdo si píchne příchod). Úkol, který už odešel,
+  ale zůstane otevřený („Čeká na obsluhu“) a visí ve zvonečku, dokud
+  ho někdo nepotvrdí „Hotovo v Choice“ nebo neodvolá. Nic se neuzavírá
+  samo podle kalendáře — nechtěl jsem, aby úkol zmizel jen proto, že
+  minula půlnoc.
+- **Když to má být jinak:** uzavřít ho samo po skončení provozního
+  dne rezervace (nový stav „propadlo“ a úloha v plánovači) — nová
+  migrace, scénář `krok140` se rozšíří.
