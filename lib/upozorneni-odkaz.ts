@@ -32,6 +32,7 @@
 import {
   jeUpozorneniKRezervaci,
   jeUpozorneniNapojeni,
+  jeZmenaVeZdroji,
   odkazNaChecklist,
   odkazNaSmenu,
   odkazNaZalohu,
@@ -55,6 +56,17 @@ const DEN = /^\d{4}-\d{2}-\d{2}$/
 const jeUuid = (x: unknown): x is string => typeof x === 'string' && UUID.test(x)
 const jeSlug = (x: unknown): x is string => typeof x === 'string' && SLUG.test(x)
 const jeDen = (x: unknown): x is string => typeof x === 'string' && DEN.test(x)
+
+/**
+ * Stránka změny, kterou má obsluha udělat v Choice — pro zvoneček i pro
+ * push (lib/komunikace/push-zprava.ts; push nemá rozsah, tak jen podle
+ * pobočky z těla). NULL, když id změny nebo pobočka nemají tvar.
+ */
+export function odkazZmenyVeZdroji(telo: TeloUpozorneni, rozsah?: string): string | null {
+  const kde = jeSlug(telo.pobocka_slug) ? telo.pobocka_slug : jeSlug(rozsah) ? rozsah : null
+  if (!kde || !jeUuid(telo.zmena_id)) return null
+  return `/${kde}/rezervace/zmena/${telo.zmena_id}`
+}
 
 /**
  * Cíl klepnutí na upozornění.
@@ -126,6 +138,14 @@ export function odkazUpozorneni(rozsah: string, z: RadekUpozorneni, konverzace?:
     const kde = jeSlug(jedna) ? jedna : rozsah
     return jeDen(telo.den) ? `/${kde}/rezervace/den/${telo.den}` : `/${kde}/rezervace`
   }
+
+  /*
+    Změna v Choice (30. 11. 2026): na stránku TÉ změny v rozsahu pobočky
+    rezervace — tam je, co a jak změnit, a tlačítko „Hotovo v Choice“.
+    Bez platného id změny na rezervace pobočky (ne na detail: obsluha
+    rezervace vidět nemusí, stránku změny ano).
+  */
+  if (jeZmenaVeZdroji(z.druh)) return odkazZmenyVeZdroji(telo, rozsah) ?? vychozi
 
   /*
     Akce a rezervace (2. 11. 2026): na detail v rozsahu POBOČKY té

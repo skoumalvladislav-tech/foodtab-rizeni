@@ -257,7 +257,8 @@ export default function FormularRezervace({
       {jenFoodtab ? (
         <p className="ds-rez-zdroj">
           Čas, počet osob, stav, jméno a kontakt přišly z rezervačního systému a mění se tam — při dalším načtení by se
-          změna ve Foodtabu přepsala. Tady jde upravit druh, název, typ akce, prostor, menu a zálohu.
+          změna ve Foodtabu přepsala. Tady jde upravit druh, název, typ akce, prostor, menu a zálohu. Změnu v rezervačním
+          systému pošlete obsluze tlačítkem „Změnit“ v detailu rezervace.
         </p>
       ) : (
         <div className="ds-rez-mrizka">

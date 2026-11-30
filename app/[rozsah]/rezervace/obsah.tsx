@@ -5,8 +5,10 @@ import { datetimeLocalVPasmu, datumACasSRokemVPasmu } from '@/lib/cas'
 import { denDlouze, dnyTydne, hosteText, mrizkaMesice, nazevMesice, nazevTydne, podleDne, souhrnDne, type Pohled } from '@/lib/rezervace-kalendar'
 import { obdobiPohledu, souhrnText, souhrnyPobocek } from '@/lib/rezervace-pobocky'
 import { najitSystem } from '@/lib/rezervace-poskytovatele'
+import { hodnotyFormulareZmeny, type ZmenaVeZdroji } from '@/lib/rezervace-zmena-zdroje'
 import { NAZVY_DRUHU, NAZVY_STAVU, STAVY, type StavRezervace } from '@/lib/rezervace-typy'
 import { svatekDne, svatkyObdobi, type Svatek, type ZemeSvatku } from '@/lib/svatky'
+import { vZdroji } from '@/lib/upozorneni-text'
 
 import { KpiKarta } from '../dnes/prvky'
 import Ikona from '../ikona'
@@ -14,6 +16,8 @@ import Nadpis from '../nadpis'
 import { PruhSvatku, SvatkyObdobi } from '../svatek'
 import { zmenitStav } from './akce'
 import FormularRezervace from './formular'
+import { KartaZmenyVeZdroji } from './zmena-karta'
+import FormularZmenyVeZdroji from './zmena-formular'
 import type { PobockaRezervaci } from './pristup'
 import {
   HlaskaAkce,
@@ -272,6 +276,7 @@ export function DetailObsah({
   poznamky,
   prilohy,
   kontakt,
+  zmenaVeZdroji,
   stav,
   chyba,
 }: {
@@ -283,12 +288,22 @@ export function DetailObsah({
   prilohy: Priloha[]
   /** `null` = člověk kontakt vidět nesmí. */
   kontakt: { telefon: string; email: string } | null
+  /**
+   * Změna v Choice (20261202100000): čekající změna a jestli to databáze
+   * vůbec umí. Chybí u snímků vzhledu — panel se pak neukáže.
+   */
+  zmenaVeZdroji?: { dostupne: boolean; zmena: ZmenaVeZdroji | null }
   stav?: string
   chyba?: string
 }) {
   const r = detail.radek
   const smiZapisovat = pobocka.zapis
   const zRezervacnihoSystemu = r.zdroj !== 'rucne'
+  const cekajici = zmenaVeZdroji?.zmena ?? null
+  // „Změnit v Choice“ jen u rezervace z napojení (ne ze souboru), kdo
+  // zapisuje, a dokud má smysl — o minulém dni rozhodne databáze hláškou.
+  const smiPozadatVeZdroji =
+    smiZapisovat && r.zdroj === 'externi' && zmenaVeZdroji?.dostupne === true && (r.stav === 'ceka' || r.stav === 'potvrzeno')
   const zpet = `/${rozsah}/rezervace/${r.id}`
   const zacatek = datetimeLocalVPasmu(r.zacatek, r.zona)
   const konec = r.konec ? datetimeLocalVPasmu(r.konec, r.zona) : ''
@@ -315,6 +330,7 @@ export function DetailObsah({
 
         <div className="ds-dnes">
           <div className="ds-dnes-hlavni">
+            {cekajici ? <KartaZmenyVeZdroji z={cekajici} navrat="detail" rozsah={rozsah} /> : null}
             <section className="ds-plocha">
               <div className="ds-plocha-hlava">
                 <Ikona klic={r.druh === 'akce' ? 'praporek' : 'rezervace'} />
@@ -341,6 +357,7 @@ export function DetailObsah({
                   {detail.stavZdroje ? ` Stav ve zdroji: „${detail.stavZdroje}“.` : ''}{' '}
                   {r.misto_zdroje ? 'Čas, počet osob, stav, jméno, kontakt a stoly' : 'Čas, počet osob, stav, jméno a kontakt'} se mění
                   tam; poznámky, dokumenty, prostor, menu a záloha patří Foodtabu a příští načtení je nepřepíše.
+                  {smiPozadatVeZdroji ? ' Změnu v rezervačním systému pošlete obsluze přes „Změnit“ níž.' : ''}
                 </p>
               ) : null}
               {smiZapisovat && !zRezervacnihoSystemu ? (
@@ -395,6 +412,38 @@ export function DetailObsah({
                       telefon: kontakt?.telefon ?? '',
                       email: kontakt?.email ?? '',
                     }}
+                  />
+                </details>
+              </section>
+            ) : null}
+
+            {/* Změna v Choice (30. 11. 2026): úkol pro obsluhu u tabletu. */}
+            {smiPozadatVeZdroji ? (
+              <section className="ds-plocha">
+                <details>
+                  <summary style={{ cursor: 'pointer', listStyle: 'none' }}>
+                    <div className="ds-plocha-hlava" style={{ marginBottom: 0 }}>
+                      <Ikona klic="zvonek" />
+                      <h2>{cekajici ? `Upravit žádost ${vZdroji(detail.poskytovatel)}` : `Změnit ${vZdroji(detail.poskytovatel)}`}</h2>
+                      <span className="ds-plocha-odkaz ds-rez-otevrit">Otevřít formulář →</span>
+                    </div>
+                  </summary>
+                  <FormularZmenyVeZdroji
+                    rozsah={rozsah}
+                    id={r.id}
+                    nazevSystemu={system?.nazev ?? 'rezervační systém'}
+                    ceka={cekajici !== null}
+                    hodnoty={hodnotyFormulareZmeny(
+                      {
+                        datum: zacatek.slice(0, 10),
+                        od: zacatek.slice(11, 16),
+                        pocet_osob: r.pocet_osob === null ? '' : String(r.pocet_osob),
+                        jmeno_hosta: r.jmeno_hosta,
+                        telefon: kontakt?.telefon ?? '',
+                        email: kontakt?.email ?? '',
+                      },
+                      cekajici,
+                    )}
                   />
                 </details>
               </section>

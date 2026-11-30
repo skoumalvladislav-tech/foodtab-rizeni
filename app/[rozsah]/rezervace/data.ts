@@ -4,7 +4,8 @@ import { denVPasmu } from '@/lib/cas'
 import { provozniDen } from '@/lib/provozni-den'
 import { KBELIK_REZERVACI, dokumentyRezervace, type DokumentRezervace } from '@/lib/rezervace-prilohy'
 import type { PoznamkaDneKTisku, PoznamkaKTisku, RezervaceKTisku } from '@/lib/rezervace-tisk'
-import { DotazSelhal, sloupecNeexistuje } from '@/lib/supabase/dotaz'
+import { precistZmenu, type ZmenaVeZdroji } from '@/lib/rezervace-zmena-zdroje'
+import { DotazSelhal, funkceNeexistuje, sloupecNeexistuje } from '@/lib/supabase/dotaz'
 import { getServerSupabase } from '@/lib/supabase/server'
 
 import type { PobockaRezervaci } from './pristup'
@@ -226,6 +227,30 @@ export async function nacistKontakt(id: string): Promise<{ telefon: string; emai
   const { data, error } = await supabase.from('rezervace_kontakty').select('telefon, email').eq('rezervace_id', id).maybeSingle()
   if (error) throw new DotazSelhal('kontakt hosta', error)
   return data ? { telefon: String(data.telefon), email: String(data.email) } : { telefon: '', email: '' }
+}
+
+/**
+ * Čekající změna v Choice k rezervaci (20261202100000), nebo `null`.
+ *
+ * `dostupne: false` = databáze funkci ještě nemá (kód nasazený dřív než
+ * migrace) — detail pak panel „Změnit v Choice“ vůbec neukáže, místo aby
+ * na každém kliknutí hlásil chybu. Jiná chyba se nezahazuje.
+ */
+export async function nacistZmenuVeZdroji(
+  tenantId: string,
+  rezervaceId: string,
+): Promise<{ dostupne: boolean; zmena: ZmenaVeZdroji | null }> {
+  const supabase = await getServerSupabase()
+  const { data, error } = await supabase.rpc('rezervace_zmena_zdroje', {
+    p_tenant: tenantId,
+    p_zmena: null,
+    p_rezervace: rezervaceId,
+  })
+  if (error) {
+    if (funkceNeexistuje(error)) return { dostupne: false, zmena: null }
+    throw new DotazSelhal('čekající změna v Choice', error)
+  }
+  return { dostupne: true, zmena: precistZmenu(data) }
 }
 
 /** Kolik poznámek a příloh má který den pobočky (značky v kalendáři). Klíč `pobočka|den`. */

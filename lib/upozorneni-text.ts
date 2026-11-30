@@ -134,6 +134,14 @@ export type TeloUpozorneni = {
   pripojeni?: string
   oblast?: string
   poskytovatel?: string
+  // rezervace.zmenit_ve_zdroji (20261202100000) — id změny, číslo rezervace
+  // v Choice a CO se mění (klíče: datum, od, pocet_osob, jmeno_hosta,
+  // telefon, email, zrusit, vzkaz — HODNOTY tělo nenese, jsou až na
+  // stránce změny). rezervace_id, den, cas, osob, pobocka, pobocka_slug
+  // a poskytovatel sdílí pole výš.
+  zmena_id?: string
+  cislo?: string
+  co_zmenit?: string[]
 }
 
 /**
@@ -339,6 +347,15 @@ export function nadpisUpozorneni(
     case 'rezervace.zrusena':
       return `Zrušená rezervace${kdeAKdyRezervace(telo)}`
     /*
+      ZMĚNA V CHOICE (30. 11. 2026, migrace 20261202100000). Úkol pro
+      obsluhu u tabletu. Nadpis jde do push, takže jen číslo rezervace
+      v Choice (podle něj ji na tabletu najde), den, čas, osoby a pobočka —
+      jméno hosta, nový čas ani kontakt ne. Co se mění, je ve větě pod
+      nadpisem; hodnoty až na stránce změny.
+    */
+    case 'rezervace.zmenit_ve_zdroji':
+      return nadpisZmenyVeZdroji(telo)
+    /*
       VÝPADEK NAPOJENÍ (7. 11. 2026, migrace 20261108100000). Choice 3. 11.
       odmítl přístup a čtyři dny se nenačetla jediná rezervace, aniž by
       o tom kdo věděl. Nadpis jde do push: jen kdo a kde, důvod je až
@@ -462,6 +479,76 @@ function coSeZmenilo(druh: string, telo: TeloUpozorneni): string {
   if (zmeny.length === 0) return ''
   if (zmeny.length === 1) return `Změna: ${zmeny[0]}.`
   return `Změna: ${zmeny.slice(0, -1).join(', ')} a ${zmeny[zmeny.length - 1]}.`
+}
+
+/* ---------------------------------------------------------------------
+ * Změna, kterou má obsluha udělat v Choice (rezervace.zmenit_ve_zdroji)
+ * ------------------------------------------------------------------ */
+
+/** Co se v rezervačním systému mění — slova pro obsluhu. */
+export const CO_ZMENIT_VE_ZDROJI: Record<string, string> = {
+  datum: 'datum',
+  od: 'čas',
+  pocet_osob: 'počet osob',
+  jmeno_hosta: 'jméno',
+  telefon: 'telefon',
+  email: 'e-mail',
+  zrusit: 'zrušit',
+  vzkaz: 'vzkaz',
+}
+
+/** Upozornění „změňte rezervaci v Choice“ (odkaz na stránku změny). */
+export function jeZmenaVeZdroji(druh: string): boolean {
+  return druh === 'rezervace.zmenit_ve_zdroji'
+}
+
+/** Jméno rezervačního systému do věty: „v Choice“, jinak „v rezervačním systému“. */
+export function vZdroji(poskytovatel: unknown): string {
+  const jmeno = typeof poskytovatel === 'string' ? JMENA_NAPOJENI[poskytovatel] : undefined
+  return jmeno ? `v ${jmeno}` : 'v rezervačním systému'
+}
+
+// Číslo rezervace ve zdroji — jen „bezpečné“ znaky (jde do push).
+function cisloZTela(x: unknown): string {
+  return typeof x === 'string' && /^[0-9A-Za-z#./ -]{1,40}$/.test(x.trim()) ? x.trim() : ''
+}
+
+function coZmenit(telo: TeloUpozorneni): string[] {
+  return (Array.isArray(telo.co_zmenit) ? telo.co_zmenit : []).filter(
+    (k): k is string => typeof k === 'string' && k in CO_ZMENIT_VE_ZDROJI,
+  )
+}
+
+/**
+ * Nadpis (i do push):
+ *
+ *   „Změnit v Choice: rezervace č. 1401, čt 14. 5. 18:00 (4 os.) — Černá Perla“
+ *   „Zrušit v Choice: rezervace č. 1407, …“
+ */
+export function nadpisZmenyVeZdroji(telo: TeloUpozorneni): string {
+  const co = coZmenit(telo).includes('zrusit') ? 'Zrušit' : 'Změnit'
+  const cislo = cisloZTela(telo.cislo)
+  const kdy = kdeAKdyRezervace(telo)
+  const ktera = cislo ? ` č. ${cislo}${kdy ? ',' : ''}` : ''
+  return `${co} ${vZdroji(telo.poskytovatel)}: rezervace${ktera}${kdy}`
+}
+
+/**
+ * Věta pod nadpisem — jen v aplikaci, ale ani tady bez hodnot (ty jsou
+ * až na stránce změny, kde se ověří, kdo je smí vidět):
+ *
+ *   „Změnit: čas a počet osob. Na stránce uvidíte jak.“
+ *   „Zrušit rezervaci. Je k tomu vzkaz.“
+ *   „Vzkaz k rezervaci — co udělat, je v něm.“
+ */
+export function popisZmenyVeZdroji(telo: TeloUpozorneni): string {
+  const klice = coZmenit(telo)
+  const vzkaz = klice.includes('vzkaz')
+  if (klice.includes('zrusit')) return vzkaz ? 'Zrušit rezervaci. Je k tomu vzkaz.' : 'Zrušit rezervaci.'
+  const zmeny = klice.filter((k) => k !== 'vzkaz').map((k) => CO_ZMENIT_VE_ZDROJI[k])
+  if (zmeny.length === 0) return vzkaz ? 'Vzkaz k rezervaci — co udělat, je v něm.' : ''
+  const seznam = zmeny.length === 1 ? zmeny[0] : `${zmeny.slice(0, -1).join(', ')} a ${zmeny[zmeny.length - 1]}`
+  return `Změnit: ${seznam}.${vzkaz ? ' Je k tomu vzkaz.' : ''} Na stránce uvidíte jak.`
 }
 
 /** Upozornění k jedné akci či rezervaci (ne ranní souhrn): věta a odkaz na detail. */
