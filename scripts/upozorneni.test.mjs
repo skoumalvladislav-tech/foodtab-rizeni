@@ -46,6 +46,8 @@ import {
   jeUpozorneniKRezervaci,
   popisNapojeni,
   jeUpozorneniNapojeni,
+  popisZmenyVeZdroji,
+  jeZmenaVeZdroji,
 } from '../lib/upozorneni-text.ts'
 import { odkazUpozorneni } from '../lib/upozorneni-odkaz.ts'
 import { slozitPush } from '../lib/komunikace/push-zprava.ts'
@@ -826,6 +828,82 @@ console.log('\n== Výpadek napojení ==')
 
   ma('stránka Upozornění kreslí větu z popisNapojeni a odkaz (podle jeUpozorneniNapojeni)',
     stranka.includes('popisNapojeni(z.druh, z.telo)') && stranka.includes('jeUpozorneniNapojeni(z.druh)') && stranka.includes('Otevřít napojení'), true)
+}
+
+/* =====================================================================
+   ZMĚNA V CHOICE (30. 11. 2026, migrace 20261202100000). Úkol pro
+   obsluhu u tabletu. Nadpis jde do PUSH: číslo rezervace v Choice, den,
+   čas, osoby, pobočka — NIKDY jméno hosta, nový čas ani kontakt. Klepnutí
+   (zvoneček i push) vede na stránku TÉ změny.
+   ===================================================================== */
+console.log('\n== Změna v Choice ==')
+{
+  const ZMENA = '22222222-3333-4444-8555-666666666666'
+  const TELO = {
+    zmena_id: ZMENA, rezervace_id: '11111111-2222-4333-8444-555555555555', den: '2031-03-14', cas: '18:00', osob: 4,
+    pobocka: 'Restaurace Černá Perla', pobocka_slug: 'cerna-perla', poskytovatel: 'choice', cislo: '1401',
+    co_zmenit: ['od', 'pocet_osob'],
+  }
+  const kdy = `${denZkraceny('2031-03-14')} 18:00`
+
+  ma('nadpis: Změnit v Choice, číslo, kdy, kolik, kde',
+    nadpisUpozorneni('rezervace.zmenit_ve_zdroji', TELO, obdobi), `Změnit v Choice: rezervace č. 1401, ${kdy} (4 os.) — Restaurace Černá Perla`)
+  ma('zrušení: Zrušit v Choice',
+    nadpisUpozorneni('rezervace.zmenit_ve_zdroji', { ...TELO, co_zmenit: ['vzkaz', 'zrusit'] }, obdobi).startsWith('Zrušit v Choice: rezervace č. 1401,'), true)
+  ma('neznámý systém: „v rezervačním systému“, bez čísla bez čárky',
+    nadpisUpozorneni('rezervace.zmenit_ve_zdroji', { ...TELO, poskytovatel: 'jiny', cislo: undefined }, obdobi),
+    `Změnit v rezervačním systému: rezervace ${kdy} (4 os.) — Restaurace Černá Perla`)
+  ma('podvržené číslo (HTML) se vynechá',
+    nadpisUpozorneni('rezervace.zmenit_ve_zdroji', { ...TELO, cislo: '<b>1</b>' }, obdobi).includes('<b>'), false)
+  // Kdyby tělo jméno a hodnoty neslo (nenese — hlídá krok140), nadpis je stejně nepoužije.
+  const sJmenem = { ...TELO, jmeno: 'Jana Nováková', jmeno_hosta: 'Jana Nováková', telefon: '+420 777 140 001', zmeny: { od: '19:30' } }
+  const nadpis = nadpisUpozorneni('rezervace.zmenit_ve_zdroji', sJmenem, obdobi)
+  ma('nadpis (a push) NENESE jméno, telefon ani nový čas', /Nováková|777|19:30/.test(nadpis), false)
+
+  ma('pod nadpisem: co změnit, bez hodnot', popisZmenyVeZdroji(TELO), 'Změnit: čas a počet osob. Na stránce uvidíte jak.')
+  ma('… se vzkazem', popisZmenyVeZdroji({ ...TELO, co_zmenit: ['od', 'vzkaz'] }), 'Změnit: čas. Je k tomu vzkaz. Na stránce uvidíte jak.')
+  ma('… jen vzkaz', popisZmenyVeZdroji({ ...TELO, co_zmenit: ['vzkaz'] }), 'Vzkaz k rezervaci — co udělat, je v něm.')
+  ma('… zrušení', popisZmenyVeZdroji({ ...TELO, co_zmenit: ['zrusit'] }), 'Zrušit rezervaci.')
+  ma('… neznámý klíč se nevymýšlí', popisZmenyVeZdroji({ ...TELO, co_zmenit: ['xyz', 'od'] }), 'Změnit: čas. Na stránce uvidíte jak.')
+
+  ma('klepnutí → stránka změny v rozsahu POBOČKY', cil('rezervace.zmenit_ve_zdroji', TELO), `/cerna-perla/rezervace/zmena/${ZMENA}`)
+  ma('podvržený slug → rozsah, kde člověk je', cil('rezervace.zmenit_ve_zdroji', { ...TELO, pobocka_slug: '//zly.example' }), `/perla/rezervace/zmena/${ZMENA}`)
+  ma('podvržené id změny → obecná stránka Upozornění', cil('rezervace.zmenit_ve_zdroji', { ...TELO, zmena_id: 'https://x' }), '/perla/upozorneni')
+  ma('jeZmenaVeZdroji: jen tenhle druh',
+    jeZmenaVeZdroji('rezervace.zmenit_ve_zdroji') && !jeZmenaVeZdroji('rezervace.zmenena') && !jeZmenaVeZdroji('rezervace.zmenit_ve_zdroji_x'), true)
+  ma('… a NENÍ to „upozornění k rezervaci“ (to by vedlo na detail, který obsluha vidět nemusí)',
+    jeUpozorneniKRezervaci('rezervace.zmenit_ve_zdroji'), false)
+
+  const push = slozitPush({ typ: 'jedna', pocet: 1, druh: 'rezervace.zmenit_ve_zdroji', telo: TELO, priorita: 'important' })
+  ma('push: text = nadpis', push.body, nadpisUpozorneni('rezervace.zmenit_ve_zdroji', TELO, obdobi))
+  ma('push: klepnutí otevře stránku změny', push.url, `/cerna-perla/rezervace/zmena/${ZMENA}`)
+  ma('push: tag po změnách (dvě změny se na telefonu nepřepíšou)', push.tag, `rezervace.zmenit_ve_zdroji:${ZMENA}`)
+  const pushZly = slozitPush({ typ: 'jedna', pocet: 1, druh: 'rezervace.zmenit_ve_zdroji', telo: { ...TELO, pobocka_slug: '//zly', zmena_id: 'x' }, priorita: 'important' })
+  ma('push s podvrženým tělem → úvod, ne cizí adresa', pushZly.url, '/')
+  ma('push jiného druhu dál vede na úvod', slozitPush({ typ: 'jedna', pocet: 1, druh: 'rezervace.nova', telo: TELO, priorita: 'normal' }).url, '/')
+
+  const migrace = fs.readFileSync('supabase/migrations/20261202100000_rezervace_zmeny_zdroje.sql', 'utf8')
+  const dorucit = migrace.slice(migrace.indexOf('create function app.rezervace_zmena_dorucit('), migrace.indexOf('revoke all on function app.rezervace_zmena_dorucit('))
+  ma('vyříznutí doručení z migrace něco našlo', dorucit.length > 500 && dorucit.includes('app.notifikovat('), true)
+  ma('databáze posílá právě tenhle druh, s prioritou important a zdrojem rezervace_zmena',
+    /'rezervace\.zmenit_ve_zdroji', v_telo, 'important',\s*v_z\.branch_id, null, 'rezervace_zmena', v_z\.id/.test(dorucit), true)
+  const telo = migrace.slice(migrace.indexOf('create function app.rezervace_zmena_telo('), migrace.indexOf('revoke all on function app.rezervace_zmena_telo('))
+  const klice = [...telo.matchAll(/^\s*'([a-z_]+)',/gm)].map((m) => m[1]).sort()
+  ma(`tělo z databáze nese jen tyhle klíče (${klice.join(', ')})`, klice.join(','),
+    'cas,cislo,co_zmenit,den,osob,pobocka,pobocka_slug,poskytovatel,rezervace_id,zmena_id')
+
+  ma('stránka Upozornění kreslí větu z popisZmenyVeZdroji a odkaz (podle jeZmenaVeZdroji)',
+    stranka.includes('popisZmenyVeZdroji(z.telo)') && stranka.includes('jeZmenaVeZdroji(z.druh)') && stranka.includes('Ukázat, co změnit'), true)
+  const otevrit = fs.readFileSync('app/[rozsah]/upozorneni/otevrit.ts', 'utf8')
+  ma('klepnutí ve zvonečku změnu za přečtenou NEOZNAČÍ (visí, dokud není hotová)',
+    /const ukolVeZdroji = jeZmenaVeZdroji\(/.test(otevrit) && /!radek\.read_at && !cekaNaPotvrzeni && !ukolVeZdroji/.test(otevrit), true)
+
+  // Service worker: klepnutí na push přejde na adresu z oznámení.
+  const sw = fs.readFileSync('public/sw.js', 'utf8')
+  const klik = sw.slice(sw.indexOf('addEventListener("notificationclick"'))
+  ma('sw.js: otevřené okno přejde na adresu z oznámení (navigate), jinak otevře nové na ní',
+    /\.navigate\(url\)/.test(klik) && /openWindow\(url\)/.test(klik), true)
+  ma('sw.js: jen adresa uvnitř aplikace (jedno lomítko, ne //)', klik.includes('/^\\/(?![/\\\\])/.test(data.url)'), true)
 }
 
 console.log(`\n${chyb === 0 ? 'VŠECHNO PROŠLO' : `CHYB: ${chyb}`}`)

@@ -2088,7 +2088,11 @@ export const KONEC_NACIST_TED_MS = globalThis.__uloha.SYNC.KONEC_NACIST_TED_MS`)
   ['@/lib/rezervace-prilohy', js("export const KBELIK_REZERVACI = 'x'\nexport const MAX_BAJTU = 1\nexport const MAX_PRILOH_REZERVACE = 1\nexport function jeTypPriloh() { return false }")],
   ['@/lib/rezervace-typy', js('export const STAVY = []\n' + ['bezpecnaZpatky', 'hlaskaZDatabaze', 'jePlatneDatum', 'precistFormular', 'zkontrolovatPoznamku'].map((f) => `export function ${f}() {}`).join('\n'))],
   ['@/lib/supabase/server', js('export async function getServerSupabase() { return globalThis.__akce.klient }')],
-  ['./pristup', js('export function pobockaKZapisu() { return null }\nexport async function zkusPristupRezervacim() { return globalThis.__akce.pristup }')],
+  ['./pristup', js(
+    'export function pobockaKZapisu() { return null }\nexport async function zkusPristupRezervacim() { return globalThis.__akce.pristup }\n' +
+      // Změna v Choice (20261202100000) — tady se netestuje, jen ať se akce.ts načte.
+      "export const PRAVA_HOTOVO_ZMENY = [], PRAVA_ODVOLAT_ZMENU = []\nexport async function zkusPristupKeZmene() { return { stav: 'odepren' } }\nexport async function smiNaPobocceZmeny() { return false }",
+  )],
 ])
 
 const { zasifrovat: zasifrovatKlicem } = await import(KLICE)

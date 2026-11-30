@@ -289,7 +289,8 @@ const ODKAZ = js(
 const NIC = js('export default function Nic() { return null }\n')
 const AKCE = js(
   'const akce = async () => {}\n' +
-    'export const zmenitStav = akce, odebratPrilohu = akce, pridatPoznamku = akce, smazatPoznamku = akce, upravitPoznamku = akce, ulozitRezervaci = akce\n',
+    'export const zmenitStav = akce, odebratPrilohu = akce, pridatPoznamku = akce, smazatPoznamku = akce, upravitPoznamku = akce, ulozitRezervaci = akce,' +
+    ' pozadatOZmenuVeZdroji = akce, uzavritZmenuVeZdroji = akce\n',
 )
 const obsah = await nactiModul('app/[rozsah]/rezervace/obsah.tsx', [
   ['next/link', ODKAZ],

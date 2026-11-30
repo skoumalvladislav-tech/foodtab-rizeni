@@ -5,7 +5,7 @@ import Sdeleni from '@/app/sdeleni'
 import { getCurrentTenantId } from '@/lib/firma'
 import { odkazNaPrihlaseni } from '@/lib/prihlaseni-adresa'
 
-import { nacistKontakt, nacistPoznamky, nacistPrilohy, nacistRezervaci } from '../data'
+import { nacistKontakt, nacistPoznamky, nacistPrilohy, nacistRezervaci, nacistZmenuVeZdroji } from '../data'
 import { DetailObsah } from '../obsah'
 import { zkusPristupRezervacim } from '../pristup'
 
@@ -52,10 +52,13 @@ export default async function RezervaceDetail({
   }
 
   const smiZapisovat = pobocka.zapis
-  const [poznamky, prilohy, kontakt] = await Promise.all([
+  const zRezervacnihoSystemu = detail.radek.zdroj === 'externi'
+  const [poznamky, prilohy, kontakt, zmenaVeZdroji] = await Promise.all([
     nacistPoznamky({ rezervace: detail.radek.id }),
     nacistPrilohy({ rezervace: detail.radek.id }),
     smiZapisovat ? nacistKontakt(detail.radek.id) : Promise.resolve(null),
+    // Čekající změna v Choice (20261202100000) — jen u rezervace ze zdroje.
+    zRezervacnihoSystemu ? nacistZmenuVeZdroji(tenantId, detail.radek.id) : Promise.resolve({ dostupne: false, zmena: null }),
   ])
 
   return (
@@ -67,6 +70,7 @@ export default async function RezervaceDetail({
       poznamky={poznamky}
       prilohy={prilohy}
       kontakt={kontakt}
+      zmenaVeZdroji={zmenaVeZdroji}
       stav={stav}
       chyba={chyba}
     />

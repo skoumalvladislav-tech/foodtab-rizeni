@@ -327,6 +327,35 @@ details[open] .ds-rez-otevrit { display: none; }
 .ds-rez-hlaska { margin: 0; padding: 10px 14px; border-radius: 10px; font-size: 13.5px; background: var(--dobre-bg); color: var(--dobre); }
 .ds-rez-zdroj { margin: 0; padding: 10px 14px; border-radius: 10px; font-size: 13.5px; line-height: 1.45; background: var(--info-bg); color: var(--ink); }
 
+/* --- změna v Choice (30. 11. 2026) --------------------------------------
+   app/[rozsah]/rezervace/zmena-karta.tsx. Úkol pro obsluhu u tabletu:
+   KTERÁ rezervace nahoře velkým písmem, pod tím tabulka „teď → na“.
+   Čekající změna má levý okraj v barvě „pozor“ — barva doprovází štítek
+   „Čeká na obsluhu“, sama nic neříká (docs/vzhled-zadani.md). */
+
+.ds-rez-zmena[data-stav="ceka"] { border-left: 4px solid var(--pozor); }
+.ds-rez-zmena-oci { display: block; font-size: 11.5px; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); margin-bottom: 2px; }
+.ds-rez-zmena-ktera { margin: 0 0 12px; font-size: 17px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }
+.ds-rez-zmena-pobocka { font-weight: 400; color: var(--muted); }
+.ds-rez-zmena-zrusit { margin: 0 0 12px; padding: 10px 14px; border-radius: 10px; background: var(--bad-bg); color: var(--bad); font-size: 15px; }
+.ds-rez-zmena-tabulka { width: 100%; border-collapse: collapse; font-size: 14px; margin: 0 0 12px; }
+.ds-rez-zmena-tabulka th, .ds-rez-zmena-tabulka td { text-align: left; padding: 8px 10px 8px 0; border-bottom: 1px solid var(--line); vertical-align: top; overflow-wrap: anywhere; }
+.ds-rez-zmena-tabulka thead th { font-size: 12px; font-weight: 500; color: var(--muted); }
+.ds-rez-zmena-tabulka tbody th { font-weight: 500; color: var(--muted); white-space: nowrap; }
+.ds-rez-zmena-ted { color: var(--muted); text-decoration: line-through; text-decoration-color: var(--line-2); }
+.ds-rez-zmena-na strong { font-size: 15px; }
+.ds-rez-zmena-uz { color: var(--dobre); font-size: 13px; white-space: nowrap; }
+.ds-rez-zmena-tabulka tr[data-hotovo] .ds-rez-zmena-ted { text-decoration: none; }
+.ds-rez-zmena-vzkaz { margin: 0 0 12px; padding: 10px 14px; border-radius: 10px; background: var(--sunken); }
+.ds-rez-zmena-vzkaz p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14.5px; line-height: 1.45; }
+.ds-rez-zmena-meta { margin: 0 0 12px; font-size: 13px; color: var(--muted); }
+.ds-rez-hlaska[data-ton="zruseno"] { background: var(--sunken); color: var(--ink); }
+@container rez-hlavni (max-width: 420px) {
+  .ds-rez-zmena-tabulka thead { display: none; }
+  .ds-rez-zmena-tabulka tr { display: grid; grid-template-columns: 1fr; padding: 8px 0; border-bottom: 1px solid var(--line); }
+  .ds-rez-zmena-tabulka th, .ds-rez-zmena-tabulka td { border: 0; padding: 1px 0; }
+}
+
 /* --- hosté z rezervací v Rozpisu směn (27. 10. 2026) --------------------
    app/[rozsah]/smeny/hoste-dne.tsx. Na počítači okénko u záhlaví dne
    (záhlaví je sticky, takže okénko se k němu vztahuje a vyjede dolů přes

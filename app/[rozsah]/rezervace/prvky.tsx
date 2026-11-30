@@ -946,12 +946,18 @@ export function HlaskaAkce({ stav, chyba }: { stav?: string; chyba?: string }) {
     'choice-nacteno': 'Rezervace z Choice jsou načtené.',
     'choice-nacteno-cast': 'Část rezervací z Choice je načtená, zbytek se načte při dalším běhu (Choice pustí jen 1 dotaz za 5 sekund).',
     'upozorneni-ulozeno': 'Výběr je uložený. Platí od příští rezervace nebo změny.',
+    // Změna v Choice (20261202100000).
+    'zmena-odeslana': 'Změna je poslaná obsluze, která je v práci. V Choice ji udělá na tabletu; tady se ukáže, až ji Foodtab z Choice načte.',
+    'zmena-zadna': 'Údaje jsou stejné jako v Choice — obsluze se nic neposílá. Čekající žádost (jestli byla) se zrušila.',
+    'zmena-hotova': 'Hotovo. Upozornění ostatním zmizelo.',
+    'zmena-odvolana': 'Žádost je odvolaná. Upozornění obsluze zmizelo.',
   }
   const CHYBY: Record<string, string> = {
     pravo: 'Na tohle nemáte oprávnění.',
     nepovedlo: 'Nepovedlo se to. Zkuste to znovu.',
     poznamka: 'Poznámka je prázdná nebo moc dlouhá.',
     zdroj: 'Stav rezervace z rezervačního systému se mění tam, ne ve Foodtabu.',
+    'zmena-nelze': 'Tuhle změnu už uzavřít nemůžete — buď je vyřízená, nebo na ni nemáte oprávnění.',
     'uz-je': 'Tenhle systém už je u pobočky připravený.',
     'choice-nenastaveno': 'Napojení Choice čeká na nastavení — na serveru chybí CHOICE_CLIENT_ID a CHOICE_CLIENT_SECRET.',
     'choice-podnik': 'Odkaz na připojení z Choice nesedí. Zkopírujte ho z Choice znovu, celý (začíná https://…choiceqr.com/admin/open-api/connect).',

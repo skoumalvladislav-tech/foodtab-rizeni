@@ -5,7 +5,7 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import { revalidatePath } from 'next/cache'
 import { redirect } from 'next/navigation'
 
-import { canSee, hasAccess } from '@/lib/authz'
+import { canSee, hasAccess, type Permission } from '@/lib/authz'
 import { getCurrentTenantId } from '@/lib/firma'
 import { zakladniAdresaAplikace } from '@/lib/integrace-adresa'
 import { naplanovatPushKeZdroji } from '@/lib/komunikace/push-hned'
@@ -19,7 +19,14 @@ import { KBELIK_REZERVACI, MAX_BAJTU, MAX_PRILOH_REZERVACE, jeTypPriloh } from '
 import { STAVY, bezpecnaZpatky, hlaskaZDatabaze, jePlatneDatum, precistFormular, zkontrolovatPoznamku } from '@/lib/rezervace-typy'
 import { getServerSupabase } from '@/lib/supabase/server'
 
-import { pobockaKZapisu, zkusPristupRezervacim } from './pristup'
+import {
+  PRAVA_HOTOVO_ZMENY,
+  PRAVA_ODVOLAT_ZMENU,
+  pobockaKZapisu,
+  smiNaPobocceZmeny,
+  zkusPristupKeZmene,
+  zkusPristupRezervacim,
+} from './pristup'
 
 /**
  * Serverové akce Rezervací a akcí.
@@ -174,6 +181,117 @@ export async function zmenitStav(formData: FormData): Promise<void> {
 
   revalidatePath(`/${rozsah}/rezervace`, 'layout')
   redirect(sParametrem(zpet, 'stav', 'stav-zmenen'))
+}
+
+/* ---------------------------------------------------------------------
+ * Změna v Choice (rezervace_zmeny_zdroje, 20261202100000)
+ *
+ * Choice změnu rezervace přes rozhraní neumí. Kdo zapisuje, vyplní
+ * „Změnit v Choice“ a databáze pošle úkol obsluze, která je na pobočce
+ * v práci. Údaje rezervace se tím NEMĚNÍ — změní je až načtení z Choice.
+ * ------------------------------------------------------------------ */
+
+/** Údaje formuláře „Změnit v Choice“ — jen tyhle klíče jdou do databáze. */
+const UDAJE_ZMENY_VE_ZDROJI = ['datum', 'od', 'pocet_osob', 'jmeno_hosta', 'telefon', 'email', 'vzkaz'] as const
+
+/** Žádost o změnu v Choice. Volá ji formulář přes useActionState. */
+export async function pozadatOZmenuVeZdroji(_predchozi: StavFormulare, formData: FormData): Promise<StavFormulare> {
+  const rozsah = text(formData, 'rozsah')
+  const id = text(formData, 'id')
+  const v = await vstup(rozsah)
+  if (!v || !RE_ID.test(id)) return { stav: 'chyba', chyby: ['Na tohle nemáte oprávnění.'] }
+
+  // První linie: rezervace musí být na pobočce, kde člověk v tomhle
+  // rozsahu zapisuje. Rozhodne znovu databáze, na pobočce řádku.
+  const supabase = await getServerSupabase()
+  const { data } = await supabase
+    .from('rezervace')
+    .select('id, branch_id, zdroj')
+    .eq('id', id)
+    .eq('tenant_id', v.tenantId)
+    .maybeSingle()
+  if (!data || !pobockaKZapisu(v.pristup, String(data.branch_id))) {
+    return { stav: 'chyba', chyby: ['Tuhle rezervaci měnit nemůžete.'] }
+  }
+  if (data.zdroj !== 'externi') {
+    return { stav: 'chyba', chyby: ['Rezervace nepřišla z rezervačního systému — upravte ji rovnou ve Foodtabu.'] }
+  }
+
+  const udaje: Record<string, string> = {}
+  for (const klic of UDAJE_ZMENY_VE_ZDROJI) {
+    const hodnota = formData.get(klic)
+    if (typeof hodnota === 'string') udaje[klic] = hodnota
+  }
+  if (formData.get('zrusit') === '1') udaje.zrusit = '1'
+
+  const { data: zmena, error } = await supabase.rpc('rezervace_pozadat_o_zmenu_zdroje', {
+    p_tenant: v.tenantId,
+    p_rezervace: id,
+    p_udaje: udaje,
+  })
+  if (error) return { stav: 'chyba', chyby: [hlaskaZDatabaze(error)] }
+
+  // Upozornění obsluze založila databáze; push těm, kdo jsou v práci, hned.
+  if (zmena) naplanovatPushKeZdroji({ typ: 'rezervace_zmena', id: String(zmena) }, v.tenantId)
+
+  revalidatePath(`/${rozsah}/rezervace`, 'layout')
+  redirect(`/${rozsah}/rezervace/${id}?stav=${zmena ? 'zmena-odeslana' : 'zmena-zadna'}`)
+}
+
+/**
+ * Vstup pro „Hotovo v Choice“ a „Odvolat“. Ne `vstup()` — ten chce
+ * právo vidět rezervace, a obsluha s úkoly ho mít nemusí. Tady stačí
+ * jedno z vyjmenovaných práv v rozsahu; na pobočce změny se pak ověří
+ * znovu (smiNaPobocceZmeny) a potřetí v databázi.
+ */
+async function vstupKeZmene(rozsah: string, prava: readonly Permission[]) {
+  const tenantId = await getCurrentTenantId()
+  if (!tenantId) return null
+  const pristup = await zkusPristupKeZmene(tenantId, rozsah, prava)
+  if (pristup.stav !== 'ok') return null
+  return { tenantId, scope: pristup.scope }
+}
+
+/**
+ * „Hotovo v Choice“ (`jak=hotovo`) a „Odvolat žádost“ (`jak=odvolat`).
+ * Volá je stránka změny i detail rezervace.
+ *
+ * Kam se vrátit, se nebere z formuláře jako adresa: jen „zmena“ nebo
+ * „detail“, pobočka a rezervace se doplní z uložené změny.
+ */
+export async function uzavritZmenuVeZdroji(formData: FormData): Promise<void> {
+  const rozsah = text(formData, 'rozsah')
+  const jak = text(formData, 'jak')
+  const zmenaId = text(formData, 'zmena')
+  const naDetail = text(formData, 'navrat') === 'detail'
+  if ((jak !== 'hotovo' && jak !== 'odvolat') || !RE_ID.test(zmenaId)) redirect('/')
+  const prava = jak === 'hotovo' ? PRAVA_HOTOVO_ZMENY : PRAVA_ODVOLAT_ZMENU
+
+  const v = await vstupKeZmene(rozsah, prava)
+  if (!v) redirect('/')
+
+  const supabase = await getServerSupabase()
+  const { data: zmena } = await supabase.rpc('rezervace_zmena_zdroje', { p_tenant: v.tenantId, p_zmena: zmenaId })
+  const z = (zmena ?? null) as { branch_id?: string; pobocka_slug?: string; rezervace_id?: string } | null
+  if (!z || typeof z.pobocka_slug !== 'string' || !/^[a-z0-9][a-z0-9-]{0,62}$/.test(z.pobocka_slug)) redirect('/')
+  if (typeof z.branch_id !== 'string' || !RE_ID.test(z.branch_id)) redirect('/')
+
+  const zpet =
+    naDetail && typeof z.rezervace_id === 'string' && RE_ID.test(z.rezervace_id)
+      ? `/${z.pobocka_slug}/rezervace/${z.rezervace_id}`
+      : `/${z.pobocka_slug}/rezervace/zmena/${zmenaId}`
+
+  // Rozsah z prohlížeče je návrh: právo se ověří na pobočce ZMĚNY.
+  if (!(await smiNaPobocceZmeny(v.tenantId, v.scope, z.branch_id, prava))) redirect(sParametrem(zpet, 'chyba', 'zmena-nelze'))
+
+  const { error } = await supabase.rpc(jak === 'hotovo' ? 'rezervace_zmena_hotovo' : 'rezervace_zmena_odvolat', {
+    p_tenant: v.tenantId,
+    p_zmena: zmenaId,
+  })
+  if (error) redirect(sParametrem(zpet, 'chyba', error.code === '42501' ? 'pravo' : 'nepovedlo'))
+
+  revalidatePath(`/${z.pobocka_slug}`, 'layout')
+  redirect(sParametrem(zpet, 'stav', jak === 'hotovo' ? 'zmena-hotova' : 'zmena-odvolana'))
 }
 
 /* ---------------------------------------------------------------------
