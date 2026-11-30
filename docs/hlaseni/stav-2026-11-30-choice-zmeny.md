@@ -18,27 +18,33 @@
   rezervace v Choice, jménem, kdy, kolik a tabulkou **„v Choice teď →
   změnit na“**. Úkol se uzavře **sám**, až Foodtab v Choice uvidí, že
   to sedí, nebo tlačítkem **„Hotovo v Choice“**.
-- **Je to na větvi `rezervace-choice-zmeny`, pushnuté jako PR #186
-  (https://github.com/skoumalvladislav-tech/foodtab-rizeni/pull/186),
-  nic není nasazené.** Migrace `20261202100000_rezervace_zmeny_zdroje.sql`
-  je jen napsaná, `db push` neproběhl.
-- **CI: Aplikace po opravě testu `svatky` (viz níž). Databáze padala
-  na `krok64`** — ten padal i na čistém `main`, příčinou nebyla tahle
-  změna, ale pevná data ve scénáři. **Na pokyn Šéfíka jsem ho opravil
-  v téhle větvi** (viz Čísla).
+- **Sloučeno a nasazeno 30. 11.** PR #186
+  (https://github.com/skoumalvladislav-tech/foodtab-rizeni/pull/186)
+  je v `main` jako `a10ccf1`, migrace
+  `20261202100000_rezervace_zmeny_zdroje.sql` je v `foodtab-test`
+  (`db push`, výpis a ověření dole v „Nasazení“).
+  > **ROZHODNUTÍ ŠÉFÍKA (30. 11.):** „oprav i krok 64“, „mergni pr do
+  > main“, „db push“.
+- **CI na `main` (`a10ccf1`) zelené:** Databáze proti PostgreSQL
+  (běh 46483494954) i Aplikace. Databáze předtím na PR padala na
+  `krok64` — padal i na čistém `main`, příčinou nebyla tahle změna,
+  ale pevná data ve scénáři. Opravený je v téhle větvi (viz Čísla).
+- **Teď chybí jen zaškrtnout právo** (níž) — do té doby úkol nedostane
+  nikdo.
 - **Po nasazení je potřeba jednou zaškrtnout nové právo** u obsluhy
   v Nastavení → Zařazení. Bez toho úkol nedostane nikdo (zapisovatel
   ho uvidí v detailu rezervace jako „Čeká na obsluhu“).
 
 ## Co je hotové
 
-| co | commit | čeká na db push |
+| co | commit | nasazeno |
 |---|---|---|
-| Databáze: tabulka změn, komu doručit, spoušť po příchodu, samo uzavření po načtení z Choice, nové právo; scénář `krok140` | `53f55aa` | ano |
-| Aplikace: formulář a rámeček v detailu, stránka úkolu, odkaz ze zvonečku i z push, service worker, nové právo v `lib/authz.ts` a `krok3`, testy | `2a39bb4` | ne (bez migrace se nic nového neukáže) |
-| Dokumentace (`docs/rezervace-choice.md`), otázky 296–297, tohle hlášení | (commit s hlášením) | — |
+| Databáze: tabulka změn, komu doručit, spoušť po příchodu, samo uzavření po načtení z Choice, nové právo; scénář `krok140` | `53f55aa` | `db push` 30. 11. |
+| Aplikace: formulář a rámeček v detailu, stránka úkolu, odkaz ze zvonečku i z push, service worker, nové právo v `lib/authz.ts` a `krok3`, testy | `2a39bb4` | Vercel z `main` (`a10ccf1`) |
+| Dokumentace (`docs/rezervace-choice.md`), otázky 296–297, tohle hlášení | `0448980` | — |
 | Test `svatky`: podstrčené akce znají nové funkce | `475324c` | — |
-| Scénář `krok64` (rozpis směn): okno si vybírá sám, ne pevná data | (commit s opravou krok64) | — (jen test) |
+| Scénář `krok64` (rozpis směn): okno si vybírá sám, ne pevná data | `eb236f9` | — (jen test) |
+| Sloučení PR #186 do `main` | `a10ccf1` | — |
 
 ## Čísla — a z čeho jsou
 
@@ -108,15 +114,11 @@
    - 297 — úkol k rezervaci, jejíž den už proběhl, se nikomu nepošle,
      ale ten, který už odešel, zůstane otevřený, dokud ho někdo
      nepotvrdí nebo neodvolá.
-2. **Sloučení PR #186** do `main`, pak počkat na workflow Databáze
-   a Aplikace na `main`. Oprava `krok64` jde s tímhle PR, takže se
-   spraví i `main`.
-3. **`db push` až po „Ready“ na Vercelu.** Kód bez migrace ukáže
-   detail jako dřív (formulář se nenabídne, stránka úkolu řekne „ještě
-   není spuštěné“). Obráceně by to nešlo: s migrací a starým kódem by
-   upozornění odcházela, ale klepnutí by vedlo jen na obecný seznam.
-4. **Zaškrtnout právo** „Dostávat úkoly změnit rezervaci v Choice“
+2. **Zaškrtnout právo** „Dostávat úkoly změnit rezervaci v Choice“
    u zařazení obsluhy (Nastavení → Zařazení), na obou pobočkách.
+   Po nasazení ho nemá nikdo (ověřeno: 0 zařazení s tímhle právem).
+
+Sloučení, CI na `main` a `db push` jsou hotové (viz „Nasazení“).
 
 ## Otázky
 
@@ -151,10 +153,15 @@ opatrnější variantu a napsal, co se změní, když to má být jinak.
   Poučení: po přidání funkce do `akce.ts` hledat všechna místa, kde se
   `./akce` podstrkuje (`grep "ulozitRezervaci = a" scripts/`), ne jen
   testy rezervací.
-- **Obrazovku jsem neviděl vykreslenou v prohlížeči.** Bez migrace
-  v testovací databázi by stránka úkolu ukázala jen „ještě není
-  spuštěné“. Ověřeno je jen to, co ověří testy: texty, odkazy, push,
-  výpočty, přístup podle zdrojáku, vykreslení detailu bez změny.
+- **Obrazovku jsem neviděl vykreslenou v prohlížeči — ani po
+  nasazení.** Ověřeno je jen to, co ověří testy (texty, odkazy, push,
+  výpočty, přístup podle zdrojáku, vykreslení detailu bez změny),
+  a čtecí dotaz nad nasazenou databází. První skutečná změna v provozu
+  bude zároveň první, kterou kdo uvidí na obrazovce.
+- **Konektor Supabase na ověřovací dotaz neměl oprávnění**
+  („You do not have permission to perform this action“). Ověření jsem
+  proto pustil přes Supabase CLI (`db query --linked`), stejnou cestou,
+  jakou šel `db push`.
 - **`krok64` padal i na `main`** (viz Čísla). Nejdřív jsem ho jen
   nahlásil jako cizí práci, na pokyn Šéfíka jsem ho pak opravil tady.
   Můj první odhad příčiny („směny, které dřívější scénáře zakládají
@@ -172,14 +179,53 @@ opatrnější variantu a napsal, co se změní, když to má být jinak.
 
 ## Kde jsem skončil a co zbývá
 
-Krok je celý: databáze, aplikace, testy, dokumentace, PR #186. Workflow
-Databáze proti PostgreSQL proběhl — `krok140` a `krok3` prošly, padal
-jen `krok64`, který je teď opravený (místně zelený, výsledek CI na
-opravu ještě nemám). Zbývá to, co je výš u Šéfíka (otázky, sloučení,
-`db push`, zaškrtnout právo).
+Krok je celý a nasazený: databáze, aplikace, testy, dokumentace,
+sloučení do `main` (`a10ccf1`), CI na `main` zelené včetně opraveného
+`krok64`, `db push` do `foodtab-test`. Zbývá to, co je výš u Šéfíka
+(otázky 296–297, zaškrtnout právo).
 
-## Nenasazoval jsem
+## Nasazení (30. 11. 2026)
 
-Nic. Větev je pushnutá a otevřená jako PR #186 (na pokyn Šéfíka), ale
-žádné sloučení do `main`, žádný `db push`, žádný zásah do databáze
-`foodtab-test`.
+Na pokyn Šéfíka („db push“), podle kontrolního seznamu `nasazeni`:
+
+1. **CI na `main` (`a10ccf1`):** Databáze `success` (běh 46483494954),
+   Aplikace `success` (46483494820), Migrace jen přibývají `success`.
+   Vercel: „Deployment has completed“.
+2. **Napojený projekt:** `supabase/.temp/linked-project.json` →
+   `spekntcsuroqhehmjssv` / `foodtab-test`. Sedí.
+3. **Odkud:** z čisté kopie `main` na `a10ccf1` (dočasný worktree),
+   ne z hlavní složky — ta byla na cizí větvi
+   `komunikace-hlasove-zpravy` s rozdělanou prací jiné relace.
+4. **`migration list --linked` před nasazením:** všechny migrace až po
+   `20261201110000` místně i v databázi, jediná nenasazená
+   `20261202100000`. Žádná migrace jen v databázi. Na pořadí tedy
+   nezáleželo.
+5. **Riziko pro provoz** jsem prošel v migraci před spuštěním: na
+   existující tabulky sahají jen dvě spouště — po příchodu
+   (`attendance_events`) a po načtení z Choice (`rezervace`, odložená
+   na konec transakce). Obě mají vlastní `exception when others` →
+   jen varování, takže píchnutí ani načítání z Choice nezastaví.
+   Jinak jen nová tabulka, jedno právo a funkce.
+6. **`db push` doslovně:**
+   ```
+   Do you want to push these migrations to the remote database?
+    • 20261202100000_rezervace_zmeny_zdroje.sql
+    [Y/n] y
+   Applying migration 20261202100000_rezervace_zmeny_zdroje.sql...
+   {"upToDate":false,"dryRun":false,"migrations":["20261202100000_rezervace_zmeny_zdroje.sql"],"seeds":[],"roles":[],"message":"Finished supabase db push."}
+   ```
+7. **Ověření čtecím dotazem nad `foodtab-test`** (ne jen „Finished“):
+
+   | co | výsledek |
+   |---|---|
+   | migrace v historii | zapsaná (1) |
+   | `rezervace_zmeny_zdroje` — RLS | zapnutá, 0 politik (přístup jen přes funkce) |
+   | granty pro `anon` a `authenticated` | žádné — ani `truncate` |
+   | řádků v tabulce | 0 |
+   | právo `rezervace.zmeny_zdroje` | existuje, modul `provoz`, citlivé = ne (otázka 296) |
+   | zařazení s tímhle právem | 0 — zaškrtnout musí Šéfík |
+   | spouště | všechny tři zapnuté (`po_prichodu` na `attendance_events`, `po_nacteni` na `rezervace`, `hlida` na nové tabulce) |
+   | funkce `rezervace_zmen*` | 15; žádná z `app.*` nejde zavolat jako `anon` ani `authenticated` |
+
+   Předpověď byla: nová prázdná tabulka za dvěma liniemi, právo bez
+   zařazení, zapnuté spouště. Sedí bez rozdílu.
