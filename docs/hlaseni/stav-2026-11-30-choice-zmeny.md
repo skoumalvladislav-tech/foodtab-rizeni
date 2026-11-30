@@ -18,9 +18,12 @@
   rezervace v Choice, jménem, kdy, kolik a tabulkou **„v Choice teď →
   změnit na“**. Úkol se uzavře **sám**, až Foodtab v Choice uvidí, že
   to sedí, nebo tlačítkem **„Hotovo v Choice“**.
-- **Je to na větvi `rezervace-choice-zmeny`, nic není pushnuté ani
-  nasazené.** Migrace `20261202100000_rezervace_zmeny_zdroje.sql` je
-  jen napsaná.
+- **Je to na větvi `rezervace-choice-zmeny`, pushnuté jako PR #186
+  (https://github.com/skoumalvladislav-tech/foodtab-rizeni/pull/186),
+  nic není nasazené.** Migrace `20261202100000_rezervace_zmeny_zdroje.sql`
+  je jen napsaná, `db push` neproběhl.
+- **CI: Aplikace po opravě testu `svatky` (viz níž), Databáze padá jen
+  na `krok64`** — ten padá i na čistém `main`, není to tahle změna.
 - **Po nasazení je potřeba jednou zaškrtnout nové právo** u obsluhy
   v Nastavení → Zařazení. Bez toho úkol nedostane nikdo (zapisovatel
   ho uvidí v detailu rezervace jako „Čeká na obsluhu“).
@@ -37,8 +40,10 @@
 
 - **Scénář `krok140`: 93 kontrol, PGlite** (běh `etapa0` + `krok140`,
   dohromady 132). PGlite běží jako superuživatel — **neověří RLS ani
-  granty**. Rozhoduje workflow Databáze proti PostgreSQL, ten jsem
-  nespouštěl (běží až po pushi).
+  granty**.
+- **Workflow Databáze proti PostgreSQL (běh 46474342151, PR #186):
+  `krok140` i `krok3` (katalog oprávnění s novým právem) prošly.**
+  Spadl jediný scénář, `krok64` — viz další bod.
 - **Celá řada scénářů v PGlite: 4 661 kontrol prošlo, 126 scénářů,
   2 spadly** — `krok64` a `krok101`. **Ani jeden nezpůsobila tahle
   změna**, ověřeno srovnáním:
@@ -48,9 +53,13 @@
     a dnes je 30. 11. — nejspíš se do něj trefí směny, které dřívější
     scénáře zakládají „ode dneška“. Je to třída „pevné datum
     v posuvném okně“ z CLAUDE.md, **neověřil jsem to ale do konce**.
-    Pozor: pokud je to tak, spadne to i ve workflow Databáze u každého
-    PR, i tohohle. Neopravoval jsem to, je to rozpis směn, mimo tuhle
-    práci.
+    **Ve workflow Databáze to opravdu spadlo** (PR #186, 30. 11.), na
+    téže kontrole „vydání ohlásí jednu zprávu (Petra — obě její směny
+    v jedné)“. `main` přitom 29. 11. prošel — sedí to na závislost na
+    datu, ale v PostgreSQL jsem `main` dnes nepouštěl, srovnání je jen
+    z PGlite. **Spadne to dnes u každého PR**, dokud se scénář neopraví.
+    Neopravoval jsem to, je to rozpis směn, mimo tuhle práci — navrhl
+    jsem na to samostatnou relaci.
   - `krok101` padá stejně i bez mé migrace — místní běh nepřečte
     hodnotu v uvozovkách (`invalid input syntax for type uuid`). Proti
     PostgreSQL to rozhodne workflow Databáze.
@@ -59,8 +68,9 @@
   27 nových v oddílu „Změna v Choice“), `rezervace-zmena` 55 (nový
   soubor), `rezervace` 391 (z toho 5 nových a 2 nové akce v kontrole
   „přístup dřív než databáze“), `rezervace-pobocky` 142,
-  `rezervace-choice` 553, `nabidka` 239. Všechny prošly. `tsc` a
-  `eslint` čisté.
+  `rezervace-choice` 553, `nabidka` 239, `svatky` 90. Všechny prošly
+  místně. `tsc` a `eslint` čisté. **V CI napoprvé „Prošlo 106 ze 107,
+  spadlo: svatky“** — opraveno, viz „Na co jsem narazil“.
 - **Schválná rozbití: 34 v aplikačních testech, všechna chycena** a
   každé na té kontrole, na kterou mířilo: 16 u upozornění a push
   (jméno hosta v nadpisu, podvržená adresa, push na úvod, service
@@ -81,8 +91,10 @@
    - 297 — úkol k rezervaci, jejíž den už proběhl, se nikomu nepošle,
      ale ten, který už odešel, zůstane otevřený, dokud ho někdo
      nepotvrdí nebo neodvolá.
-2. **Push a sloučení** větve `rezervace-choice-zmeny` do `main`, pak
-   počkat na workflow Databáze a Aplikace.
+2. **Sloučení PR #186** do `main`, pak počkat na workflow Databáze
+   a Aplikace na `main`. Databáze bude červená kvůli `krok64`, dokud
+   se neopraví (viz Čísla) — to není tahle změna, ale před `db push`
+   je dobré mít `krok64` opravený, ať je vidět celý obrázek.
 3. **`db push` až po „Ready“ na Vercelu.** Kód bez migrace ukáže
    detail jako dřív (formulář se nenabídne, stránka úkolu řekne „ještě
    není spuštěné“). Obráceně by to nešlo: s migrací a starým kódem by
@@ -115,6 +127,14 @@ opatrnější variantu a napsal, co se změní, když to má být jinak.
   mají teď vlastní vstupní kontrolu (obsluha rezervace vidět nemusí)
   a právo se ověřuje na pobočce změny, ne podle adresy. V testu
   `rezervace` jsem jen připustil tuhle druhou vstupní funkci.
+- **Čtvrtý takový test jsem přehlédl: `svatky`.** Taky vykresluje detail
+  rezervace a podstrkuje mu `./akce` s pevným seznamem funkcí — novou
+  `uzavritZmenuVeZdroji` neznal a spadl hned při načtení. Místně jsem ho
+  předtím nepustil, chytilo to až CI po pushi. Oprava je jen v testu
+  (doplněné dvě funkce do podstrčeného modulu), aplikace se neměnila.
+  Poučení: po přidání funkce do `akce.ts` hledat všechna místa, kde se
+  `./akce` podstrkuje (`grep "ulozitRezervaci = a" scripts/`), ne jen
+  testy rezervací.
 - **Obrazovku jsem neviděl vykreslenou v prohlížeči.** Bez migrace
   v testovací databázi by stránka úkolu ukázala jen „ještě není
   spuštěné“. Ověřeno je jen to, co ověří testy: texty, odkazy, push,
@@ -127,11 +147,13 @@ opatrnější variantu a napsal, co se změní, když to má být jinak.
 
 ## Kde jsem skončil a co zbývá
 
-Krok je celý: databáze, aplikace, testy, dokumentace. Zbývá jen to, co
-je výš u Šéfíka (otázky, push, sloučení, `db push`, zaškrtnout právo)
-a kontrola workflow Databáze proti PostgreSQL.
+Krok je celý: databáze, aplikace, testy, dokumentace, PR #186. Workflow
+Databáze proti PostgreSQL proběhl — `krok140` a `krok3` prošly, padá jen
+cizí `krok64`. Zbývá to, co je výš u Šéfíka (otázky, sloučení,
+`db push`, zaškrtnout právo).
 
 ## Nenasazoval jsem
 
-Nic. Žádný push, žádný `db push`, žádný zásah do databáze
+Nic. Větev je pushnutá a otevřená jako PR #186 (na pokyn Šéfíka), ale
+žádné sloučení do `main`, žádný `db push`, žádný zásah do databáze
 `foodtab-test`.
