@@ -30,6 +30,7 @@ import { koruny } from './mzdy.ts'
 import { mistoKratce } from './rezervace-misto.ts'
 import { souhrnText } from './rezervace-pobocky.ts'
 import { zkratkyPobocek } from './rozpis-desktop.ts'
+import { poznamkaMesice } from './zalohy-mesic.ts'
 
 /** Akce v ranním souhrnu (rezervace.souhrn_dne, migrace 20261103100000). */
 export type AkceSouhrnu = {
@@ -76,6 +77,8 @@ export type TeloUpozorneni = {
   moje?: boolean
   zamestnanec?: string
   den?: string
+  /** zaloha.vyplacena: měsíc, ke kterému záloha patří (YYYY-MM-01, od 1. 12. 2026). */
+  mesic?: string
   prichod?: string
   pobocka?: string
   pobocka_slug?: string
@@ -791,7 +794,11 @@ export function popisZalohy(druh: string, telo: TeloUpozorneni): string {
   const kdy = telo.den ? ` (${denCesky(telo.den)})` : ''
 
   if (druh === 'zaloha.vyplacena') {
-    return `${castka}${kdy}. Potvrďte v Docházce, že ji máte v ruce. Pokud jste ji už potvrdili PINem na tabletu, nemusíte nic dělat.`
+    // Záloha k jinému měsíci, než kdy se vyplatila (1. 12. 2026): ať
+    // zaměstnance nepřekvapí, že ji v Mém účtu najde jinde.
+    const zaMesic =
+      telo.den && telo.mesic ? poznamkaMesice({ business_date: telo.den, mesic: telo.mesic }) : null
+    return `${castka}${kdy}.${zaMesic ? ` ${zaMesic}` : ''} Potvrďte v Docházce, že ji máte v ruce. Pokud jste ji už potvrdili PINem na tabletu, nemusíte nic dělat.`
   }
   if (druh === 'zaloha.potvrzena') {
     const kdo = telo.jmeno?.trim() || 'Zaměstnanec'

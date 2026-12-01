@@ -1,5 +1,6 @@
 import { koruny } from "@/lib/mzdy";
 import { denCesky } from "@/lib/upozorneni-text";
+import { poznamkaMesice } from "@/lib/zalohy-mesic";
 
 import { KpiKarta } from "../dnes/prvky";
 
@@ -30,6 +31,11 @@ export type ZalohaKPotvrzeni = {
   /** Kdo ji vydal. Prázdné, když se jméno nedá dohledat. */
   vydal: string | null;
   pobocka: string | null;
+  /**
+   * Měsíc, ke kterému záloha patří (YYYY-MM-01, migrace 20261203100000).
+   * Bez klíče (nenasazeno) patří k měsíci výplaty a nic se nepíše.
+   */
+  mesic?: string | null;
 };
 
 export default function ZalohyKPotvrzeni({
@@ -56,6 +62,8 @@ export default function ZalohyKPotvrzeni({
             [z.vydal ? `Vydal(a) ${z.vydal}` : null, denCesky(z.business_date), z.pobocka]
               .filter(Boolean)
               .join(" · "),
+            // Záloha k jinému měsíci, než kdy se vyplatila (1. 12. 2026).
+            poznamkaMesice(z),
             "Potvrďte jen tehdy, když ji máte v ruce. Kdo ji vydal, uvidí potvrzení v upozorněních.",
           ]}
           paticka={

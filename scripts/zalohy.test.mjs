@@ -427,7 +427,8 @@ const AKCE_ZALOH = js(
     'export async function stornovatZalohu() {}\n' +
     'export async function potvrditZaZamestnance() {}\n' +
     'export async function prepnoutPozastaveni() {}\n' +
-    'export async function ulozitNastaveniZaloh() {}\n',
+    'export async function ulozitNastaveniZaloh() {}\n' +
+    'export async function zmenitMesicZalohy() {}\n',
 )
 
 const StrankaZaloh = await nactiKomponentu('app/[rozsah]/dochazka/zalohy/page.tsx', [
@@ -847,7 +848,7 @@ ma('bez obou migrací: třetí volání se čtyřmi parametry', bezObou.rpc.leng
 
 const chybaVyplaty = await vyplatitStav(POLE_VYPLATY, () => ({ data: null, error: { code: '23514', message: 'Tohle odeslání už patří jiné záloze.' } }))
 ma('chyba databáze vrátí hodnoty formuláře (opakuje se totéž, nepíše se znovu)',
-  JSON.stringify(chybaVyplaty.stav.hodnoty), JSON.stringify({ zamestnanec: 'e1', castka: '300', poznamka: 'u baru' }))
+  JSON.stringify(chybaVyplaty.stav.hodnoty), JSON.stringify({ zamestnanec: 'e1', castka: '300', poznamka: 'u baru', mesic: '' }))
 ma('… a žádný push', chybaVyplaty.push.length, 0)
 
 // Formulář: číslo nese skryté pole, mění se jen po úspěchu.

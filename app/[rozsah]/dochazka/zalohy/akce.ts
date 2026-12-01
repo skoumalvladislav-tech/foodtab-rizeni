@@ -9,6 +9,7 @@ import { naplanovatPushKeZdroji } from '@/lib/komunikace/push-hned'
 import { naHalere } from '@/lib/mzdy'
 import { funkceNeexistuje } from '@/lib/supabase/dotaz'
 import { getServerSupabase } from '@/lib/supabase/server'
+import { mesicZFormulare, popisMesice } from '@/lib/zalohy-mesic'
 
 /**
  * Zálohy — zápisy.
@@ -41,7 +42,13 @@ const adresaZaloh = (rozsah: string) => `/${rozsah}/dochazka/zalohy`
 const adresaMychZaloh = (rozsah: string) => `/${rozsah}/dochazka/moje-zalohy`
 
 /** Co bylo ve formuláři — po chybě se vrátí do polí, ať se nepíše znovu. */
-export type HodnotyZalohy = { zamestnanec: string; castka: string; poznamka: string }
+export type HodnotyZalohy = {
+  zamestnanec: string
+  castka: string
+  poznamka: string
+  /** Měsíc, ke kterému záloha patří (YYYY-MM-01), jak byl vybraný. */
+  mesic: string
+}
 
 export type StavVyplaceni =
   | { stav: 'nic' }
@@ -53,7 +60,21 @@ export type StavVyplaceni =
       varovani: string | null
       /** Totéž odeslání podruhé — databáze novou zálohu nezapsala. */
       opakovane: boolean
+      /**
+       * „listopad 2026", když záloha patří k jinému měsíci, než ve
+       * kterém se vyplácí. Jinak null — u běžné zálohy se nic nepíše.
+       */
+      zaMesic: string | null
     }
+
+/**
+ * Do nasazení migrace 20261203100000 databáze měsíc zálohy nezná. Když
+ * je vybraný měsíc výplaty, nic se neztratí — databáze ho dá sama.
+ * Jiný měsíc se ale tiše zapsat nesmí: záloha by se počítala jinde, než
+ * kam ji obsluha dala.
+ */
+const MESIC_CEKA_NA_DATABAZI =
+  'Zálohu k jinému měsíci, než ve kterém ji vyplácíte, půjde zapsat až po nasazení databáze. Zatím ji zapište k měsíci výplaty.'
 
 /**
  * Číslo jednoho vyplnění formuláře (25. 10. 2026, migrace
@@ -80,7 +101,16 @@ export async function vyplatitZalohu(
   const castkaText = String(formData.get('castka') ?? '')
   const poznamka = String(formData.get('poznamka') ?? '').trim()
   const klic = klicOdeslani(formData)
-  const hodnoty: HodnotyZalohy = { zamestnanec, castka: castkaText, poznamka }
+  /*
+    Měsíc zálohy (1. 12. 2026). Výchozí je měsíc výplaty, který formulář
+    nese zvlášť (`mesic_vychozi`) — jen kvůli tomu, aby se před nasazením
+    migrace poznalo, jestli se bez měsíce nic neztratí. O rozsahu
+    (předchozí / tenhle / následující) rozhoduje databáze.
+  */
+  const mesicText = String(formData.get('mesic') ?? '')
+  const mesic = mesicZFormulare(mesicText)
+  const mesicVychozi = mesicZFormulare(formData.get('mesic_vychozi'))
+  const hodnoty: HodnotyZalohy = { zamestnanec, castka: castkaText, poznamka, mesic: mesicText }
 
   if (!zamestnanec) return { stav: 'chyba', text: 'Vyberte, komu se záloha vyplácí.', hodnoty }
 
@@ -118,6 +148,10 @@ export async function vyplatitZalohu(
     }
   }
 
+  if (mesicText.trim() !== '' && !mesic) {
+    return { stav: 'chyba', text: 'Vyberte měsíc, ke kterému záloha patří.', hodnoty }
+  }
+
   const supabase = await getServerSupabase()
   let { data, error } = await supabase.rpc('vyplatit_zalohu', {
     p_tenant: tenantId,
@@ -126,7 +160,24 @@ export async function vyplatitZalohu(
     p_poznamka: poznamka,
     p_branch: pobocka,
     p_klic: klic,
+    // Bez měsíce se klíč neposílá vůbec: databáze dá měsíc výplaty.
+    ...(mesic ? { p_mesic: mesic } : {}),
   })
+  // Do nasazení migrace 20261203100000 databáze měsíc nezná. Měsíc
+  // výplaty se dá zapsat i bez něj; jiný ne (MESIC_CEKA_NA_DATABAZI).
+  if (error && funkceNeexistuje(error) && mesic) {
+    if (mesic !== mesicVychozi) {
+      return { stav: 'chyba', text: MESIC_CEKA_NA_DATABAZI, hodnoty }
+    }
+    ;({ data, error } = await supabase.rpc('vyplatit_zalohu', {
+      p_tenant: tenantId,
+      p_employee: zamestnanec,
+      p_castka: halere,
+      p_poznamka: poznamka,
+      p_branch: pobocka,
+      p_klic: klic,
+    }))
+  }
   // Do nasazení migrace 20261025100000 databáze číslo odeslání nezná —
   // pak bez něj, tedy bez ochrany proti dvojímu zápisu, jako dřív.
   if (error && funkceNeexistuje(error)) {
@@ -176,7 +227,54 @@ export async function vyplatitZalohu(
     castka: castkaText.trim(),
     varovani: r.varovani,
     opakovane,
+    zaMesic: mesic && mesicVychozi && mesic !== mesicVychozi ? popisMesice(mesic) : null,
   }
+}
+
+/**
+ * Změna měsíce, ke kterému záloha patří (1. 12. 2026).
+ *
+ * Smí ten, kdo smí zálohu vyplatit nebo stornovat — `advances.manage`
+ * na pobočce, kde se vydala. Rozhoduje `zmenit_mesic_zalohy` v databázi
+ * (i to, jestli je měsíc v rozsahu a jestli už není pozdě, otázka 299);
+ * kontrola tady je první linie, ne jediná. Do auditu jde starý i nový
+ * měsíc.
+ */
+export async function zmenitMesicZalohy(formData: FormData): Promise<void> {
+  const rozsah = String(formData.get('rozsah') ?? '')
+  const zaloha = String(formData.get('zaloha') ?? '')
+  const mesic = mesicZFormulare(formData.get('mesic'))
+
+  const zpet = adresaZaloh(rozsah)
+  if (!zaloha) redirect(zpet)
+  if (!mesic) {
+    redirect(`${zpet}?chyba=${encodeURIComponent('Vyberte měsíc, ke kterému záloha patří.')}`)
+  }
+
+  const tenantId = await getCurrentTenantId()
+  if (!tenantId) redirect('/')
+
+  const pristup = await zkusPristup(tenantId, 'advances.manage', rozsah)
+  if (pristup.stav !== 'ok') redirect('/')
+
+  const supabase = await getServerSupabase()
+  const { error } = await supabase.rpc('zmenit_mesic_zalohy', {
+    p_tenant: tenantId,
+    p_zaloha: zaloha,
+    p_mesic: mesic,
+  })
+
+  if (error) {
+    const duvod = funkceNeexistuje(error)
+      ? 'Měsíc u zálohy půjde změnit až po nasazení databáze.'
+      : error.message
+    redirect(`${zpet}?chyba=${encodeURIComponent(duvod)}`)
+  }
+
+  revalidatePath(zpet)
+  // Výdělky, Můj účet i dlaždice výdělku počítají zálohu jinde.
+  revalidatePath('/', 'layout')
+  redirect(`${zpet}?ulozeno=mesic`)
 }
 
 export async function stornovatZalohu(formData: FormData): Promise<void> {
