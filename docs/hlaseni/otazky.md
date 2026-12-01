@@ -2366,3 +2366,90 @@ měsíci“; migrace `20261203100000_zalohy_mesic.sql`).
 - **Když to má být jinak:** upozornění při změně = jedno volání
   `app.notifikovat` ve funkci `zmenit_mesic_zalohy` a věta v textech
   upozornění (nová migrace).
+
+## 306. „Mzdu dle kalendáře“: Rozpis, nebo fond pracovní doby?
+
+**Vzniklo:** 1. 12. 2026, osobní karta „Měsíc v číslech“ (zadání „přehled
+odpracovaných hodin, předpokládané hodiny a mzdu dle kalendáře, náklady
+zaměstnavatele na hrubou a čistou mzdu samozřejmě orientační“;
+`app/[rozsah]/dochazka/karta.tsx`, migrace `20261204100000`).
+
+- **Vybral jsem:** „dle kalendáře“ = **Rozpis směn**. Předpoklad za
+  měsíc = uzavřená docházka do dneška + směny v Rozpisu od dneška do
+  konce měsíce (i nevydané, bez zrušených). Je to přesně „Předběžně“
+  z Výdělků, teď jednou funkcí pro obojí (`app.plan_podle_rozpisu`).
+- **Proč:** fond pracovní doby (pracovní dny × hodiny úvazku) Foodtab
+  spočítat neumí — nezná úvazek v hodinách týdně, sazby jsou hodinové
+  a v gastru se dělá i o víkendech a svátcích. Rozpis je to, co
+  vedoucí opravdu naplánoval.
+- **Když to má být jinak:** fond podle kalendáře (pracovní dny měsíce
+  bez svátků z `lib/svatky.ts` × denní úvazek) vedle Rozpisu jako
+  druhý řádek — potřebuje týdenní úvazek u člověka (nový sloupec,
+  migrace).
+
+## 307. Prohlášení poplatníka: kde Foodtab pozná, kdo ho podepsal?
+
+**Vzniklo:** 1. 12. 2026, tamtéž (`lib/mzda-orientacne.ts`).
+
+- **Vybral jsem:** Foodtab to neví, a tak karta počítá **bez
+  podepsaného prohlášení** — bez slevy 2 570 Kč a u malých příjmů se
+  srážkovou daní. Čistá tak vyjde spíš nižší, nikdy vyšší. Karta
+  v „Počítáno jako“ řekne, o kolik by čistá s prohlášením byla vyšší.
+- **Proč opatrně:** lidé si čísla čtou jako slib. Odhad, který vyjde
+  vyšší než výplata, je horší než ten, který vyjde nižší.
+- **Když to má být jinak:** zaškrtávátko „podepsal prohlášení
+  poplatníka“ u člověka (nový sloupec, zapisuje jen kdo má
+  `payroll.manage`). Karta pak počítá se slevou; výpočet to už umí
+  (`rozpocitej(…, { prohlaseni: true })`).
+
+## 308. Doplatek zdravotního pojištění do minimálního základu
+
+**Vzniklo:** 1. 12. 2026, tamtéž.
+
+- **Vybral jsem:** když je hrubá u pojištěného úvazku pod minimální
+  mzdou (22 400 Kč v roce 2026), karta počítá **doplatek do
+  minimálního základu, který platí zaměstnanec** (§ 3 odst. 10 zákona
+  592/1992). Výjimky z § 3 odst. 8 (student, důchodce, OSVČ, rodič na
+  rodičovské, ZTP/P a další, za které pojištění platí stát nebo oni
+  sami) Foodtab nezná. Karta proto řekne, o kolik by čistá bez doplatku
+  byla vyšší.
+- **Taky se nebere:** poměrné snížení minimálního základu, když člověk
+  nastoupí nebo odejde v půlce měsíce nebo je nemocný. Doplatek tak
+  vyjde nejvyšší možný.
+- **Když to má být jinak:** příznak „doplatek neplatí (výjimka § 3
+  odst. 8)“ u člověka (nový sloupec), případně počet dní trvání
+  poměru v měsíci.
+
+## 309. Třetina zdravotního pojištění: zaokrouhlení ± 1 Kč
+
+**Vzniklo:** 1. 12. 2026, tamtéž.
+
+- **Vybral jsem:** zdravotní pojištění celkem 13,5 % z hrubé nahoru na
+  koruny, zaměstnanec z toho třetinu (nahoru), firma zbytek. Součet
+  vždy sedí na zákonné pojistné.
+- **Proč se ptám:** mzdové programy třetinu zaokrouhlují různě. Mezi
+  čistou a náklady firmy se pak odhad může od výplatnice lišit o 1 Kč.
+  U orientačního čísla to nevadí, jen ať to nikoho nepřekvapí.
+- **Když to má být jinak:** jiné pravidlo je jeden řádek
+  v `rozpocitej` (`lib/mzda-orientacne.ts`), bez migrace.
+
+## 310. HPP s měsíční mzdou a další, co karta nebere
+
+**Vzniklo:** 1. 12. 2026, tamtéž.
+
+- **Vybral jsem:** hrubá na kartě je vždycky **hodiny × hodinová
+  sazba** — jinou mzdu Foodtab nezná (`employee_rates` jsou hodinové).
+  Kdo má u HPP pevnou měsíční mzdu, příplatky, prémie nebo náhradu za
+  dovolenou, toho odhad podhodnotí. Dál se nebere: sleva zaměstnavatele
+  na pojistném (zkrácený úvazek), slevy na dani za děti a víc DPP
+  u téhož zaměstnavatele v jednom měsíci (sčítají se pro limit
+  12 000 Kč).
+- **Souvisí s otázkou 108 (Finance, větev Fáze 0):** koeficient odvodů
+  zaměstnavatele pro mzdové náklady pobočky. Karta počítá náklady
+  zaměstnavatele **po druhu úvazku** (HPP hrubá × 1,338; DPP a DPČ pod
+  limitem jen hrubá, nad ním × 1,338) — sazby jsou na jednom místě
+  v `lib/mzda-orientacne.ts`. Až se odpoví na 108, mají Finance i karta
+  počítat stejně.
+- **Když to má být jinak:** měsíční mzda u člověka = nový sloupec
+  a druhá cesta výpočtu hrubé (migrace). Ostatní slevy a příplatky =
+  údaje, které dnes má jen mzdová účetní.
