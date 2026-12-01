@@ -34,7 +34,9 @@
 --  9b. firma C s prázdným, neplatným, pak doplněným IČO firmy: dodavatel
 --      vznikne bez IČO, sporné IČO jde rozdělit do různých dodavatelů,
 --      potvrzená dvojice název a IČO přiřazuje, dokud to IČO není IČO
---      firmy; návrh neprozradí jméno kontaktu, který už není dodavatel;
+--      firmy; jiný název pod IČO dodavatele, kterého registr zná pod
+--      jeho názvem, je sporný; návrh neprozradí jméno kontaktu, který už
+--      není dodavatel;
 --  10. zkouška 11 a katalog: RLS, granty, spouště, nové sloupce
 --      a omezení nic nevynucují nad existujícími daty.
 --
@@ -596,7 +598,7 @@ select pg_temp.check('sloučení v auditu: záznam sloučení i alias s autorem 
 set role authenticated;
 select set_config('test.user_id', :'cte_fak', false);
 select pg_temp.check('návrhy po sloučení: MAKRO zbylý název s cílem a pořád sporné — naměřeno: '
-    || pg_temp.navrh(:'firma', 'ico:12345679'),
+    || pg_temp.navrh(:'firma', 'ico:12345679') || ' / ' || pg_temp.navrh_nazvy(:'firma', 'ico:12345679'),
   pg_temp.navrh(:'firma', 'ico:12345679') = '3/50000/{"EUR": 5000}/sporne/cizi/Krok116 Makro'
   and pg_temp.navrh_nazvy(:'firma', 'ico:12345679') = 'krok116 makro cash and carry cr:2:false:-;:1:false:-');
 select pg_temp.check('návrhy po sloučení: pekárna, pivovar a Omyl zmizely, Nováková zůstala',
@@ -1112,6 +1114,33 @@ select pg_temp.check('IČO firmy doplněné: doklad jde podle názvu k Bidfoodu 
 select pg_temp.check('nový dodavatel místo navrženého mimo sporné IČO: 23514',
   pg_temp.spadne_hlaskou(format('select public.potvrdit_slouceni_dodavatelu(%L, %L, null, %L, true)',
     :'firma_c', 'nazev:krok116c bidfood', 'Krok116C Bidfood podruhé'), '23514', 'jen u sporného IČO'));
+reset role;
+select set_config('test.user_id', '', false);
+
+-- Registr zná dodavatele pod jiným názvem: Pekař je v registru podle
+-- názvu z dokladu bez IČO, Finance mu pak v Kontaktech doplní IČO a pod
+-- tím IČO přijde jiný název. Pod IČO je jediný název (pravidlo kroku 5
+-- nic nepozná), sporné je podle registru: nic předvybrané, nic samo.
+set role service_role;
+select pg_temp.faktura(:'firma_c', 'Krok116C Pekař', null, 'K116C-P1', 11000) as cp1 \gset
+reset role;
+set role authenticated;
+select set_config('test.user_id', :'maj', false);
+select public.potvrdit_slouceni_dodavatelu(:'firma_c', 'nazev:krok116c pekar', null, 'Krok116C Pekař') as sc_pek \gset
+reset role;
+select set_config('test.user_id', '', false);
+select kontakt_id as kc_pek from public.dodavatel_slouceni where id = :'sc_pek' \gset
+update public.kontakty set ico = '55555551' where id = :'kc_pek';
+set role service_role;
+select pg_temp.faktura(:'firma_c', 'Krok116C Pekařství Novotný', '55555551', 'K116C-P2', 12000) as cp2 \gset
+reset role;
+set role authenticated;
+select set_config('test.user_id', :'maj', false);
+select pg_temp.check('jiný název pod IČO dodavatele, kterého registr zná pod jeho názvem: sporné s cílem, nic samo — naměřeno: '
+    || pg_temp.navrh(:'firma_c', 'ico:55555551') || ' / ' || pg_temp.dod(:'cp2'),
+  pg_temp.navrh(:'firma_c', 'ico:55555551') = '1/12000/{}/sporne/cizi/Krok116C Pekař'
+  and pg_temp.dod(:'cp2') = '-/-'
+  and pg_temp.dod(:'cp1') = :'kc_pek' || '/' || :'sc_pek');
 reset role;
 select set_config('test.user_id', '', false);
 
