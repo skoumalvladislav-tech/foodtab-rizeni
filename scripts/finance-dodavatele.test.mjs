@@ -1,0 +1,402 @@
+#!/usr/bin/env node
+/**
+ * Registr dodavatelů (Finance Fáze 0, krok 6) — lib/dodavatel-registr.ts,
+ * filtr dodavatel_id (lib/faktury-filtry.ts) a to, že je obrazovky Faktur
+ * doopravdy používají.
+ *
+ * Pusť `node scripts/finance-dodavatele.test.mjs`.
+ *
+ * Nejcennější kontroly:
+ *   1. Skupina návrhu (IČO s kontrolní číslicí, ne IČO firmy, jinak
+ *      normalizovaný název) dává v TS totéž co databáze — na příkladech,
+ *      které leží JEDNOU ve scénáři krok116 (PRIKLADY_SKUPIN; databáze je
+ *      ověří v PGlite/CI, tady TS).
+ *   2. Karty dodavatelů: podle registru, jinak podle textu; měny se nikdy
+ *      nesčítají; duplicity, upomínky, „Ke schválení" a „Odmítnuto" mimo
+ *      součet; období podle započtených faktur; žádná faktura se neztratí.
+ *   3. Návrhy: sporné IČO a cizí název nic nepředvybírají.
+ *   4. Migrace a obrazovky: spoušť, která rozhoduje podle role, je
+ *      invoker; zápis jen přes RPC; přístup prvním řádkem; odkaz do
+ *      registru NENÍ v SLOUPCE_FAKTURY (appka může předběhnout migraci).
+ *
+ * Databázovou stranu (RLS, granty, spouště, RPC, sloučení a návrat)
+ * zkouší supabase/tests/krok116_scenar.sql.
+ */
+
+import { existsSync, readFileSync } from 'node:fs'
+
+const R = await import('../lib/dodavatel-registr.ts')
+const { STAV_KE_SCHVALENI, STAV_ODMITNUTO } = await import('../lib/faktury-types.ts')
+const { dodavatelIdZAdresy, pouzitFiltry } = await import('../lib/faktury-filtry.ts')
+const { SLOUPCE_FAKTURY } = await import('../lib/faktury-sloupce.ts')
+
+let chyb = 0
+/** Kontrola s pevným jménem; výjimka v ní je selhání TÉTO kontroly, ne konec běhu. */
+const ok = (popis, podminka) => {
+  let vysledek = false
+  let duvod = ''
+  try {
+    vysledek = typeof podminka === 'function' ? Boolean(podminka()) : Boolean(podminka)
+  } catch (e) {
+    duvod = ` — výjimka: ${e?.message ?? e}`
+  }
+  if (!vysledek) chyb++
+  console.log(`  ${vysledek ? 'OK   ' : 'CHYBA'} ${popis}${duvod}`)
+}
+const cist = (cesta) => readFileSync(cesta, 'utf8').split('\r\n').join('\n')
+/** Chybějící soubor = prázdný text: kontroly nad ním spadnou jménem, běh pokračuje. */
+const cistJestli = (cesta) => (existsSync(cesta) ? cist(cesta) : '')
+const bezKomentaru = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
+const bezSqlKomentaru = (s) => s.replace(/--.*$/gm, '')
+
+const MIGRACE = cist('supabase/migrations/20261124100000_registr_dodavatelu.sql')
+const MIGRACE_KOD = bezSqlKomentaru(MIGRACE)
+const SCENAR = cist('supabase/tests/krok116_scenar.sql')
+
+/* --- 1. Skupiny: tytéž příklady jako databáze -------------------------------- */
+
+console.log('\n== Skupina návrhu: TS = databáze na sdílených příkladech ==')
+const HODNOTA = String.raw`(null|'(?:[^']|'')*')`
+const zHodnoty = (h) => (h === 'null' ? null : h.slice(1, -1).replace(/''/g, "'"))
+const PRIKLADY = (() => {
+  const zacatek = SCENAR.indexOf('-- PRIKLADY_SKUPIN_ZACATEK')
+  const konec = SCENAR.indexOf('-- PRIKLADY_SKUPIN_KONEC')
+  if (zacatek < 0 || konec < zacatek) return []
+  const radek = new RegExp(String.raw`^\s*\(\s*${HODNOTA}\s*,\s*${HODNOTA}\s*,\s*${HODNOTA}\s*,\s*${HODNOTA}\s*\)`, 'gm')
+  return [...SCENAR.slice(zacatek, konec).matchAll(radek)]
+    .map((m) => ({ vlastni: zHodnoty(m[1]), ico: zHodnoty(m[2]), nazev: zHodnoty(m[3]), skupina: zHodnoty(m[4]) }))
+})()
+{
+  const podleIco = PRIKLADY.filter((p) => p.skupina?.startsWith('ico:')).length
+  const podleNazvu = PRIKLADY.filter((p) => p.skupina?.startsWith('nazev:')).length
+  const zadna = PRIKLADY.filter((p) => p.skupina === null).length
+  ok(`příklady skupin ze scénáře: aspoň 15, podle IČO, podle názvu i žádná — naměřeno: ${PRIKLADY.length} / ${podleIco} / ${podleNazvu} / ${zadna}`,
+    PRIKLADY.length >= 15 && podleIco >= 4 && podleNazvu >= 4 && zadna >= 2)
+  const rozdily = PRIKLADY.filter((p) => R.skupinaRegistru(p.vlastni, p.ico, p.nazev) !== p.skupina)
+    .map((p) => `${JSON.stringify([p.vlastni, p.ico, p.nazev])} → ${R.skupinaRegistru(p.vlastni, p.ico, p.nazev)}`)
+  ok(`skupinaRegistru dává u každého příkladu totéž co app.registr_skupina — rozdíly: ${rozdily.join('; ') || 'žádné'}`,
+    PRIKLADY.length > 0 && rozdily.length === 0)
+  ok('IČO se špatnou kontrolní číslicí (12345678) → skupina podle názvu, ne podle IČO',
+    R.skupinaRegistru(null, '12345678', 'Makro') === 'nazev:makro')
+  ok('IČO vlastní firmy nikdy nedá skupinu podle IČO (ani zapsané s CZ a mezerami)',
+    R.skupinaRegistru('21249946', 'CZ 212 499 46', 'Omyl s.r.o.') === 'nazev:omyl'
+    && R.skupinaRegistru('21249946', '21249946', '') === null)
+  ok('bez vlastního IČO (firma ho nemá vyplněné) je stejné IČO běžná skupina podle IČO',
+    R.skupinaRegistru(null, '21249946', 'Omyl') === 'ico:21249946')
+
+  // Tvar skupiny: TS (jePlatnaSkupina) i CHECK v migraci přijmou každou
+  // skupinu z příkladů; odmítnou rozbité tvary.
+  const check = /skupina ~ '([^']+)'/.exec(MIGRACE)?.[1]
+  const reCheck = check ? new RegExp(check) : null
+  const skupiny = PRIKLADY.map((p) => p.skupina).filter(Boolean)
+  ok(`CHECK skupiny v migraci nalezen a přijme každou skupinu z příkladů — naměřeno: ${check ?? 'nenalezen'}`,
+    reCheck !== null && skupiny.length > 0 && skupiny.every((s) => reCheck.test(s)))
+  ok('jePlatnaSkupina přijme každou skupinu z příkladů', skupiny.length > 0 && skupiny.every((s) => R.jePlatnaSkupina(s)))
+  const spatne = ['ico:12345678', 'ico:1234567', 'ico:CZ12345679', 'nazev:', 'nazev:Pekárna', 'nazev:pekarna  novak', 'nazev: pekarna',
+    'nazev:' + 'a'.repeat(301), 'pekarna', '', null, undefined, 42]
+  const prosly = spatne.filter((s) => R.jePlatnaSkupina(s))
+  ok(`jePlatnaSkupina odmítne rozbité tvary (špatná číslice, krátké IČO, CZ, diakritika, dvojitá mezera, > 300 znaků, bez předpony) — prošly: ${prosly.map((s) => JSON.stringify(s)).join(', ') || 'žádné'}`,
+    prosly.length === 0)
+}
+
+/* --- 2. Názvy z formuláře (aliasy) ------------------------------------------- */
+
+console.log('\n== Vybrané názvy (aliasy) z formuláře ==')
+{
+  ok('opakování se sloučí, prázdný název (doklady bez názvu) zůstane',
+    JSON.stringify(R.vybraneNazvy(['pekarna novak', 'pekarna novak', ''])) === JSON.stringify(['pekarna novak', '']))
+  ok('nenormalizovaný název (diakritika, velká písmena, právní forma) → null',
+    R.vybraneNazvy(['Pekárna Novák']) === null && R.vybraneNazvy(['PEKARNA NOVAK']) === null
+    && R.vybraneNazvy(['pekarna novak sro']) === null && R.vybraneNazvy(['pekarna novak']) !== null)
+  ok('ne-text (podvržený formulář) → null', R.vybraneNazvy([42]) === null && R.vybraneNazvy([null]) === null)
+  ok(`nejvýš ${R.NAZVU_NAJEDNOU} názvů, alias nejvýš ${R.DELKA_ALIASU} znaků`,
+    R.vybraneNazvy(Array.from({ length: R.NAZVU_NAJEDNOU }, (_, i) => `n${i}`))?.length === R.NAZVU_NAJEDNOU
+    && R.vybraneNazvy(Array.from({ length: R.NAZVU_NAJEDNOU + 1 }, (_, i) => `n${i}`)) === null
+    && R.vybraneNazvy(['a'.repeat(R.DELKA_ALIASU)])?.length === 1
+    && R.vybraneNazvy(['a'.repeat(R.DELKA_ALIASU + 1)]) === null)
+  ok('meze odpovídají CHECK v migraci (500 názvů, alias 300 znaků)',
+    MIGRACE.includes('cardinality(nazvy) between 1 and 500') && MIGRACE.includes('char_length(alias) <= 300')
+    && R.NAZVU_NAJEDNOU === 500 && R.DELKA_ALIASU === 300)
+}
+
+/* --- 3. Karty dodavatelů ------------------------------------------------------ */
+
+console.log('\n== Karty dodavatelů: registr, měny, co se nepočítá, období ==')
+const faktura = (o) => ({
+  id: o.id, supplier: o.supplier ?? null, supplier_ico: o.ico ?? null, castka_haleru: o.halere ?? 0,
+  currency: o.mena ?? 'CZK', status: o.stav ?? 'Neuhrazeno', is_duplicate: o.duplicita ?? false,
+  received_at: o.prijato ?? '2026-03-10T10:00:00Z', needs_review: false, due_date: '2099-01-01',
+  supplier_id: o.dodavatel ?? null, is_archived: o.archiv ?? false,
+})
+{
+  ok('počítá se běžná faktura i doklad ke kontrole úhrady',
+    R.pocitaSeDoKarty({ status: 'Neuhrazeno', is_duplicate: false }) && R.pocitaSeDoKarty({ status: 'Ke kontrole úhrady', is_duplicate: false }))
+  const nepocita = [
+    ['duplicita', { status: 'Neuhrazeno', is_duplicate: true }],
+    ['archiv', { status: 'Neuhrazeno', is_duplicate: false, is_archived: true }],
+    ['Ke schválení', { status: STAV_KE_SCHVALENI, is_duplicate: false }],
+    ['Odmítnuto', { status: STAV_ODMITNUTO, is_duplicate: false }],
+    ['Duplicitní…', { status: 'Duplicitní faktura', is_duplicate: false }],
+    ['Upomínka', { status: 'Upomínka', is_duplicate: false }],
+    ['UPOMÍNKA velkými', { status: 'UPOMÍNKA k úhradě', is_duplicate: false }],
+  ].filter(([, f]) => R.pocitaSeDoKarty(f)).map(([n]) => n)
+  ok(`nepočítá se duplicita, archiv, Ke schválení, Odmítnuto, Duplicitní…, Upomínka — započteno omylem: ${nepocita.join(', ') || 'nic'}`,
+    nepocita.length === 0)
+
+  const A = '0a000000-0000-4000-8000-00000000000a'
+  const registr = new Map([[A, { id: A, nazev: 'Makro Cash & Carry', ico: '12345679' }]])
+  const faktury = [
+    faktura({ id: 'f1', supplier: 'Makro', dodavatel: A, halere: 10000, prijato: '2026-01-05T09:00:00Z' }),
+    faktura({ id: 'f2', supplier: 'MAKRO ČR s.r.o.', dodavatel: A, halere: 20000, prijato: '2026-02-01T09:00:00Z' }),
+    faktura({ id: 'f3', supplier: 'Makro', dodavatel: A, halere: 5000, mena: 'EUR', prijato: '2026-01-20T09:00:00Z' }),
+    faktura({ id: 'f4', supplier: 'Makro', dodavatel: A, halere: 99900, duplicita: true, prijato: '2025-12-01T09:00:00Z' }),
+    faktura({ id: 'f5', supplier: 'Makro', dodavatel: A, halere: 77700, stav: STAV_KE_SCHVALENI, prijato: '2026-04-01T09:00:00Z' }),
+    faktura({ id: 'f6', supplier: 'Makro', halere: 25000, ico: '12345679' }),
+    faktura({ id: 'f7', supplier: 'Pekárna', halere: 50000, mena: '' }),
+    faktura({ id: 'f8', supplier: null, halere: 1000 }),
+  ]
+  const karty = R.seskupitPodleDodavatele(faktury, registr)
+  const kA = karty.find((k) => k.klic === `id:${A}`)
+  const kMakroText = karty.find((k) => k.klic === 'text:Makro')
+  const kPekarna = karty.find((k) => k.klic === 'text:Pekárna')
+  ok(`dodavatel z registru = jedna karta přes různé zápisy názvu, jméno a IČO z registru — naměřeno: ${kA?.jmeno} / ${kA?.ico} / zápisů ${kA?.zapisuNazvu}`,
+    kA?.jmeno === 'Makro Cash & Carry' && kA?.ico === '12345679' && kA?.zapisuNazvu === 2 && kA?.dodavatelId === A)
+  ok(`faktura se stejným textem BEZ odkazu do registru je zvlášť (text se nesloučí sám) — naměřeno: ${kMakroText?.pocet}`,
+    kMakroText?.pocet === 1 && kMakroText?.dodavatelId === null && kMakroText?.ico === '12345679')
+  ok(`měny zvlášť, nikdy dohromady, CZK první — naměřeno: ${JSON.stringify(kA?.castky)}`,
+    JSON.stringify(kA?.castky) === JSON.stringify([{ mena: 'CZK', castkaHaleru: 30000 }, { mena: 'EUR', castkaHaleru: 5000 }]))
+  ok(`prázdná měna = CZK — naměřeno: ${JSON.stringify(kPekarna?.castky)}`,
+    JSON.stringify(kPekarna?.castky) === JSON.stringify([{ mena: 'CZK', castkaHaleru: 50000 }]))
+  ok(`duplicita a Ke schválení mimo součet i počet, ale spočítané jako vynechané — naměřeno: ${kA?.pocet} / ${kA?.vynechano}`,
+    kA?.pocet === 3 && kA?.vynechano === 2)
+  ok(`období jen ze započtených faktur (starší duplicita ani pozdější Ke schválení ho nenatáhnou) — naměřeno: ${kA?.od} – ${kA?.do}`,
+    kA?.od === '2026-01-05T09:00:00Z' && kA?.do === '2026-02-01T09:00:00Z')
+  ok('faktura bez názvu i bez odkazu do registru kartu nemá', !karty.some((k) => k.klic.includes('null')) && karty.length === 3)
+  const vsechnyS = faktury.filter((f) => R.klicKarty(f) !== null)
+  ok(`žádná faktura se neztratí: započtené + vynechané = faktury s dodavatelem — naměřeno: ${karty.reduce((s, k) => s + k.pocet + k.vynechano, 0)} z ${vsechnyS.length}`,
+    karty.reduce((s, k) => s + k.pocet + k.vynechano, 0) === vsechnyS.length)
+  const czkZapoctene = faktury.filter((f) => R.klicKarty(f) && R.pocitaSeDoKarty(f) && R.menaFaktury(f.currency) === 'CZK')
+    .reduce((s, f) => s + f.castka_haleru, 0)
+  ok(`součet CZK přes karty = součet CZK započtených faktur — naměřeno: ${karty.reduce((s, k) => s + R.castkaCzk(k.castky), 0)} z ${czkZapoctene}`,
+    karty.reduce((s, k) => s + R.castkaCzk(k.castky), 0) === czkZapoctene)
+  ok(`řazení podle součtu v CZK — naměřeno: ${karty.map((k) => k.klic).join(', ')}`,
+    karty[0]?.klic === 'text:Pekárna' && karty[1]?.klic === `id:${A}` && karty[2]?.klic === 'text:Makro')
+  const bezRegistru = R.seskupitPodleDodavatele(faktury, new Map()).find((k) => k.klic === `id:${A}`)
+  ok(`dodavatel z registru, kterého obrazovka nenačetla: jméno = nejčastější zápis, IČO z dokladu — naměřeno: ${bezRegistru?.jmeno} / ${bezRegistru?.ico}`,
+    bezRegistru?.jmeno === 'Makro' && bezRegistru?.ico === null)
+
+  ok('popis období: jeden den, rozsah, nic', R.popisObdobi('2026-01-05T09:00:00Z', '2026-01-05T20:00:00Z') === 'Přijato 5. 1. 2026'
+    && R.popisObdobi('2026-01-05T09:00:00Z', '2026-02-01T09:00:00Z') === 'Přijato 5. 1. 2026 – 1. 2. 2026'
+    && R.popisObdobi(null, null) === 'Žádná započtená faktura')
+  ok(`den přijetí v Praze, ne v UTC (31. 1. 23:30 UTC = 1. 2.) — naměřeno: ${R.denPrijeti('2026-01-31T23:30:00Z')}`,
+    R.denPrijeti('2026-01-31T23:30:00Z') === '1. 2. 2026')
+  ok('karta Podle dodavatele už nemá pevné „Od 1. 1. 2026" a popisek bere z popisObdobi',
+    !bezKomentaru(cistJestli('app/[rozsah]/finance/faktury/dodavatele/page.tsx')).includes('Od 1. 1. 2026')
+    && cistJestli('app/[rozsah]/finance/faktury/dodavatele/page.tsx').includes('popisObdobi(d.od, d.do)'))
+  const fmt = (c, m) => `${c} ${m}`
+  ok('částky textem: každá měna zvlášť, haléře na koruny, prázdné = 0 CZK',
+    R.castkyTextem([{ mena: 'CZK', castkaHaleru: 12345 }, { mena: 'EUR', castkaHaleru: 50 }], fmt) === '123.45 CZK · 0.5 EUR'
+    && R.castkyTextem([], fmt) === '0 CZK')
+  ok('odkaz karty: dodavatel z registru přes dodavatel_id, jinak přes text',
+    R.odkazNaFakturyDodavatele('firma', { dodavatelId: A, jmeno: 'X' }) === `/firma/finance/faktury/seznam?dodavatel_id=${A}`
+    && R.odkazNaFakturyDodavatele('firma', { dodavatelId: null, jmeno: 'A & B' }) === '/firma/finance/faktury/seznam?dodavatel=A%20%26%20B')
+}
+
+/* --- 4. Filtr dodavatel_id ---------------------------------------------------- */
+
+console.log('\n== Seznam a export: filtr dodavatel_id ==')
+{
+  const A = '0A000000-0000-4000-8000-00000000000A'
+  ok('dodavatelIdZAdresy: UUID projde (malými), cokoli jiného ne',
+    dodavatelIdZAdresy(A) === A.toLowerCase() && dodavatelIdZAdresy('abc') === undefined
+    && dodavatelIdZAdresy(`${A}' or 1=1`) === undefined && dodavatelIdZAdresy(null) === undefined && dodavatelIdZAdresy('') === undefined)
+  const volani = []
+  const dotaz = new Proxy({}, { get: (_, metoda) => (...arg) => { volani.push([metoda, ...arg]); return dotaz } })
+  pouzitFiltry(dotaz, { archiv: false, kontrola: false, hledat: '', duplicity: false, dodavatelId: A.toLowerCase() })
+  ok(`pouzitFiltry s dodavatelId volá eq(dodavatel_id, …) — naměřeno: ${JSON.stringify(volani.find((v) => v[1] === 'dodavatel_id'))}`,
+    volani.some((v) => v[0] === 'eq' && v[1] === 'dodavatel_id' && v[2] === A.toLowerCase()))
+  volani.length = 0
+  pouzitFiltry(dotaz, { archiv: false, kontrola: false, hledat: '', duplicity: false })
+  ok('bez dodavatelId se podle dodavatel_id nefiltruje', !volani.some((v) => v[1] === 'dodavatel_id'))
+  const seznam = bezKomentaru(cistJestli('app/[rozsah]/finance/faktury/seznam/page.tsx'))
+  const exportCsv = bezKomentaru(cistJestli('app/api/faktury/export/route.ts'))
+  ok('Seznam i CSV export berou dodavatel_id jen přes dodavatelIdZAdresy',
+    seznam.includes('dodavatelId: dodavatelIdZAdresy(sp.dodavatel_id)')
+    && exportCsv.includes("dodavatelId: dodavatelIdZAdresy(searchParams.get('dodavatel_id'))"))
+  ok('odkaz do registru NENÍ v SLOUPCE_FAKTURY (appka nasazená před migrací by jinak nenačetla žádnou fakturu)',
+    !SLOUPCE_FAKTURY.includes('dodavatel_id') && !SLOUPCE_FAKTURY.includes('dodavatel_slouceni'))
+  const db = cistJestli('lib/dodavatel-registr-db.ts')
+  ok('odkazy do registru se čtou zvlášť a chyba = null (karty podle textu), jen na serveru',
+    db.startsWith("import 'server-only'") && /fakturyFirmy\(p, 'id, dodavatel_id'\)/.test(db)
+    && (db.match(/return null/g) ?? []).length >= 3)
+}
+
+/* --- 5. Návrhy sloučení -------------------------------------------------------- */
+
+console.log('\n== Návrhy sloučení: co se předvybere a co se řekne nahlas ==')
+{
+  const radky = [
+    {
+      skupina: 'ico:12345679', ico: '12345679', kontakt_id: null, kontakt_nazev: null, pocet: 5, castka_czk: '9007199254740993',
+      jine_meny: { EUR: '500' }, ico_sporne: true, ico_vlastni: false,
+      nazvy: [
+        { alias: 'makro', nazev: 'Makro', pocet: 3, castka_czk: 100, znamy: false, jiny_dodavatel: null },
+        { alias: 'pekarna', nazev: 'Pekárna', pocet: 2, castka_czk: 50, znamy: false, jiny_dodavatel: 'Pekárna Novák' },
+      ],
+    },
+    { skupina: null, ico: null, kontakt_id: null, kontakt_nazev: null, pocet: 2, castka_czk: 10, jine_meny: {}, ico_sporne: false, ico_vlastni: false, nazvy: [] },
+    'smetí',
+    null,
+  ]
+  const navrhy = R.naNavrhy(radky)
+  ok(`řádky RPC → návrhy (bigint jako text, jiné měny, názvy), smetí přeskočeno — naměřeno: ${navrhy.length}`,
+    navrhy.length === 2 && navrhy[0].pocet === 5 && navrhy[0].jineMeny[0]?.mena === 'EUR' && navrhy[0].jineMeny[0]?.castkaHaleru === 500
+    && navrhy[0].nazvy.length === 2 && navrhy[1].skupina === null)
+  ok('sporné IČO: nic předvybrané', !R.predvybranyNazev({ icoSporne: true }, { jinyDodavatel: null }))
+  ok('název jiného dodavatele: nepředvybraný', !R.predvybranyNazev({ icoSporne: false }, { jinyDodavatel: 'Pekárna Novák' }))
+  ok('čistý návrh: předvybraný', R.predvybranyNazev({ icoSporne: false }, { jinyDodavatel: null }))
+  const u = R.upozorneniNavrhu(navrhy[0])
+  ok(`upozornění: sporné IČO s číslem IČO a cizí název — naměřeno: ${u.length}`,
+    u.length === 2 && u[0].includes('IČO 12345679') && u[1].includes('jinému dodavateli'))
+  ok('upozornění na IČO vlastní firmy', R.upozorneniNavrhu({ icoSporne: false, icoVlastni: true, ico: null, nazvy: [] }).some((x) => x.includes('IČO vaší firmy')))
+  ok('návrh jména: první neprázdný zápis, nejvýš 200 znaků',
+    R.navrhJmena({ nazvy: [{ nazev: '' }, { nazev: ' Makro ' }] }) === 'Makro'
+    && R.navrhJmena({ nazvy: [{ nazev: 'x'.repeat(250) }] }).length === R.DELKA_NAZVU_DODAVATELE)
+  const vychozi = new Map([['ico:12345679', 'kat-a'], ['nazev:pekarna', 'kat-b'], ['nazev:makro', 'kat-a']])
+  ok('výchozí kategorie kroku 5 podle klíče skupiny i názvů; různé = konflikt, nic se nepřebírá',
+    JSON.stringify(R.vychoziKategorieSkupiny({ skupina: 'ico:12345679', nazvy: [{ alias: 'makro' }] }, vychozi)) === JSON.stringify({ kategorie: 'kat-a', konflikt: false })
+    && JSON.stringify(R.vychoziKategorieSkupiny(navrhy[0], vychozi)) === JSON.stringify({ kategorie: null, konflikt: true })
+    && JSON.stringify(R.vychoziKategorieSkupiny({ skupina: 'nazev:nic', nazvy: [] }, vychozi)) === JSON.stringify({ kategorie: null, konflikt: false }))
+}
+
+/* --- 6. Migrace ---------------------------------------------------------------- */
+
+console.log('\n== Migrace: jen přidává, role rozhoduje invoker, zápis jen RPC ==')
+{
+  /** Tělo `create function <jmeno>(…) … $$;` */
+  const funkce = (jmeno) => {
+    const i = MIGRACE.indexOf(`create function ${jmeno}(`)
+    if (i < 0) return ''
+    const konec = MIGRACE.indexOf('$$;', MIGRACE.indexOf('$$', i) + 2)
+    return MIGRACE.slice(i, konec + 3)
+  }
+  const hlida = funkce('app.faktury_dodavatel_hlida')
+  ok('spoušť, která podle role nuluje odkaz do registru (faktury_dodavatel_hlida), je SECURITY INVOKER',
+    hlida.includes('security invoker') && !hlida.includes('security definer'))
+  const spouste = [...MIGRACE.matchAll(/create trigger (trg_faktury_dodavatel_[a-z_]+)\s+before insert on public\.faktury/g)].map((m) => m[1])
+  ok(`pořadí spouští při vložení: nejdřív hlídač, pak přiřazení podle názvu (abeceda) — naměřeno: ${spouste.join(', ')}`,
+    spouste.length === 2 && spouste.includes('trg_faktury_dodavatel_hlida') && spouste.includes('trg_faktury_dodavatel_registr')
+    && 'trg_faktury_dodavatel_hlida' < 'trg_faktury_dodavatel_registr')
+  const definer = [...MIGRACE_KOD.matchAll(/create function ([a-z_.]+)\([\s\S]*?language [a-z]+(?: (?:stable|volatile|immutable))? security definer( set search_path = '')?/g)]
+  ok(`každá SECURITY DEFINER funkce má set search_path = '' — bez: ${definer.filter((m) => !m[2]).map((m) => m[1]).join(', ') || 'žádná'} (z ${definer.length})`,
+    definer.length >= 6 && definer.every((m) => m[2]))
+  ok('žádné set_config(…, false) ani `set vlastni.parametr` (Supabase není superuživatel)',
+    !/set_config\([^;]*,\s*false\s*\)/.test(MIGRACE_KOD) && !/\bset\s+(?!search_path\b)[a-z_]+\.[a-z_]+\s*(=|to)\b/i.test(MIGRACE_KOD))
+  ok('nové tabulky: přihlášený a služba jen čtou (revoke all + grant select)',
+    ['dodavatel_slouceni', 'dodavatel_aliasy'].every((t) =>
+      MIGRACE_KOD.includes(`revoke all on public.${t} from anon, authenticated;`) && MIGRACE_KOD.includes(`grant select on public.${t} to authenticated;`)
+      && MIGRACE_KOD.includes(`revoke all on public.${t} from service_role;`) && !new RegExp(`grant (insert|update|delete|all)[^;]* on public\\.${t}`).test(MIGRACE_KOD)))
+  for (const rpc of ['smi_spravovat_dodavatele', 'navrhy_slouceni_dodavatelu', 'potvrdit_slouceni_dodavatelu', 'vratit_slouceni_dodavatelu']) {
+    ok(`RPC ${rpc}: veřejná obálka s grantem přihlášenému, funkce v app.* odebraná public i anon`,
+      MIGRACE_KOD.includes(`create function public.${rpc}(`)
+      && new RegExp(`grant execute on function public\\.${rpc}\\([^)]*\\) to authenticated;`).test(MIGRACE_KOD)
+      && new RegExp(`revoke all on function app\\.${rpc}\\([^)]*\\) from public, anon, authenticated, service_role;`).test(MIGRACE_KOD))
+  }
+  // Zkouška 11: k existujícím tabulkám žádný nový CHECK, NOT NULL bez
+  // výchozí hodnoty ani unikátní index nad existujícími sloupci — kromě
+  // povoleného částečného IČO dodavatele a unique (tenant_id, id).
+  const EXISTUJICI = 'faktury|transakce|platby_faktury|kontakty'
+  const altery = [...MIGRACE_KOD.matchAll(new RegExp(`alter table public\\.(${EXISTUJICI})\\b([^;]*);`, 'g'))].map((m) => `${m[1]}:${m[2].trim()}`)
+  const spatneAltery = altery.filter((a) => /\bcheck\b|not null|set default|unique(?! \(tenant_id, id\))|drop /i.test(a))
+  ok(`zkouška 11: úpravy existujících tabulek bez CHECK, NOT NULL, unique (mimo tenant_id, id) a drop — porušení: ${spatneAltery.join(' | ') || 'žádné'} (z ${altery.length})`,
+    altery.length >= 5 && spatneAltery.length === 0)
+  const unikatni = [...MIGRACE_KOD.matchAll(/create unique index (\w+)\s+on public\.(\w+)[^;]*;/g)]
+  const nepovolene = unikatni.filter((m) => new RegExp(`^(${EXISTUJICI})$`).test(m[2]) && m[1] !== 'kontakty_dodavatel_ico').map((m) => m[1])
+  const ico = unikatni.find((m) => m[1] === 'kontakty_dodavatel_ico')?.[0] ?? ''
+  ok(`unikátní index nad existující tabulkou jen kontakty_dodavatel_ico, a ten částečný (aktivní dodavatelé) — nepovolené: ${nepovolene.join(', ') || 'žádné'}`,
+    nepovolene.length === 0 && /where je_dodavatel and deleted_at is null/.test(ico) && ico.includes('app.dodavatel_normalizovat_ico(ico)'))
+  ok('nové sloupce faktur jsou nullable bez výchozí hodnoty (dodavatel_id, dodavatel_slouceni)',
+    /alter table public\.faktury add column dodavatel_id uuid;/.test(MIGRACE_KOD) && /alter table public\.faktury add column dodavatel_slouceni uuid;/.test(MIGRACE_KOD))
+  // Text dokladu se nepřepisuje a migrace nic hromadně nepřiřazuje: mimo
+  // těla funkcí žádný update/insert do faktur ani do aliasů.
+  const mimoFunkce = MIGRACE_KOD.replace(/\$\$[\s\S]*?\$\$/g, '')
+  ok('migrace hromadně nepřiřazuje: mimo těla funkcí žádný update faktur ani zápis aliasů či sloučení',
+    !/update public\.faktury/.test(mimoFunkce) && !/insert into public\.(dodavatel_aliasy|dodavatel_slouceni|kontakty)/.test(mimoFunkce))
+  ok('text dodavatele na faktuře se nikde nepřepisuje (žádné set dodavatel = / dodavatel_ico =)',
+    !/set\s+(dodavatel|dodavatel_ico)\s*=/.test(MIGRACE_KOD) && !/,\s*(dodavatel|dodavatel_ico)\s*=\s*[^=]/.test(MIGRACE_KOD.replace(/where[\s\S]*?;/g, ';')))
+  ok('žádné IBAN v migraci (do audit_log ani do registru se nedostane)', !/iban/i.test(MIGRACE_KOD))
+}
+
+/* --- 7. Obrazovky a akce -------------------------------------------------------- */
+
+console.log('\n== Obrazovky: přístup prvním řádkem, zápis jen RPC, seskupení z registru ==')
+{
+  const STRANKY = {
+    'app/[rozsah]/finance/faktury/dodavatele/page.tsx': 'faktury.read',
+    'app/[rozsah]/finance/faktury/dodavatele/navrhy/page.tsx': 'faktury.read',
+    'app/[rozsah]/finance/faktury/page.tsx': 'faktury.read',
+    'app/[rozsah]/finance/faktury/prehledy/page.tsx': 'faktury.read',
+  }
+  for (const [soubor, pravo] of Object.entries(STRANKY)) {
+    const z = bezKomentaru(cistJestli(soubor))
+    const funkce = z.slice(z.indexOf('export default async function'))
+    const telo = funkce.slice(funkce.indexOf(') {') + 3)
+    const prvni = telo.split('\n').map((s) => s.trim()).filter(Boolean)
+    const iPristup = telo.indexOf(`zkusPristup(tenantId, '${pravo}'`)
+    const iData = Math.min(...['.rpc(', '.from(', 'nactiFaktury(', 'pristupKFakturam('].map((x) => (telo.indexOf(x) < 0 ? Infinity : telo.indexOf(x))))
+    ok(`${soubor}: první řádek rozsah, druhý pobočka ven, pak zkusPristup('${pravo}') dřív než jakákoli data — naměřeno: ${JSON.stringify(prvni.slice(0, 2))}`,
+      z !== '' && prvni[0] === 'const { rozsah } = await params' && prvni[1] === 'if (!jeRozsahFirmy(rozsah)) return null'
+      && iPristup > 0 && iPristup < iData)
+  }
+  for (const soubor of ['app/[rozsah]/finance/faktury/dodavatele/page.tsx', 'app/[rozsah]/finance/faktury/page.tsx', 'app/[rozsah]/finance/faktury/prehledy/page.tsx']) {
+    const z = bezKomentaru(cistJestli(soubor))
+    ok(`${soubor}: dodavatelé ze seskupitPodleDodavatele nad odkazy do registru, žádné vlastní sčítání podle textu`,
+      z.includes('seskupitPodleDodavatele(') && z.includes('odkazyDoRegistru(') && z.includes('doplnitOdkazy(')
+      && !/\.(get|set)\(f\.supplier\b/.test(z))
+  }
+  const navrhy = bezKomentaru(cistJestli('app/[rozsah]/finance/faktury/dodavatele/navrhy/page.tsx'))
+  ok('Návrhy: data z RPC navrhy_slouceni_dodavatelu, tlačítka jen podle smi_spravovat_dodavatele',
+    navrhy.includes(".rpc('navrhy_slouceni_dodavatelu'") && navrhy.includes(".rpc('smi_spravovat_dodavatele'")
+    && navrhy.includes('const smi = smiDotaz.data === true') && navrhy.includes('{smi ? (\n                    <form action={potvrditSlouceni}'))
+  ok('Návrhy: zaškrtnutí z predvybranyNazev (sporné IČO nic), upozornění z upozorneniNavrhu, IČO firmy z upozorneniIcaFirmy',
+    navrhy.includes('defaultChecked={predvybranyNazev(n, x)}') && navrhy.includes('upozorneniNavrhu(n)')
+    && navrhy.includes('upozorneniIcaFirmy(') && navrhy.includes(".from('tenants').select('ico')"))
+  ok('Návrhy: potvrzená sloučení s tlačítkem Vrátit (vratitSlouceni)',
+    navrhy.includes('action={vratitSlouceni}') && navrhy.includes('<input type="hidden" name="slouceni" value={s.id} />'))
+  ok('Návrhy jsou dosažitelné: odkaz z Podle dodavatele i z Nákladů a exportu',
+    cistJestli('app/[rozsah]/finance/faktury/dodavatele/page.tsx').includes('/finance/faktury/dodavatele/navrhy`')
+    && cistJestli('app/[rozsah]/finance/faktury/prehledy/page.tsx').includes('/finance/faktury/dodavatele/navrhy`'))
+
+  const akce = bezKomentaru(cistJestli('app/[rozsah]/finance/faktury/dodavatele-akce.ts'))
+  const akceTela = akce.split(/\nexport async function /).slice(1)
+  ok(`akce: každá nejdřív ověří „Zadávat, schvalovat a mazat faktury" za celou firmu — naměřeno akcí: ${akceTela.length}`,
+    akceTela.length === 2 && akceTela.every((t) => t.slice(t.indexOf('{\n') + 2).split('\n').map((s) => s.trim()).filter(Boolean)[0] === 'const p = await pripravit()')
+    && akce.includes("zkusPristup(tenantId, 'faktury.manage', TENANT_SCOPE_SEGMENT)") && !akce.includes("formData.get('rozsah')"))
+  ok('akce: zápis jen přes RPC potvrdit/vratit, žádný přímý zápis do faktur, aliasů, sloučení ani Kontaktů',
+    akce.includes(".rpc('potvrdit_slouceni_dodavatelu'") && akce.includes(".rpc('vratit_slouceni_dodavatelu'")
+    && !/\.from\('(faktury|dodavatel_aliasy|dodavatel_slouceni|kontakty)'\)/.test(akce))
+  ok('akce: skupinu kontroluje jePlatnaSkupina, názvy vybraneNazvy, sloučení tvar UUID',
+    akce.includes('if (!jePlatnaSkupina(skupina)) chyba(') && akce.includes("vybraneNazvy(formData.getAll('nazev'))")
+    && akce.includes('if (!VZOR_UUID.test(slouceni)) chyba('))
+  ok('akce: česky jen hlášky databáze 42501 a 23514, jinak obecná', akce.includes("new Set(['42501', '23514'])"))
+
+  const kontakty = bezKomentaru(cistJestli('app/[rozsah]/finance/kontakty/akce.ts'))
+  ok('Kontakty: duplicitní IČO dodavatele a IČO vlastní firmy mají vlastní hlášku',
+    kontakty.includes("zprava.includes('kontakty_dodavatel_ico')") && kontakty.includes("zprava.startsWith('IČO vaší firmy')")
+    && MIGRACE.includes("raise exception 'IČO vaší firmy nejde zapsat jako IČO dodavatele.'"))
+  ok('Kontakty: komentář už netvrdí, že se historie Faktur sem nikdy nepřipojí',
+    !cistJestli('app/[rozsah]/finance/kontakty/page.tsx').includes('se sem nemigruje'))
+
+  // Práva se v textech pro uživatele jmenují jako v katalogu.
+  const SOUBORY = [
+    'app/[rozsah]/finance/faktury/dodavatele-akce.ts', 'app/[rozsah]/finance/faktury/dodavatele/navrhy/page.tsx',
+    'app/[rozsah]/finance/faktury/dodavatele/page.tsx', 'lib/dodavatel-registr.ts',
+  ]
+  const spatne = SOUBORY.filter((s) => /Spravovat finance|Správ[ayu] financí|Vidět finanční přehled|Spravovat faktury/.test(cistJestli(s)))
+  ok(`texty kroku jmenují práva jako katalog — se starým jménem: ${spatne.join(', ') || 'žádný'}`,
+    spatne.length === 0 && cistJestli('app/[rozsah]/finance/faktury/dodavatele-akce.ts').includes('„Zadávat, schvalovat a mazat faktury“')
+    && MIGRACE.includes('„Zadávat, schvalovat a mazat faktury"') && MIGRACE.includes('„Vidět přijaté faktury"'))
+}
+
+console.log(chyb === 0 ? '\nVŠECHNY KONTROLY PROŠLY' : `\nSELHALO: ${chyb}`)
+process.exit(chyb === 0 ? 0 : 1)
