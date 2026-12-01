@@ -308,6 +308,8 @@ const hNicSazby = vykresli({ ...RADEK, sazba_chybi: true, vydelano_haleru: 0, pl
 ma('jen bez sazby: Předpoklad „bez sazby“, místo čisté důvod sazba, ne „nic odpracovaného“',
   `${blok(hNicSazby, 'hruba')['Předpoklad za měsíc']} ${text(hNicSazby).includes('Bez hodinové sazby se hrubá ani čistá spočítat nedá')} ${/nic odpracovaného/.test(text(hNicSazby))}`,
   'bez sazby true false')
+ma('jen bez sazby: bez varování „Část dnů…“ (není to část, je to všechno)',
+  /Část dnů nebo směn je bez sazby/.test(text(hNicSazby)), false)
 const hPrazdny = vykresli({ ...RADEK, odpracovano_minut: 0, vydelano_haleru: 0, plan_minut: 0, plan_haleru: 0, plan_smen: 0 })
 ma('prázdný měsíc (bez hodin): „Zatím není z čeho počítat“, předpoklad 0 Kč',
   `${blok(hPrazdny, 'hruba')['Předpoklad za měsíc']} ${text(hPrazdny).includes('Zatím není z čeho počítat')}`, '0 Kč true')

@@ -187,7 +187,9 @@ export default function MzdovaKarta({
         </div>
       </div>
 
-      {bezSazby ? (
+      {/* Jen když sazba chybí u části: bez jediné sazby to řekne věta místo čisté
+          a řádky „bez sazby“ — „část“ by tam nebyla pravda (snímek 1. 12.). */}
+      {bezSazby && !jenBezSazby ? (
         <p className="ds-mk-varovani" role="note">
           Část dnů nebo směn je bez sazby — v součtech chybí, skutečně to bude víc.
         </p>
