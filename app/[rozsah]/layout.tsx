@@ -23,7 +23,7 @@ import CekajiciPozvanka, { nactiCekajici } from "@/app/cekajici-pozvanka";
 import CekaNaOpravneni from "./ceka-na-opravneni";
 import type { Cekajici } from "@/lib/ceka-na-opravneni";
 import ZivaAktualizace from "@/components/shell/ZivaAktualizace";
-import { NAZVY_MODULU, polozkyNastaveni, polozkyModulu } from "./nabidka";
+import { NAZVY_MODULU, polozkyNastaveni, polozkyModulu, zkratkaZaloh } from "./nabidka";
 import AppShell, { type ModulProp, type PolozkaProp, type UpozorneniProp } from "@/components/shell/AppShell";
 import type { RozsahProp } from "./prepinac-rozsahu";
 
@@ -142,6 +142,13 @@ export default async function RozsahLayout({
   // i ty jen pro firmu — otevřené přímou adresou jinak svítil Přehled
   // a přepnutí na Celou firmu vedlo tam místo zpět na Kontakty.
   const polozkyKPoznani = naFirme ? undefined : naProp(true);
+
+  // Spodní lišta: kdo smí vyplácet zálohy, má v ní Zálohy místo
+  // Zaměstnanců (1. 12. 2026, lib/spodni-lista.ts). Jen kreslení.
+  const zkratka = zkratkaZaloh(ctx);
+  const zalohyDoListy: PolozkaProp | null = zkratka
+    ? { segment: zkratka.segment, nazev: zkratka.nazev, kratky: zkratka.kratky, ikona: zkratka.ikona, hotovo: zkratka.hotovo, modul: zkratka.modul }
+    : null;
 
   /*
     ŘADA MODULŮ JEN VEDENÍ.
@@ -343,6 +350,7 @@ export default async function RozsahLayout({
       moduly={moduly}
       polozky={polozky}
       polozkyKPoznani={polozkyKPoznani}
+      zkratkaZaloh={zalohyDoListy}
       nastaveni={nastaveni}
       cilNastaveni={cilNastaveni}
       nazvyModulu={NAZVY_MODULU}

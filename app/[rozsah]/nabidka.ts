@@ -78,6 +78,10 @@ export type IkonaKlic =
   | 'rezervace'
   // Tisk přehledu akcí a rezervací (kalendář Rezervací, Rozpis směn).
   | 'tisk'
+  // Píchnout příchod a odchod — zvýrazněné první tlačítko spodní lišty
+  // (1. 12. 2026, lib/spodni-lista.ts). Šipka do dveří, ať se neplete
+  // s hodinami u Dnes.
+  | 'pichacka'
 
 export type Polozka = {
   /** Segment za rozsahem: /<rozsah>/<segment> */
@@ -381,6 +385,40 @@ export const NASTAVENI: Polozka[] = [
   { segment: 'nastaveni/zarizeni', nazev: 'Zařízení', kratky: 'Zařízení', modul: 'provoz', pravo: 'settings.manage', hotovo: true, ikona: 'kolo' },
   { segment: 'nastaveni/moduly', nazev: 'Moduly', kratky: 'Moduly', modul: 'provoz', pravo: 'settings.manage', hotovo: false, ikona: 'kolo' },
 ]
+
+/**
+ * ZÁLOHY DO SPODNÍ LIŠTY (1. 12. 2026).
+ *
+ * Majitel: „pro ty, co mají právo vydávat zálohy, aby dole v liště na
+ * mobilu byl název vyplatit zálohy nebo jen zálohy. To bych vyměnil za
+ * název zaměstnanci." Kdo smí zálohy vyplácet, má v liště místo
+ * Zaměstnanců tuhle zkratku (skládá lib/spodni-lista.ts).
+ *
+ * NENÍ v NABIDKA schválně: v levém sloupci i ve „Více" jsou Zálohy
+ * záložkou Zaměstnanců a vlastní položka by tam byla podruhé (a na
+ * /dochazka/zalohy by v levém sloupci svítila místo Zaměstnanců).
+ *
+ * „Zálohy", ne „Vyplatit zálohy": v pětině šířky telefonu se delší
+ * název ořízne (majitel připustil obojí).
+ */
+export const ZKRATKA_ZALOH: Polozka = {
+  segment: 'dochazka/zalohy',
+  nazev: 'Vyplatit zálohy',
+  kratky: 'Zálohy',
+  modul: 'provoz',
+  pravo: 'advances.manage',
+  hotovo: true,
+  ikona: 'mince',
+}
+
+/**
+ * Zkratka Zálohy pro tohohle člověka, nebo `null`. Stejné pravidlo jako
+ * u ostatních položek (modul zapnutý, právo) — jen kreslení, obrazovka
+ * Záloh si právo kontroluje sama.
+ */
+export function zkratkaZaloh(ctx: Context): Polozka | null {
+  return isModuleActive(ctx, ZKRATKA_ZALOH.modul) && smiVidet(ctx, ZKRATKA_ZALOH) ? ZKRATKA_ZALOH : null
+}
 
 /** Názvy modulů, když je databáze nedodá. */
 export const NAZVY_MODULU: Record<ModuleKey, string> = {
