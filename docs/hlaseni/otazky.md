@@ -2257,6 +2257,14 @@ počítají do celkových nákladů, stejně jako zálohy zaměstnanců.
 
 ## 296. Kdo s právem „úkoly v Choice“ vidí kontakt hosta
 
+> **ROZHODNUTÍ ŠÉFÍKA (1. 12.): „296 a 297 ano."** Čteno jako „ano, tak
+> jak je“ (stejně jako „292 ano“). Kdo má právo „Dostávat úkoly změnit
+> rezervaci v Choice“, vidí na stránce úkolu nový telefon nebo e-mail
+> hosta, když se právě ten mění. Právo zůstává **neoznačené jako
+> citlivé**. Dnes ho mají zařazení Číšník/servírka a Majitel/ka,
+> Obsluha brig. ne (zaškrtnuto 30. 11.). Push na zamčené obrazovce dál
+> jméno ani kontakt nenese.
+
 **Vzniklo:** 30. 11. 2026, změna rezervace v Choice rukama obsluhy
 (`docs/rezervace-choice.md`, „Když se má změnit rezervace v Choice“).
 
@@ -2278,6 +2286,12 @@ počítají do celkových nákladů, stejně jako zálohy zaměstnanců.
   migrace.
 
 ## 297. Úkol v Choice k rezervaci, jejíž den už proběhl
+
+> **ROZHODNUTÍ ŠÉFÍKA (1. 12.): „296 a 297 ano."** Zůstává, jak je: úkol
+> k rezervaci, jejíž den už proběhl, se nikomu nepošle. Ten, který už
+> odešel, zůstává otevřený, dokud ho někdo nepotvrdí „Hotovo v Choice“
+> nebo neodvolá — nic se neuzavírá samo podle kalendáře. Stav
+> „propadlo“ ani úloha v plánovači nevznikají.
 
 **Vzniklo:** 30. 11. 2026, tamtéž.
 
