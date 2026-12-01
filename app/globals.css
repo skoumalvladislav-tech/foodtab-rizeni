@@ -784,6 +784,23 @@ a.ft-kebab-polozka:hover { background: var(--sunken); }
                                max-width: 100%; }
   .ft-mob-bottom .ft-i { width: 20px; height: 20px; }
 
+  /* Píchnout (1. 12. 2026): první a zvýrazněné, ale ve STEJNÉM slotu
+     — kulatý mosazný podklad pod ikonou místo tlačítka navíc, takže
+     na úzkém telefonu nic nevypadne z lišty. Dotykový cíl je celý
+     sloupec jako u ostatních. Mosaz-sv s mosaz-ink je plocha tlačítka
+     (zadání, oddíl 9: 3:1 stačí; ink na ní má přes 8:1). */
+  .ft-mob-bottom a.ft-mob-pichnout { color: var(--ink); font-weight: 600; }
+  .ft-mob-bottom a.ft-mob-pichnout.on { color: var(--mosaz); }
+  .ft-mob-pichnout-kruh {
+    display: grid; place-items: center; width: 34px; height: 34px;
+    border-radius: 50%; background: var(--mosaz-sv); color: var(--mosaz-ink);
+    font-style: normal;
+  }
+  .ft-mob-pichnout.on .ft-mob-pichnout-kruh {
+    box-shadow: 0 0 0 2px var(--card), 0 0 0 4px var(--mosaz);
+  }
+  .ft-mob-bottom .ft-mob-pichnout-kruh .ft-i { width: 20px; height: 20px; }
+
   /* Dotykové cíle v liště nahoře taky nejméně 44 px. */
   .ft-ikona { width: 44px; height: 44px; }
 }

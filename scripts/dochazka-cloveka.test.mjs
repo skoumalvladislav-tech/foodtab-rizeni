@@ -577,7 +577,18 @@ const Stranka = await nactiKomponentu('app/[rozsah]/dochazka/clovek/[id]/page.ts
 ])
 
 const ID = '11111111-2222-4333-8444-555555555555'
-const POBOCKA = { level: 'branch', branchId: 'B1', branchName: 'Černá Perla', branchSlug: 'cerna-perla' }
+/**
+ * Osobní karta (1. 12. 2026), jak ji vrací public.mzdova_karta cizímu
+ * s payroll.read: DPP, 19 h 21 min + 8 h v Rozpisu, 2 600 + 960 Kč,
+ * zálohy 500 Kč. Předpoklad 3 560 Kč (pod limitem DPP → bez pojištění).
+ */
+const KARTA = [{
+  employee_id: ID, vlastni: false, uvazek: 'dpp',
+  odpracovano_minut: 1161, vydelano_haleru: 260000, sazba_chybi: true,
+  plan_minut: 480, plan_haleru: 96000, plan_sazba_chybi: false, plan_smen: 1,
+  zalohy_haleru: 50000, zobrazeni: 'odecitat',
+}]
+const POBOCKA ={ level: 'branch', branchId: 'B1', branchName: 'Černá Perla', branchSlug: 'cerna-perla' }
 const CTX = {
   jeMajitel: false,
   branches: [{ id: 'B1', name: 'Černá Perla' }, { id: 'B2', name: 'Bernard' }],
@@ -592,6 +603,7 @@ async function stranka({
   hledani = {},
   den = '2026-09-26',
   clovek = [{ full_name: 'Karel Novák', branch_id: 'B1', je_sam: false }],
+  karta = { data: KARTA, error: null },
   odpoved = null,
 } = {}) {
   globalThis.__s = {
@@ -615,7 +627,9 @@ async function stranka({
                   ],
                   error: null,
                 }
-              : { data: null, error: { code: 'X', message: 'neznámá funkce ' + jmeno } }),
+              : jmeno === 'mzdova_karta'
+                ? karta
+                : { data: null, error: { code: 'X', message: 'neznámá funkce ' + jmeno } }),
   }
   let vystup = ''
   let chyba = null
@@ -658,6 +672,8 @@ ma('jeden h1 = jméno člověka', (ok.html.match(/<h1>/g) ?? []).length === 1 &&
 ma('provozní den z pobočky z adresy', JSON.stringify(ok.volani.find((v) => v[0] === 'provozniDen')), '["provozniDen","B1"]')
 ma('peníze: payroll.read na DOMOVSKÉ pobočce člověka', JSON.stringify(ok.prava.find((p) => p[1] === 'payroll.read')), '["hasAccess","payroll.read","B1"]')
 ma('bez payroll.read se na peníze neptá', ok.rpc.some((r) => r[1] === 'vydelek_cloveka_po_dnech'), false)
+ma('… ani na osobní kartu (a karta tam není)',
+  `${ok.rpc.some((r) => r[1] === 'mzdova_karta')} / ${ok.html.includes('data-karta="mesic-v-cislech"')}`, 'false / false')
 ma('… a Kč na stránce nejsou', ok.html.includes('Kč'), false)
 ma('správa se zjišťuje po pobočkách', ok.prava.filter((p) => p[1] === 'attendance.manage').map((p) => p[2]).join(','), 'B1,B2')
 ma('bez správy nic k úpravě ani „Zapsat úsek"', /Zapsat úsek/.test(ok.html), false)
@@ -668,9 +684,40 @@ const majitel = await stranka({
 })
 ma('člověk bez pobočky (majitel): payroll.read na firmě (null)', JSON.stringify(majitel.prava.find((p) => p[1] === 'payroll.read')), '["hasAccess","payroll.read",null]')
 ma('s payroll.read: peníze po dnech se stejnými parametry', JSON.stringify(majitel.rpc.find((r) => r[1] === 'vydelek_cloveka_po_dnech')?.[2]), JSON.stringify({ p_tenant: 't1', p_employee: ID, p_mesic: '2026-09-01' }))
-ma('… a „Vyděláno" se ukáže', text(majitel.html).includes('Vyděláno'), true)
+// Jen nadpis karty Vyděláno (h2): slovo „Vyděláno“ má i osobní karta
+// (řádek v dl), s ním by kontrola prošla i bez karty Vyděláno.
+ma('… a karta „Vyděláno" se ukáže', /Vyděláno<\/h2>/.test(majitel.html), true)
+ma('s payroll.read: osobní karta s firmou, měsícem a TÍMHLE člověkem',
+  JSON.stringify(majitel.rpc.find((r) => r[1] === 'mzdova_karta')?.[2]), JSON.stringify({ p_tenant: 't1', p_mesic: '2026-09-01', p_employee: ID }))
+ma('… a karta „Září 2026 v číslech“ je na stránce s čísly z databáze (předpoklad 3 560 Kč)',
+  `${text(majitel.html).includes('Září 2026 v číslech')} / ${/Předpoklad za měsíc\s*3\s560\sKč/.test(text(majitel.html))}`, 'true / true')
+const kartaNenasazena = await stranka({
+  clovek: [{ full_name: 'Majitel', branch_id: null, je_sam: false }],
+  pravo: () => true,
+  karta: { data: null, error: { code: 'PGRST202', message: 'Could not find the function' } },
+})
+ma('nenasazená karta: stránka bez karty, nic nespadlo',
+  `${kartaNenasazena.chyba} / ${/Vyděláno<\/h2>/.test(kartaNenasazena.html)} / ${kartaNenasazena.html.includes('data-karta="mesic-v-cislech"')}`,
+  'null / true / false')
+const kartaPorucha = await stranka({
+  clovek: [{ full_name: 'Majitel', branch_id: null, je_sam: false }],
+  pravo: () => true,
+  karta: { data: null, error: { code: '42501', message: 'permission denied' } },
+})
+ma('jiná chyba karty se NEZAMETE — spadne', kartaPorucha.chyba instanceof Error && /osobní karta/.test(kartaPorucha.chyba.message), true)
 ma('den bez sazby z databáze: „bez sazby", ne 0 Kč', text(kartaDne(majitel.html, '2026-09-25') ?? '').includes('bez sazby'), true)
-ma('… a na celé stránce žádné „0 Kč"', nulaKorun(majitel.html), false)
+/*
+  Rozsah zúžený 1. 12. 2026: osobní karta „Měsíc v číslech“ ukazuje
+  skutečné nuly („Pojištění 0 Kč — pod limitem se neplatí“ u DPP). Tahle
+  kontrola hlídá dny a součty BEZ SAZBY, ne kartu — ta má svoje kontroly
+  ve scripts/mzdova-karta.test.mjs. Karta (jeden <section> bez vnořených)
+  se vyřízne a vedle je kontrola, že výřez opravdu proběhl.
+*/
+const bezOsobniKarty = majitel.html.replace(/<section[^>]*data-karta="mesic-v-cislech"[^>]*>[\s\S]*?<\/section>/, '')
+ma('výřez osobní karty proběhl (karta byla, po výřezu není, karta Vyděláno zůstala)',
+  `${majitel.html.includes('data-karta="mesic-v-cislech"')} / ${bezOsobniKarty.includes('data-karta="mesic-v-cislech"')} / ${/Vyděláno<\/h2>/.test(bezOsobniKarty)}`,
+  'true / false / true')
+ma('… a na celé stránce (mimo osobní kartu) žádné „0 Kč"', nulaKorun(bezOsobniKarty), false)
 ma('se správou: „Zapsat úsek"', text(majitel.html).includes('Zapsat úsek'), true)
 
 const vedouciSam = await stranka({ clovek: [{ full_name: 'Vedoucí', branch_id: 'B1', je_sam: true }], pravo: (p) => p === 'attendance.manage' })
@@ -728,6 +775,11 @@ ma('dochazka_clovek: parametry i sloupce', `${serazeno(Object.keys(ok.rpc.find((
 const hPenize = hlavicka('vydelek_cloveka_po_dnech')
 ma('vydelek_cloveka_po_dnech: parametry', serazeno(Object.keys(majitel.rpc.find((r) => r[1] === 'vydelek_cloveka_po_dnech')?.[2] ?? {})), serazeno(hPenize.parametry))
 ma('vydelek_cloveka_po_dnech: sloupce, které stránka čte', hPenize.sloupce.join(','), 'den,minut,sazba,haleru')
+// Osobní karta (migrace 20261204100000).
+const hK = fs.readFileSync(new URL('supabase/migrations/20261204100000_mzdova_karta.sql', KOREN), 'utf8')
+  .match(/create function public\.mzdova_karta\(([^)]*)\)\s*returns table \(([^)]*)\)/)
+ma('mzdova_karta: stránka posílá právě parametry funkce', serazeno(Object.keys(majitel.rpc.find((r) => r[1] === 'mzdova_karta')?.[2] ?? {})), serazeno(jmena(hK?.[1] ?? '')))
+ma('podstrčená karta má právě sloupce funkce', serazeno(Object.keys(KARTA[0])), serazeno(jmena(hK?.[2] ?? '')))
 
 /* ======================================================================
    4. SERVEROVÉ AKCE

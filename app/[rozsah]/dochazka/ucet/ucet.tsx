@@ -87,6 +87,7 @@ export default function UcetZamestnance({
   obdobi,
   predchozi,
   nasledujici,
+  karta,
 }: {
   rezim: RezimUctu;
   radky: RadekUctu[];
@@ -101,6 +102,12 @@ export default function UcetZamestnance({
   /** Odkazy přepínače měsíců. `nasledujici` prázdné = dál se nejde. */
   predchozi: { href: string; mesic: string };
   nasledujici: { href: string; mesic: string } | null;
+  /**
+   * Osobní karta „Měsíc v číslech“ (1. 12. 2026, ../karta.tsx) — jen ve
+   * Výdělku. Hotový uzel ze stránky: dotaz na ni má vlastní funkci
+   * v databázi a před jejím nasazením se karta nekreslí vůbec.
+   */
+  karta?: ReactNode;
 }) {
   const vsechny = [...radky].sort((a, b) => a.den.localeCompare(b.den));
   // Souhrn vždy ze VŠECH dnů: „zbývá“ je poslední průběžný zůstatek
@@ -180,7 +187,12 @@ export default function UcetZamestnance({
               : ""}
           </p>
         </section>
-      ) : (
+      ) : null}
+
+      {/* Karta i bez uzavřené docházky: plán z Rozpisu už může být. */}
+      {!schovano && dny.length === 0 && rezim === "vydelek" ? karta : null}
+
+      {schovano || dny.length === 0 ? null : (
         <>
           <div className="ds-kpi-mrizka">
             {rezim === "vydelek" ? (
@@ -241,6 +253,8 @@ export default function UcetZamestnance({
               </>
             )}
           </div>
+
+          {rezim === "vydelek" ? karta : null}
 
           <section className="ds-plocha ds-vy-dny">
             <PanelHlava ikona="kalendar" nadpis="Po dnech" />
