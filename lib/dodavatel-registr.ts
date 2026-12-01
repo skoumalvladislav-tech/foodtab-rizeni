@@ -18,6 +18,8 @@
 
 import { normalizovatIcoDodavatele, normalizovatNazevDodavatele } from './dodavatel-normalizace.ts'
 import { dniPoSplatnosti, jeNezaplacena, potrebujeKontrolu, STAV_KE_SCHVALENI, STAV_ODMITNUTO, type Faktura } from './faktury-types.ts'
+import { menaNeboCzk } from './finance-naklady-kategorie.ts'
+import { pocet } from './sklonovani.ts'
 
 export const MENA_ZAKLADNI = 'CZK'
 
@@ -122,10 +124,13 @@ export function klicKarty(f: Pick<FakturaKarty, 'supplier' | 'supplier_id'>): st
   return null
 }
 
-/** Měna pro součty: prázdná = CZK (živé tvary mají mena ''). */
+/**
+ * Měna pro součty: prázdná = CZK (živé tvary mají mena ''), velká písmena
+ * — jako app.mena_nebo_czk v návrzích sloučení, ať karta i návrh sečtou
+ * „czk" a „CZK" do jedné měny.
+ */
 export function menaFaktury(mena: string | null | undefined): string {
-  const m = (mena ?? '').trim()
-  return m === '' ? MENA_ZAKLADNI : m
+  return menaNeboCzk(mena)
 }
 
 /**
@@ -282,7 +287,11 @@ export type NazevNavrhu = {
   castkaCzk: number
   /** Název už patří cíli skupiny. */
   znamy: boolean
-  /** Název patří JINÉMU dodavateli (jeho jméno) — upozornění, nepředvybírá se. */
+  /**
+   * Název patří JINÉMU kontaktu — upozornění, nepředvybírá se. Jméno
+   * dodavatele; '' = kontakt, který už není dodavatel (jeho jméno databáze
+   * čtenáři Faktur neukáže).
+   */
   jinyDodavatel: string | null
 }
 
@@ -356,6 +365,11 @@ export function navrhJmena(navrh: Pick<NavrhSlouceni, 'nazvy'>): string {
   return (n?.nazev ?? '').trim().slice(0, DELKA_NAZVU_DODAVATELE)
 }
 
+/** „Jeden název patří", „3 názvy patří", „5 názvů patří". */
+function nazvyPatri(n: number): string {
+  return n === 1 ? 'Jeden název patří' : `${pocet(n, 'název', 'názvy', 'názvů')} patří`
+}
+
 /** Upozornění k návrhu (obrazovka je ukáže nahlas). */
 export function upozorneniNavrhu(navrh: Pick<NavrhSlouceni, 'icoSporne' | 'icoVlastni' | 'ico' | 'nazvy'>): string[] {
   const u: string[] = []
@@ -365,9 +379,13 @@ export function upozorneniNavrhu(navrh: Pick<NavrhSlouceni, 'icoSporne' | 'icoVl
   if (navrh.icoVlastni) {
     u.push('Na některých dokladech je IČO vaší firmy — dodavatel se pozná jen podle názvu, IČO se do registru nezapíše.')
   }
-  const cizi = navrh.nazvy.filter((n) => n.jinyDodavatel !== null)
+  const cizi = navrh.nazvy.filter((n) => n.jinyDodavatel !== null && n.jinyDodavatel !== '')
   if (cizi.length > 0) {
-    u.push(`${cizi.length === 1 ? 'Jeden název patří' : `${cizi.length} názvy patří`} jinému dodavateli — sloučí se jen faktury, jeho název zůstane u něj.`)
+    u.push(`${nazvyPatri(cizi.length)} jinému dodavateli — sloučí se jen faktury, jeho název zůstane u něj.`)
+  }
+  const nedodavatel = navrh.nazvy.filter((n) => n.jinyDodavatel === '')
+  if (nedodavatel.length > 0) {
+    u.push(`${nazvyPatri(nedodavatel.length)} kontaktu, který už není dodavatel — sloučí se jen faktury, název zůstane u toho kontaktu.`)
   }
   return u
 }

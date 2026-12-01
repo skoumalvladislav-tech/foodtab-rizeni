@@ -3,7 +3,7 @@ import { redirect } from 'next/navigation'
 
 import { getCurrentTenantId, zkusPristup } from '@/lib/firma'
 import { odkazNaPrihlaseni } from '@/lib/prihlaseni-adresa'
-import { pristupKFakturam } from '@/lib/faktury-pristup'
+import { pristupKFakturam, type PristupKFakturam } from '@/lib/faktury-pristup'
 import { formatCastku } from '@/lib/faktury-format'
 import { upozorneniIcaFirmy } from '@/lib/finance-kategorie-navrh'
 import {
@@ -19,6 +19,7 @@ import {
   type NavrhSlouceni,
 } from '@/lib/dodavatel-registr'
 import { dodavateleRegistru } from '@/lib/dodavatel-registr-db'
+import { pocet, prisudek } from '@/lib/sklonovani'
 import Sdeleni from '@/app/sdeleni'
 import Nadpis from '../../../../nadpis'
 import { jeRozsahFirmy } from '../../../jen-pro-firmu'
@@ -41,10 +42,18 @@ export const dynamic = 'force-dynamic'
  * stránka jen ukáže, co je u klíčů skupiny potvrzené.
  *
  * ROZHODNOUT (otázka 203): cíl sloučení vybírá databáze
- * (app.registr_cil_skupiny — dodavatel se stejným IČO, u názvu ten, komu
- * název patří); jinak vznikne nový dodavatel. Ručně vybrat existujícího
- * dodavatele z Kontaktů (třeba bez IČO) obrazovka neumí — kdyby to bylo
- * potřeba, přibude výběr a RPC dostane p_kontakt.
+ * (app.registr_cil_skupiny — dodavatel se stejným IČO, jinak ten, komu
+ * dvojici název + IČO dřív potvrdilo sloučení, u názvu ten, komu název
+ * patří); jinak vznikne nový dodavatel. U sporného IČO jde navržený cíl
+ * odmítnout a založit nového dodavatele (p_novy, otázka 207). Ručně vybrat
+ * jiného existujícího dodavatele z Kontaktů (třeba bez IČO) obrazovka
+ * neumí — kdyby to bylo potřeba, přibude výběr a RPC dostane p_kontakt.
+ *
+ * Potvrzená sloučení: platná (nevrácená) se načtou VŠECHNA po stránkách
+ * — kdyby se bralo posledních N včetně vrácených, starší platné sloučení
+ * by z obrazovky zmizelo a nešlo by vrátit. Ukáže se jich
+ * SLOUCENI_NA_STRANCE, zbytek po „Ukázat všechna". Vrácených jen
+ * posledních VRACENYCH.
  */
 
 const karta = {
@@ -69,8 +78,14 @@ const varovani = { fontSize: '12.5px', color: 'var(--mosaz)' } as const
 
 /** Kolik návrhů ukázat bez „Ukázat všechny". */
 const NAVRHU_NA_STRANCE = 50
+/** Kolik platných sloučení ukázat bez „Ukázat všechna". */
+const SLOUCENI_NA_STRANCE = 50
+/** Kolik posledních vrácených sloučení ukázat. */
+const VRACENYCH = 20
+const STRANKA = 1000
+const SLOUPCE_SLOUCENI = 'id, kontakt_id, kontakt_zalozen, skupina, nazvy, faktur, potvrzeno_kdy, vraceno_kdy'
 
-const faktur = (n: number) => `${n} ${n === 1 ? 'faktura' : n >= 2 && n <= 4 ? 'faktury' : 'faktur'}`
+const faktur = (n: number) => pocet(n, 'faktura', 'faktury', 'faktur')
 
 function castkyNavrhu(n: Pick<NavrhSlouceni, 'castkaCzk' | 'jineMeny'>): string {
   const castky: CastkaVMene[] = []
@@ -96,12 +111,36 @@ type Slouceni = {
   vraceno_kdy: string | null
 }
 
+type Otevrene = Extract<PristupKFakturam, { stav: 'ok' }>
+
+/** Všechna platná (nevrácená) sloučení firmy, po stránkách. null = nepodařilo se. */
+async function platnaSlouceni(p: Otevrene): Promise<Slouceni[] | null> {
+  const vysledek: Slouceni[] = []
+  for (let od = 0; ; od += STRANKA) {
+    const { data, error } = await p.supabase
+      .from('dodavatel_slouceni')
+      .select(SLOUPCE_SLOUCENI)
+      .eq('tenant_id', p.tenantId)
+      .is('vraceno_kdy', null)
+      .order('potvrzeno_kdy', { ascending: false })
+      .order('id', { ascending: true })
+      .range(od, od + STRANKA - 1)
+    if (error) {
+      console.error(error)
+      return null
+    }
+    vysledek.push(...((data ?? []) as Slouceni[]))
+    if (!data || data.length < STRANKA) break
+  }
+  return vysledek
+}
+
 export default async function NavrhySlouceni({
   params,
   searchParams,
 }: {
   params: Promise<{ rozsah: string }>
-  searchParams: Promise<{ vse?: string; chyba?: string; hotovo?: string }>
+  searchParams: Promise<{ vse?: string; slouceni?: string; chyba?: string; hotovo?: string }>
 }) {
   const { rozsah } = await params
   // Faktury pobočku nemají: na pobočce stránka nic nenačte (brána ve
@@ -121,18 +160,20 @@ export default async function NavrhySlouceni({
   if (p.stav !== 'ok') return null
 
   const sp = await searchParams
-  const [navrhyDotaz, smiDotaz, firmaDotaz, slouceniDotaz, vychoziDotaz, kategorieDotaz] = await Promise.all([
+  const [navrhyDotaz, smiDotaz, firmaDotaz, platna, vracenaDotaz, vychoziDotaz, kategorieDotaz] = await Promise.all([
     p.supabase.rpc('navrhy_slouceni_dodavatelu', { p_tenant: tenantId }),
     // Kdo slučuje, rozhoduje databáze (otázka 202) — tlačítka jen tomu,
     // komu to databáze dovolí; RPC to stejně ověří znovu.
     p.supabase.rpc('smi_spravovat_dodavatele', { p_tenant: tenantId }),
     p.supabase.from('tenants').select('ico').eq('id', tenantId).maybeSingle(),
+    platnaSlouceni(p),
     p.supabase
       .from('dodavatel_slouceni')
-      .select('id, kontakt_id, kontakt_zalozen, skupina, nazvy, faktur, potvrzeno_kdy, vraceno_kdy')
+      .select(SLOUPCE_SLOUCENI)
       .eq('tenant_id', tenantId)
-      .order('potvrzeno_kdy', { ascending: false })
-      .limit(100),
+      .not('vraceno_kdy', 'is', null)
+      .order('vraceno_kdy', { ascending: false })
+      .limit(VRACENYCH),
     p.supabase.from('dodavatel_kategorie').select('klic, kategorie').eq('tenant_id', tenantId),
     p.supabase.from('nakladove_kategorie').select('id, nazev, aktivni').eq('tenant_id', tenantId),
   ])
@@ -141,7 +182,7 @@ export default async function NavrhySlouceni({
     console.error(navrhyDotaz.error)
     return <Sdeleni nadpis="Návrhy se nepodařilo načíst">Zkuste stránku načíst znovu.</Sdeleni>
   }
-  if (slouceniDotaz.error) console.error(slouceniDotaz.error)
+  if (vracenaDotaz.error) console.error(vracenaDotaz.error)
   if (vychoziDotaz.error || kategorieDotaz.error) console.error(vychoziDotaz.error ?? kategorieDotaz.error)
 
   const smi = smiDotaz.data === true
@@ -159,11 +200,18 @@ export default async function NavrhySlouceni({
   const vychozi = new Map(((vychoziDotaz.data ?? []) as { klic: string; kategorie: string }[]).map((r) => [r.klic, r.kategorie]))
   const kategorie = new Map(((kategorieDotaz.data ?? []) as { id: string; nazev: string; aktivni: boolean }[]).map((k) => [k.id, k]))
 
-  const slouceni = (slouceniDotaz.data ?? []) as Slouceni[]
-  const platna = slouceni.filter((s) => s.vraceno_kdy === null)
-  const vracena = slouceni.filter((s) => s.vraceno_kdy !== null).slice(0, 20)
-  const dodavatele = await dodavateleRegistru(p, [...new Set(slouceni.map((s) => s.kontakt_id))])
+  const vsechnaSlouceni = sp.slouceni === 'vse'
+  const ukazanaPlatna = (platna ?? []).slice(0, vsechnaSlouceni ? undefined : SLOUCENI_NA_STRANCE)
+  const vracena = (vracenaDotaz.data ?? []) as Slouceni[]
+  const dodavatele = await dodavateleRegistru(p, [...new Set([...ukazanaPlatna, ...vracena].map((s) => s.kontakt_id))])
   const zaklad = `/${rozsah}/finance/faktury/dodavatele/navrhy`
+  const adresa = (vse: boolean, slouceniVse: boolean) => {
+    const q = new URLSearchParams()
+    if (vse) q.set('vse', '1')
+    if (slouceniVse) q.set('slouceni', 'vse')
+    const t = q.toString()
+    return t ? `${zaklad}?${t}` : zaklad
+  }
 
   return (
     <>
@@ -199,8 +247,8 @@ export default async function NavrhySlouceni({
           <Link href={`/${rozsah}/finance/faktury/dodavatele`}>← Podle dodavatele</Link>
           {navrhy.length > NAVRHU_NA_STRANCE
             ? (ukazatVse
-              ? <Link href={zaklad}>Jen {NAVRHU_NA_STRANCE} největších</Link>
-              : <Link href={`${zaklad}?vse=1`}>Ukázat všechny návrhy ({navrhy.length})</Link>)
+              ? <Link href={adresa(false, vsechnaSlouceni)}>Jen {NAVRHU_NA_STRANCE} největších</Link>
+              : <Link href={adresa(true, vsechnaSlouceni)}>Ukázat všechny návrhy ({navrhy.length})</Link>)
             : null}
         </div>
 
@@ -259,6 +307,7 @@ export default async function NavrhySlouceni({
                                   {` · ${faktur(x.pocet)}`}
                                   {x.znamy ? ' · název už tomuto dodavateli patří' : ''}
                                   {x.jinyDodavatel ? ` · název patří dodavateli „${x.jinyDodavatel}“` : ''}
+                                  {x.jinyDodavatel === '' ? ' · název patří kontaktu, který už není dodavatel' : ''}
                                 </span>
                               </span>
                             </label>
@@ -282,6 +331,22 @@ export default async function NavrhySlouceni({
                             : (n.kontaktId ? `Přiřadit ${faktur(n.pocet)} k „${n.kontaktNazev}“` : `Založit dodavatele a přiřadit ${faktur(n.pocet)}`)}
                         </button>
                       </div>
+                      {n.kontaktId && n.icoSporne ? (
+                        <details>
+                          <summary style={{ ...tlumene, cursor: 'pointer', minHeight: '44px', display: 'flex', alignItems: 'center' }}>
+                            {`Vybrané názvy nejsou „${n.kontaktNazev}“? Založit nového dodavatele`}
+                          </summary>
+                          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'end' }}>
+                            <label style={{ display: 'grid', gap: '4px', flex: '1 1 240px', maxWidth: '420px' }}>
+                              <span style={tlumene}>Název nového dodavatele v Kontaktech</span>
+                              <input type="text" name="nazev_noveho" defaultValue={navrhJmena({ nazvy: n.nazvy.filter((x) => !x.znamy) })} maxLength={200} style={pole} />
+                            </label>
+                            <button type="submit" name="novy" value="1" className="ft-tl ft-tl-male">
+                              Založit nového dodavatele a přiřadit vybrané
+                            </button>
+                          </div>
+                        </details>
+                      ) : null}
                     </form>
                   ) : null}
                 </li>
@@ -292,24 +357,24 @@ export default async function NavrhySlouceni({
 
         {bezSkupiny ? (
           <p style={{ margin: 0, ...tlumene }}>
-            {faktur(bezSkupiny.pocet)} nemá platné IČO ani čitelný název dodavatele — do registru se přiřadit nedají.
+            {`${faktur(bezSkupiny.pocet)} ${prisudek(bezSkupiny.pocet, 'nemá', 'nemají', 'nemá')} platné IČO ani čitelný název dodavatele — takové doklady se do registru přiřadit nedají.`}
           </p>
         ) : null}
 
         <section style={{ ...karta, display: 'grid', gap: '10px' }}>
           <h2 style={{ margin: 0, fontSize: '15px' }}>Potvrzená sloučení</h2>
-          {slouceniDotaz.error ? (
+          {platna === null ? (
             <p style={{ margin: 0, ...tlumene }}>Sloučení se nepodařilo načíst — zkuste stránku načíst znovu.</p>
           ) : platna.length === 0 ? (
             <p style={{ margin: 0, ...tlumene }}>Zatím žádné.</p>
           ) : (
             <ul style={{ margin: 0, padding: 0, listStyle: 'none', display: 'grid', gap: '8px' }}>
-              {platna.map((s) => (
+              {ukazanaPlatna.map((s) => (
                 <li key={s.id} style={{ display: 'flex', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap', alignItems: 'center', borderTop: '1px solid var(--line)', paddingTop: '8px' }}>
                   <div style={{ minWidth: 0, fontSize: '13.5px' }}>
                     <strong style={{ overflowWrap: 'anywhere' }}>{dodavatele.get(s.kontakt_id)?.nazev ?? 'Dodavatel z Kontaktů'}</strong>
                     <div style={tlumene}>
-                      {`${popisSkupiny(s.skupina)} · ${s.nazvy.length === 1 ? '1 název' : `${s.nazvy.length} názvy`} · při potvrzení ${faktur(s.faktur)} · ${denPrijeti(s.potvrzeno_kdy) ?? ''}`}
+                      {`${popisSkupiny(s.skupina)} · ${pocet(s.nazvy.length, 'název', 'názvy', 'názvů')} · při potvrzení ${faktur(s.faktur)} · ${denPrijeti(s.potvrzeno_kdy) ?? ''}`}
                       {s.kontakt_zalozen ? ' · dodavatele založilo sloučení' : ''}
                     </div>
                   </div>
@@ -323,9 +388,19 @@ export default async function NavrhySlouceni({
               ))}
             </ul>
           )}
+          {platna && platna.length > SLOUCENI_NA_STRANCE ? (
+            <div style={{ fontSize: '13px' }}>
+              {vsechnaSlouceni
+                ? <Link href={adresa(ukazatVse, false)}>Jen {SLOUCENI_NA_STRANCE} posledních</Link>
+                : <Link href={adresa(ukazatVse, true)}>Ukázat všechna potvrzená sloučení ({platna.length})</Link>}
+            </div>
+          ) : null}
+          {vracenaDotaz.error ? (
+            <p style={{ margin: 0, ...tlumene }}>Vrácená sloučení se nepodařilo načíst.</p>
+          ) : null}
           {vracena.length > 0 ? (
             <details>
-              <summary style={{ ...tlumene, cursor: 'pointer', minHeight: '44px', display: 'flex', alignItems: 'center' }}>Vrácená sloučení ({vracena.length})</summary>
+              <summary style={{ ...tlumene, cursor: 'pointer', minHeight: '44px', display: 'flex', alignItems: 'center' }}>{`Vrácená sloučení (${vracena.length === VRACENYCH ? `posledních ${VRACENYCH}` : vracena.length})`}</summary>
               <ul style={{ margin: 0, padding: 0, listStyle: 'none', display: 'grid', gap: '6px' }}>
                 {vracena.map((s) => (
                   <li key={s.id} style={tlumene}>

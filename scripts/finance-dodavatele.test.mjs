@@ -167,6 +167,15 @@ const faktura = (o) => ({
     JSON.stringify(kA?.castky) === JSON.stringify([{ mena: 'CZK', castkaHaleru: 30000 }, { mena: 'EUR', castkaHaleru: 5000 }]))
   ok(`prázdná měna = CZK — naměřeno: ${JSON.stringify(kPekarna?.castky)}`,
     JSON.stringify(kPekarna?.castky) === JSON.stringify([{ mena: 'CZK', castkaHaleru: 50000 }]))
+  ok(`měna jako app.mena_nebo_czk: malá písmena a mezery velkými, prázdná CZK — naměřeno: ${[R.menaFaktury('czk'), R.menaFaktury(' eur '), R.menaFaktury(''), R.menaFaktury(null)].join(' / ')}`,
+    R.menaFaktury('czk') === 'CZK' && R.menaFaktury(' eur ') === 'EUR' && R.menaFaktury('') === 'CZK' && R.menaFaktury(null) === 'CZK')
+  const kMalymi = R.seskupitPodleDodavatele([
+    faktura({ id: 'm1', supplier: 'Mlékárna', halere: 100, mena: 'czk' }),
+    faktura({ id: 'm2', supplier: 'Mlékárna', halere: 200, mena: 'CZK' }),
+    faktura({ id: 'm3', supplier: 'Mlékárna', halere: 300, mena: 'eur' }),
+  ], new Map()).find((k) => k.klic === 'text:Mlékárna')
+  ok(`karta sečte czk a CZK do jedné CZK a eur pod EUR — naměřeno: ${JSON.stringify(kMalymi?.castky)}`,
+    JSON.stringify(kMalymi?.castky) === JSON.stringify([{ mena: 'CZK', castkaHaleru: 300 }, { mena: 'EUR', castkaHaleru: 300 }]))
   ok(`duplicita a Ke schválení mimo součet i počet, ale spočítané jako vynechané — naměřeno: ${kA?.pocet} / ${kA?.vynechano}`,
     kA?.pocet === 3 && kA?.vynechano === 2)
   ok(`období jen ze započtených faktur (starší duplicita ani pozdější Ke schválení ho nenatáhnou) — naměřeno: ${kA?.od} – ${kA?.do}`,
@@ -259,6 +268,13 @@ console.log('\n== Návrhy sloučení: co se předvybere a co se řekne nahlas ==
   ok(`upozornění: sporné IČO s číslem IČO a cizí název — naměřeno: ${u.length}`,
     u.length === 2 && u[0].includes('IČO 12345679') && u[1].includes('jinému dodavateli'))
   ok('upozornění na IČO vlastní firmy', R.upozorneniNavrhu({ icoSporne: false, icoVlastni: true, ico: null, nazvy: [] }).some((x) => x.includes('IČO vaší firmy')))
+  ok('název kontaktu, který už není dodavatel: nepředvybraný', !R.predvybranyNazev({ icoSporne: false }, { jinyDodavatel: '' }))
+  const uNedodavatel = R.upozorneniNavrhu({ icoSporne: false, icoVlastni: false, ico: null, nazvy: [{ jinyDodavatel: '' }] })
+  ok(`upozornění: název kontaktu, který už není dodavatel, má vlastní text, ne jinému dodavateli — naměřeno: ${uNedodavatel.join(' | ')}`,
+    uNedodavatel.length === 1 && uNedodavatel[0].includes('kontaktu, který už není dodavatel') && !uNedodavatel[0].includes('jinému dodavateli'))
+  const cizich = (n) => R.upozorneniNavrhu({ icoSporne: false, icoVlastni: false, ico: null, nazvy: Array.from({ length: n }, () => ({ jinyDodavatel: 'Pekárna Novák' })) })[0] ?? ''
+  ok(`upozornění: počet cizích názvů skloňovaný, Jeden název, 2 názvy, 5 názvů — naměřeno: ${[1, 2, 5].map(cizich).map((t) => t.split(' jinému')[0]).join(' / ')}`,
+    cizich(1).startsWith('Jeden název patří') && cizich(2).startsWith('2 názvy patří') && cizich(5).startsWith('5 názvů patří'))
   ok('návrh jména: první neprázdný zápis, nejvýš 200 znaků',
     R.navrhJmena({ nazvy: [{ nazev: '' }, { nazev: ' Makro ' }] }) === 'Makro'
     && R.navrhJmena({ nazvy: [{ nazev: 'x'.repeat(250) }] }).length === R.DELKA_NAZVU_DODAVATELE)
@@ -325,6 +341,16 @@ console.log('\n== Migrace: jen přidává, role rozhoduje invoker, zápis jen RP
   ok('text dodavatele na faktuře se nikde nepřepisuje (žádné set dodavatel = / dodavatel_ico =)',
     !/set\s+(dodavatel|dodavatel_ico)\s*=/.test(MIGRACE_KOD) && !/,\s*(dodavatel|dodavatel_ico)\s*=\s*[^=]/.test(MIGRACE_KOD.replace(/where[\s\S]*?;/g, ';')))
   ok('žádné IBAN v migraci (do audit_log ani do registru se nedostane)', !/iban/i.test(MIGRACE_KOD))
+  const hlidaKontakty = funkce('app.kontakty_dodavatel_hlida')
+  ok('spoušť Kontaktů odmítne změnu firmy i id kontaktu a hlídá i tyhle sloupce',
+    hlidaKontakty.includes('new.tenant_id is distinct from old.tenant_id') && hlidaKontakty.includes('new.id is distinct from old.id')
+    && /before insert or update of ico, je_dodavatel, tenant_id, id on public\.kontakty/.test(MIGRACE_KOD))
+  const politika = (jmeno) => [...MIGRACE_KOD.matchAll(/create policy (\w+)[\s\S]*?;/g)].find((m) => m[1] === jmeno)?.[0] ?? ''
+  const cisty = /je_dodavatel and not je_odberatel and not je_partner/g
+  const vlozeni = politika('kontakty_registr_vlozeni')
+  const uprava = politika('kontakty_registr_uprava')
+  ok(`zápis Faktur do Kontaktů jen u čistého dodavatele: vložení with check, úprava using i with check — naměřeno výskytů: ${(vlozeni.match(cisty) ?? []).length} / ${(uprava.match(cisty) ?? []).length}`,
+    (vlozeni.match(cisty) ?? []).length === 1 && (uprava.match(cisty) ?? []).length === 2)
 }
 
 /* --- 7. Obrazovky a akce -------------------------------------------------------- */
@@ -379,6 +405,22 @@ console.log('\n== Obrazovky: přístup prvním řádkem, zápis jen RPC, seskupe
     akce.includes('if (!jePlatnaSkupina(skupina)) chyba(') && akce.includes("vybraneNazvy(formData.getAll('nazev'))")
     && akce.includes('if (!VZOR_UUID.test(slouceni)) chyba('))
   ok('akce: česky jen hlášky databáze 42501 a 23514, jinak obecná', akce.includes("new Set(['42501', '23514'])"))
+  ok('akce: tlačítko novy=1 pošle p_novy, nový dodavatel bez názvu se odmítne už v akci',
+    akce.includes("const mistoNavrzeneho = formData.get('novy') === '1'") && akce.includes('p_novy: mistoNavrzeneho,')
+    && akce.includes("if (mistoNavrzeneho && novy === '') chyba("))
+  ok('Návrhy: u sporného IČO s navrženým cílem jde založit nového dodavatele (tlačítko novy=1 s názvem)',
+    navrhy.includes('{n.kontaktId && n.icoSporne ? (') && navrhy.includes('<button type="submit" name="novy" value="1"')
+    && /n\.kontaktId && n\.icoSporne \? \([\s\S]*?name="nazev_noveho"[\s\S]*?name="novy" value="1"/.test(navrhy))
+  ok('Návrhy: platná sloučení VŠECHNA po stránkách, vrácená zvlášť a jen posledních pár — žádné posledních 100 všech',
+    navrhy.includes(".is('vraceno_kdy', null)") && navrhy.includes('.range(od, od + STRANKA - 1)') && navrhy.includes('platnaSlouceni(p),')
+    && navrhy.includes(".not('vraceno_kdy', 'is', null)") && navrhy.includes('.limit(VRACENYCH)') && !/\.limit\(100\)/.test(navrhy)
+    && !navrhy.includes('.filter((s) => s.vraceno_kdy === null)'))
+  ok("Návrhy: název s jiny_dodavatel '' = kontakt, který už není dodavatel, ne prázdné jméno",
+    navrhy.includes("{x.jinyDodavatel === '' ? ' · název patří kontaktu, který už není dodavatel' : ''}"))
+  const dodavateleStranka = bezKomentaru(cistJestli('app/[rozsah]/finance/faktury/dodavatele/page.tsx'))
+  ok('počty názvů a zápisů skloňuje pocet() ze sklonovani, ne ruční „názvy"',
+    navrhy.includes("pocet(s.nazvy.length, 'název', 'názvy', 'názvů')") && !navrhy.includes('názvy`}')
+    && dodavateleStranka.includes("pocet(d.zapisuNazvu, 'zápis názvu', 'zápisy názvu', 'zápisů názvu')") && !dodavateleStranka.includes('} zápisy názvu`'))
 
   const kontakty = bezKomentaru(cistJestli('app/[rozsah]/finance/kontakty/akce.ts'))
   ok('Kontakty: duplicitní IČO dodavatele a IČO vlastní firmy mají vlastní hlášku',

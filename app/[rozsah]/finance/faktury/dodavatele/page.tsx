@@ -18,6 +18,7 @@ import {
   type FakturaKarty,
 } from '@/lib/dodavatel-registr'
 import { dodavateleRegistru, doplnitOdkazy, odkazyDoRegistru } from '@/lib/dodavatel-registr-db'
+import { pocet } from '@/lib/sklonovani'
 import Sdeleni from '@/app/sdeleni'
 import Nadpis from '../../../nadpis'
 
@@ -148,7 +149,7 @@ export default async function FakturyDodavatele({
               const podpis = [
                 d.ico ? `IČO ${d.ico}` : null,
                 d.dodavatelId ? 'z registru' : 'podle názvu z dokladu',
-                d.zapisuNazvu > 1 ? `${d.zapisuNazvu} zápisy názvu` : null,
+                d.zapisuNazvu > 1 ? pocet(d.zapisuNazvu, 'zápis názvu', 'zápisy názvu', 'zápisů názvu') : null,
               ].filter(Boolean).join(' · ')
 
               return (

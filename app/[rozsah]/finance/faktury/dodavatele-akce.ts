@@ -58,6 +58,9 @@ const faktur = (n: number) => `${n} ${n === 1 ? 'faktura' : n >= 2 && n <= 4 ? '
  * Potvrzení návrhu: faktury skupiny s vybranými názvy se přiřadí dodavateli
  * v registru (cíl skupiny, jinak nový dodavatel s vyplněným názvem). Text
  * faktur se nemění; vrátit jde tlačítkem u sloučení.
+ *
+ * Tlačítko s `novy=1` navržený cíl odmítne a založí nového dodavatele
+ * (p_novy) — databáze to pustí jen u sporného IČO (otázka 207).
  */
 export async function potvrditSlouceni(formData: FormData): Promise<void> {
   const p = await pripravit()
@@ -72,12 +75,15 @@ export async function potvrditSlouceni(formData: FormData): Promise<void> {
   if (podleIco && nazvy!.length === 0) chyba('Vyberte aspoň jeden název.')
   const novy = String(formData.get('nazev_noveho') ?? '').trim()
   if (novy.length > DELKA_NAZVU_DODAVATELE) chyba(`Název nového dodavatele může mít nejvýš ${DELKA_NAZVU_DODAVATELE} znaků.`)
+  const mistoNavrzeneho = formData.get('novy') === '1'
+  if (mistoNavrzeneho && novy === '') chyba('Vyplňte název nového dodavatele.')
 
   const { error } = await p.supabase.rpc('potvrdit_slouceni_dodavatelu', {
     p_tenant: p.tenantId,
     p_skupina: skupina,
     p_nazvy: nazvy,
     p_nazev: novy === '' ? null : novy,
+    p_novy: mistoNavrzeneho,
   })
   if (error) chyba(hlaska(error, 'Sloučení se nepodařilo uložit — zkuste to znovu.'))
 
