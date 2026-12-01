@@ -377,6 +377,17 @@ const AUTHZ = js(
 
 /** Zálohy k potvrzení, jak je vrací public.moje_nepotvrzene_zalohy. */
 const K_POTVRZENI = [{ id: 'z1', castka_haleru: 50000, business_date: '2026-05-20', vyplaceno_kdy: '2026-05-20T10:00:00Z', vydal: 'Vedoucí Věra', pobocka: 'Černá Perla' }]
+/**
+ * Osobní karta (1. 12. 2026), jak ji vrací public.mzdova_karta: HPP,
+ * 92 h odpracováno + 40 h v Rozpisu, 18 400 + 8 000 Kč, zálohy 5 000 Kč.
+ * Předpoklad 26 400 Kč → orientačně čistá 19 377 Kč (scripts/mzdova-karta).
+ */
+const KARTA = [{
+  employee_id: 'e1', vlastni: true, uvazek: 'hpp',
+  odpracovano_minut: 5520, vydelano_haleru: 1840000, sazba_chybi: false,
+  plan_minut: 2400, plan_haleru: 800000, plan_sazba_chybi: false, plan_smen: 5,
+  zalohy_haleru: 500000, zobrazeni: 'odecitat',
+}]
 
 function db(n = {}) {
   globalThis.__db = {
@@ -389,7 +400,11 @@ function db(n = {}) {
     nastaveni: null,
     chybaNastaveni: null,
     odpoved: (jmeno) =>
-      jmeno === 'moje_nepotvrzene_zalohy' ? { data: K_POTVRZENI, error: null } : { data: ZUZANA, error: null },
+      jmeno === 'moje_nepotvrzene_zalohy'
+        ? { data: K_POTVRZENI, error: null }
+        : jmeno === 'mzdova_karta'
+          ? { data: KARTA, error: null }
+          : { data: ZUZANA, error: null },
     dotazy: [],
     rpc: [],
     volani: [],
@@ -534,8 +549,19 @@ ma('cizí rozsah z adresy: „Sem nemáte přístup“ a žádný dotaz',
 
 console.log('\n== Výdělek: co se ptá databáze ==')
 const s = await stranka()
-ma('volá jen muj_pracovni_ucet (zálohy k potvrzení ne)', s.rpc.map((r) => r[0]).join(','), 'muj_pracovni_ucet')
-ma('jen firma a měsíc — ŽÁDNÝ parametr zaměstnance', JSON.stringify(s.rpc[0]?.[1]), JSON.stringify({ p_tenant: 't1', p_mesic: '2026-05-01' }))
+ma('volá muj_pracovni_ucet a mzdova_karta (zálohy k potvrzení ne)', s.rpc.map((r) => r[0]).join(','), 'muj_pracovni_ucet,mzdova_karta')
+ma('jen firma a měsíc — ŽÁDNÝ parametr zaměstnance', JSON.stringify(ucetRpc(s)?.[1]), JSON.stringify({ p_tenant: 't1', p_mesic: '2026-05-01' }))
+// Osobní karta (1. 12. 2026): svoje karta bez parametru zaměstnance —
+// kdo je „já“, ví databáze; s parametrem by se dala prosit o cizí.
+ma('karta: taky jen firma a měsíc — ŽÁDNÝ parametr zaměstnance',
+  JSON.stringify(s.rpc.find((r) => r[0] === 'mzdova_karta')?.[1]), JSON.stringify({ p_tenant: 't1', p_mesic: '2026-05-01' }))
+ma('karta „Květen 2026 v číslech“ je na Výdělku s čísly z databáze (předpoklad 26 400, čistá 19 377)',
+  `${text(s.html).includes('Květen 2026 v číslech')} / ${/Předpoklad za měsíc\s*26\s400\sKč/.test(text(s.html))} / ${/Čistá mzda\s*19\s377\sKč/.test(text(s.html))}`,
+  'true / true / true')
+// Začátek měsíce: uzavřená docházka žádná, plán z Rozpisu už ano.
+const sBezDnu = await stranka({ odpoved: (j) => (j === 'mzdova_karta' ? { data: KARTA, error: null } : { data: [], error: null }) })
+ma('měsíc bez uzavřených dnů: karta tam je (plán z Rozpisu už může být)',
+  `${sBezDnu.chyba} / ${sBezDnu.html.includes('data-karta="mesic-v-cislech"')}`, 'null / true')
 ma('tabulka dnů je Výdělek (bez záloh)', JSON.stringify(radek(s.html, '2026-05-04')), JSON.stringify(['8 h 0 min', '1 600 Kč200 Kč/h']))
 ma('jeden nadpis „Moje docházka“', (s.html.match(/<h1[\s>]/g) ?? []).length === 1 && />Moje docházka<\/h1>/.test(s.html), true)
 ma('záložky dostaly pobočku z rozsahu a Výdělek je aktivní',
@@ -559,6 +585,8 @@ const sZ = await stranka({ rezim: 'zalohy' })
 ma('ptá se na zálohy k potvrzení jen s firmou (kdo je „já“, ví databáze)',
   JSON.stringify(sZ.rpc.find((r) => r[0] === 'moje_nepotvrzene_zalohy')?.[1]), JSON.stringify({ p_tenant: 't1' }))
 ma('… a na účet za tentýž měsíc', JSON.stringify(ucetRpc(sZ)?.[1]), JSON.stringify({ p_tenant: 't1', p_mesic: '2026-05-01' }))
+ma('v Zálohách se na osobní kartu neptá a karta tam není',
+  `${sZ.rpc.some((r) => r[0] === 'mzdova_karta')} / ${sZ.html.includes('data-karta="mesic-v-cislech"')}`, 'false / false')
 ma('tabulka dnů je Zálohy', JSON.stringify(radek(sZ.html, '2026-05-04')), JSON.stringify(['700 Kč1 nepotvrzená', '900 Kč']))
 const KARTA_K_POTVRZENI = 'aria-label="Zálohy k potvrzení"'
 ma('záloha k potvrzení je na stránce (500 Kč) a NAD přehledem',
@@ -700,6 +728,17 @@ ma('věta o nasazení', text(nenasazeno.html).includes('Pracovní účet bude do
 ma('a nic nespadlo', nenasazeno.chyba, null)
 const porucha = await stranka({ odpoved: () => ({ data: null, error: { code: '42501', message: 'permission denied' } }) })
 ma('jiná chyba se NEZAMETE — spadne', porucha.chyba instanceof Error && !porucha.chyba.adresa, true)
+// Osobní karta má vlastní migraci (20261204100000): nenasazená jen ona
+// nesmí shodit účet; jiná chyba karty se nezamete (chybějící karta by
+// vypadala jako „nic“).
+const jenKarta = (chyba) => (j) =>
+  j === 'mzdova_karta' ? { data: null, error: chyba } : { data: ZUZANA, error: null }
+const kartaNenasazena = await stranka({ odpoved: jenKarta({ code: 'PGRST202', message: 'Could not find the function' }) })
+ma('nenasazená jen karta: účet bez karty, nic nespadlo',
+  `${kartaNenasazena.chyba} / ${kartaNenasazena.html.includes('ds-vy-tabulka')} / ${kartaNenasazena.html.includes('data-karta="mesic-v-cislech"')}`,
+  'null / true / false')
+const kartaPorucha = await stranka({ odpoved: jenKarta({ code: '42501', message: 'permission denied' }) })
+ma('jiná chyba karty se NEZAMETE — spadne', kartaPorucha.chyba instanceof Error && /osobní karta/.test(kartaPorucha.chyba.message), true)
 const zaznamSpadl = await stranka({ chybaZaznamu: { message: 'spojení spadlo' } })
 ma('chyba dotazu na záznam se NEZAMETE — spadne', zaznamSpadl.chyba instanceof Error, true)
 
@@ -748,7 +787,7 @@ const hU = hlavicka('muj_pracovni_ucet')
 const PAR_U = jmena(hU?.[1])
 const SL_U = jmena(hU?.[2])
 ma('muj_pracovni_ucet: z migrace 2 parametry a 11 sloupců', `${PAR_U.length}/${SL_U.length}`, '2/11')
-ma('stránka posílá právě parametry funkce', serazeno(Object.keys(s.rpc[0]?.[1] ?? {})), serazeno(PAR_U))
+ma('stránka posílá právě parametry funkce', serazeno(Object.keys(ucetRpc(s)?.[1] ?? {})), serazeno(PAR_U))
 ma('podstrčené řádky účtu mají právě sloupce funkce', serazeno(Object.keys(ZUZANA[0])), serazeno(SL_U))
 
 // Každý sloupec jiná hodnota — záměna dvou sloupců by se prozradila.
@@ -773,6 +812,13 @@ const PAR_D = jmena(hD2?.[1])
 const SL_D = jmena(hD2?.[2])
 ma('vydelky_po_dnech: 3 parametry (jako vydelky_prehled) a 8 sloupců', `${PAR_D.join(',')}/${SL_D.length}`, 'p_tenant,p_branch,p_mesic/8')
 ma('podstrčené dny mají právě sloupce funkce', serazeno(Object.keys(DNY[0])), serazeno(SL_D))
+
+// Osobní karta (migrace 20261204100000): podstrčený řádek nesmí mít
+// sloupec, který funkce nevrací — jinak karta nahoře měří vymyšlené.
+const hK = fs.readFileSync(new URL('supabase/migrations/20261204100000_mzdova_karta.sql', KOREN), 'utf8')
+  .match(/create function public\.mzdova_karta\(([^)]*)\)\s*returns table \(([^)]*)\)/)
+ma('mzdova_karta: z migrace 3 parametry a 12 sloupců', `${jmena(hK?.[1]).length}/${jmena(hK?.[2]).length}`, '3/12')
+ma('podstrčená karta má právě sloupce funkce', serazeno(Object.keys(KARTA[0])), serazeno(jmena(hK?.[2])))
 
 console.log(`\n${chyb === 0 ? 'VŠECHNO PROŠLO' : `CHYB: ${chyb}`}`)
 process.exit(chyb === 0 ? 0 : 1)
