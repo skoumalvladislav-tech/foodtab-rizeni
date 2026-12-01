@@ -113,6 +113,21 @@ begin
   return v;
 end $$;
 
+-- Totéž, ale když zápis spadne, vrátí nulové id (žádná faktura) a scénář
+-- jede dál — kontrola nad výsledkem pak spadne svým jménem, ne syrovou
+-- chybou (např. cizí klíč, když spoušť odkaz nevynuluje).
+create or replace function pg_temp.faktura_zkus(
+  p_tenant uuid, p_dodavatel text, p_ico text, p_cislo text,
+  p_castka integer default 10000, p_mena text default 'CZK', p_stav text default 'Ke kontrole úhrady',
+  p_dodavatel_id uuid default null, p_slouceni uuid default null)
+returns uuid language plpgsql as $$
+begin
+  return pg_temp.faktura(p_tenant, p_dodavatel, p_ico, p_cislo, p_castka, p_mena, p_stav, p_dodavatel_id, p_slouceni);
+exception when others then
+  raise notice '  (zápis faktury % spadl: % %)', p_cislo, sqlstate, sqlerrm;
+  return '00000000-0000-0000-0000-000000000000'::uuid;
+end $$;
+
 -- Odkaz faktury do registru jako 'dodavatel/sloučení' (id nebo -);
 -- čte vlastník databáze, ne přihlášený.
 create or replace function pg_temp.dod(p_faktura uuid)
@@ -682,8 +697,8 @@ select pg_temp.check('služba: dodavatel vlastní firmy projde a zůstane, bez s
 
 set role authenticated;
 select set_config('test.user_id', :'spr_fak', false);
-select pg_temp.faktura(:'firma', 'Krok116 Pivovar s.r.o.', '22222227', 'K116-A8', 3000, 'CZK', 'Ke kontrole úhrady', :'k_mak', :'s_mak1') as a8 \gset
-select pg_temp.faktura(:'firma', 'Krok116 Kdokoli', null, 'K116-A9', 3000, 'CZK', 'Ke kontrole úhrady', :'kb_mak', :'s_b') as a9 \gset
+select pg_temp.faktura_zkus(:'firma', 'Krok116 Pivovar s.r.o.', '22222227', 'K116-A8', 3000, 'CZK', 'Ke kontrole úhrady', :'k_mak', :'s_mak1') as a8 \gset
+select pg_temp.faktura_zkus(:'firma', 'Krok116 Kdokoli', null, 'K116-A9', 3000, 'CZK', 'Ke kontrole úhrady', :'kb_mak', :'s_b') as a9 \gset
 reset role;
 select set_config('test.user_id', '', false);
 select pg_temp.check('přihlášený si odkaz nepodvrhne: podvržený se zahodí, přiřadí se podle potvrzeného názvu',
