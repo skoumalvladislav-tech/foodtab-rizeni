@@ -26,12 +26,16 @@
 --          Před založením se ověří, že by na datech prošel — jinak
 --          migrace spadne s hláškou, nic se nezapíše (otázka 200);
 --        * spoušť: IČO vlastní firmy (tenants.ico) jako IČO dodavatele
---          nejde zapsat (otázky 103, 110);
+--          nejde zapsat (otázky 103, 110) a kontakt nejde přesunout do
+--          jiné firmy ani mu změnit id (jinak by ho správce Faktur — a už
+--          dřív správce Financí — s vlastní druhou firmou odnesl i s tím,
+--          co na něj ve firmě odkazuje);
 --        * čtení i pro „Vidět přijaté faktury" (faktury.read) za celou
 --          firmu a pro Nákup („Vidět objednávky a sklad", purchasing.read
 --          — audit nakup/page.tsx:117), zápis i pro „Zadávat, schvalovat
---          a mazat faktury" (faktury.manage) za celou firmu. Politiky
---          finance.* zůstávají beze změny.
+--          a mazat faktury" (faktury.manage) za celou firmu — jen u čistých
+--          dodavatelů (ne odběratel ani partner). Politiky finance.*
+--          zůstávají beze změny.
 --   2. dodavatel_aliasy — normalizované názvy (stejná normalizace jako
 --      krok 5) patřící dodavateli. Jeden název = jeden dodavatel ve firmě.
 --   3. dodavatel_slouceni — záznam každého potvrzeného sloučení (kdo,
@@ -46,7 +50,14 @@
 --      definer RPC s vlastním filtrem firmy a právem.
 --   6. Nová faktura se k dodavateli přiřadí sama JEN podle názvu, který
 --      už člověk jednou potvrdil (alias), a jen když tomu IČO na dokladu
---      neodporuje (otázka 201).
+--      neodporuje (otázka 201): doklad bez IČO, IČO dodavatele, nebo
+--      IČO, pod kterým člověk ten název potvrdil — nikdy IČO firmy.
+--   7. IČO se novému dodavateli zapíše jen u nesporného IČO a jen když
+--      firma má platné vlastní IČO (otázka 206). Jinak dodavatel vznikne
+--      bez IČO a IČO zůstane jen v potvrzené dvojici název + IČO
+--      (sloučení). Pojistka tak nezávisí na tom, jestli je tenants.ico
+--      vyplněné: IČO firmy přečtené jako IČO dodavatele bývá sporné (víc
+--      různých názvů), a když IČO firmy chybí, nepozná se vůbec.
 --
 -- CO SE SCHVÁLNĚ NEDĚLÁ (ať to nikdo „nedoplní"):
 --   * Text faktury (dodavatel, dodavatel_ico) se NIKDY nepřepisuje —
@@ -57,15 +68,18 @@
 --   * Bez shody IČO se nic nesloučí samo: návrh podle názvu spojuje jen
 --      doklady s TÝMŽ normalizovaným názvem; různé názvy bez IČO zůstanou
 --      různí dodavatelé. Vlastní IČO firmy nikdy neslouží jako klíč.
---      Sporné IČO (pod ním víc různých názvů) se navrhne jen
---      s upozorněním a jeho názvy nejsou předvybrané.
+--      Sporné IČO (pod ním víc různých názvů — stejná definice jako
+--      krok 5, app.dodavatel_ico_sporne) se navrhne jen s upozorněním,
+--      jeho názvy nejsou předvybrané, navržený cíl jde odmítnout a založit
+--      místo něj nového dodavatele (otázka 207) a do Kontaktů se nezapíše.
 --   * Výchozí kategorie z kroku 5 (dodavatel_kategorie) se nepřevádí —
 --      registr ji čte podle klíče (lib/dodavatel-registr.ts).
 --   * IBAN v registru zatím není (rozhodnutí 5: do audit_log nesmí; až
 --      přibude, bude to samostatná tabulka s auditem bez čísla).
---   * Sloučení do existujícího kontaktu BEZ IČO (ruční volba cíle) zatím
---      není — cíl je dodavatel se stejným IČO, nebo s potvrzeným názvem,
---      jinak se založí nový.
+--   * Ruční volba libovolného cíle z Kontaktů zatím není (otázka 203) —
+--      cíl je dodavatel se stejným IČO, dodavatel, do kterého člověk tuhle
+--      skupinu IČO už sloučil, nebo ten s potvrzeným názvem; jinak se
+--      založí nový (u sporného IČO i místo navrženého cíle).
 --
 -- Pořadí spouští na public.faktury při vložení (podle abecedy):
 --   trg_faktury_brana              — přidělí id, hlídá stav převodu;
@@ -95,7 +109,11 @@ alter table public.kontakty add constraint kontakty_firma_id unique (tenant_id, 
 -- v ostré DB při auditu (19.–25. 11.) prázdné; kdyby mezitím vznikli
 -- dva dodavatelé se stejným IČO, migrace se zastaví s touhle hláškou
 -- a nic se nezapíše — je potřeba jednoho z nich v Kontaktech smazat
--- nebo mu zrušit roli dodavatele a nasadit znovu.
+-- nebo mu zrušit roli dodavatele a nasadit znovu. Na ostrých datech to
+-- ověřené NENÍ (krok nesmí do ostré DB): před db push pustit jen čtecí
+-- dotaz z bloku níž (select … having count(*) > 1) — když něco najde,
+-- nejdřív Kontakty srovnat, jinak se nasazení zastaví tady a migrace
+-- za ní (kroky 7–9) počkají.
 do $$
 declare
   v_pocet integer;
@@ -120,16 +138,30 @@ create unique index kontakty_dodavatel_ico
   on public.kontakty (tenant_id, app.dodavatel_normalizovat_ico(ico))
   where je_dodavatel and deleted_at is null;
 
+-- Kontakt nejde přesunout do jiné firmy ani mu změnit id — nikomu (vzor
+-- app.faktury_brana). Politika kontakty_registr_uprava (a starší
+-- kontakty_write) to jinak dovolí každému, kdo má správu i ve své druhé
+-- firmě: USING projde přes starou firmu, WITH CHECK přes novou, a kontakt
+-- by odešel i s adresou a poznámkou, zatímco objednávky, zakázky a Jiné
+-- platby staré firmy by na něj dál odkazovaly (jejich cizí klíč vede jen
+-- na id).
+--
 -- IČO vlastní firmy jako IČO dodavatele nejde zapsat (AI ho z dokladu
 -- občas přečte místo dodavatelova). Hlídá se jen u dodavatele a jen
--- u platného IČO firmy (neplatné tenants.ico = prázdné — pak to pozná
--- jen upozornění na sporné IČO v návrzích). Security definer: tenants.ico
--- čte i za přihlášeného; firmu bere z řádku.
+-- u platného IČO firmy (neplatné tenants.ico = prázdné — pak IČO
+-- dodavateli nezapíše ani potvrzení sloučení, viz app.potvrdit_…).
+-- Security definer: tenants.ico čte i za přihlášeného; firmu bere
+-- z řádku.
 create function app.kontakty_dodavatel_hlida()
 returns trigger
 language plpgsql security definer set search_path = ''
 as $$
 begin
+  if tg_op = 'UPDATE'
+     and (new.id is distinct from old.id or new.tenant_id is distinct from old.tenant_id) then
+    raise exception 'Kontakt nejde přesunout do jiné firmy ani mu změnit id.'
+      using errcode = 'insufficient_privilege';
+  end if;
   if new.je_dodavatel
      and app.dodavatel_normalizovat_ico(new.ico) is not null
      and app.dodavatel_normalizovat_ico(new.ico) = app.dodavatel_ico_firmy(new.tenant_id) then
@@ -142,7 +174,7 @@ $$;
 revoke all on function app.kontakty_dodavatel_hlida() from public, anon, authenticated, service_role;
 
 create trigger trg_kontakty_dodavatel_hlida
-  before insert or update of ico, je_dodavatel, tenant_id on public.kontakty
+  before insert or update of ico, je_dodavatel, tenant_id, id on public.kontakty
   for each row execute function app.kontakty_dodavatel_hlida();
 
 -- Čtení a zápis registru i pro Faktury a Nákup. Politiky kontakty_read
@@ -150,8 +182,10 @@ create trigger trg_kontakty_dodavatel_hlida
 -- a pouštějí JEN DODAVATELE (je_dodavatel) — odběratelé a partneři
 -- zůstávají jen pro Finance:
 --   * faktury.read / faktury.manage jen ZA CELOU FIRMU (jako faktury);
---     dodavatele, kterého zapíše nebo upraví, nemůže přepnout na
---     „není dodavatel" (with check);
+--     zapsat a upravit jde jen ČISTÉHO dodavatele (ne zároveň odběratele
+--     ani partnera — ty čtou Zakázky a Jiné platby a mění je jen
+--     Finance); dodavatele, kterého zapíše nebo upraví, nemůže přepnout
+--     na „není dodavatel" ani mu přidat jinou roli (with check);
 --   * purchasing.read stejně jako finance.read v kontakty_read
 --     (app.can_read_scoped s pobočkou NULL — kontakt pobočku nemá; Nákup
 --     na pobočce potřebuje seznam dodavatelů k objednávce).
@@ -162,10 +196,13 @@ create policy kontakty_registr_cteni_faktury on public.kontakty for select to au
 create policy kontakty_registr_cteni_nakup on public.kontakty for select to authenticated
   using (je_dodavatel and app.can_read_scoped(tenant_id, 'purchasing.read', null));
 create policy kontakty_registr_vlozeni on public.kontakty for insert to authenticated
-  with check (je_dodavatel and tenant_id in (select app.firmy_s_pristupem('faktury.manage')));
+  with check (je_dodavatel and not je_odberatel and not je_partner
+              and tenant_id in (select app.firmy_s_pristupem('faktury.manage')));
 create policy kontakty_registr_uprava on public.kontakty for update to authenticated
-  using (je_dodavatel and tenant_id in (select app.firmy_s_pristupem('faktury.manage')))
-  with check (je_dodavatel and tenant_id in (select app.firmy_s_pristupem('faktury.manage')));
+  using (je_dodavatel and not je_odberatel and not je_partner
+         and tenant_id in (select app.firmy_s_pristupem('faktury.manage')))
+  with check (je_dodavatel and not je_odberatel and not je_partner
+              and tenant_id in (select app.firmy_s_pristupem('faktury.manage')));
 
 
 -- ---------------------------------------------------------------------
@@ -301,10 +338,17 @@ create trigger trg_faktury_dodavatel_hlida
 -- Přiřazení nové faktury podle POTVRZENÉHO názvu (alias) — pro všechny
 -- role (příjem z e-mailu jako služba, ruční zápis, převod). Jen když:
 --   * normalizovaný název faktury je alias aktivního dodavatele, a
---   * IČO na dokladu tomu neodporuje: doklad bez platného IČO, nebo se
---     stejným IČO jako dodavatel, které ale není IČO firmy.
+--   * IČO na dokladu tomu neodporuje: doklad bez platného IČO, nebo IČO,
+--     které není IČO firmy a je buď IČO dodavatele v Kontaktech, nebo
+--     IČO skupiny, pod kterou člověk ten název potvrdil (sloučení
+--     'ico:…', které alias přidalo — dodavatel ze sporného IČO nebo
+--     z doby bez IČO firmy IČO v Kontaktech nemá). Faktura pak odkazuje
+--     na to sloučení, takže ho návrat vrátí s ostatními.
 -- Nový název pod známým IČO, jiné IČO u známého názvu, IČO firmy — nic;
 -- faktura zůstane nepřiřazená a objeví se v Návrzích sloučení.
+-- Podmínka „není IČO firmy" NENÍ nadbytečná: dodavatel nebo potvrzená
+-- dvojice s IČO, které se až později stane IČO firmy (tenants.ico se
+-- opraví), by jinak dál sbíraly doklady s IČO firmy na místě dodavatele.
 -- ROZHODNOUT (otázka 201): přiřazení podle potvrzeného názvu je
 -- automatické. Kdyby i tohle měl potvrzovat člověk, zruší se jen tahle
 -- spoušť (návrhy ji nepotřebují).
@@ -337,8 +381,11 @@ begin
        and k.je_dodavatel
        and k.deleted_at is null
        and (v_ico is null
-            or (v_ico = app.dodavatel_normalizovat_ico(k.ico)
-                and v_ico is distinct from app.dodavatel_ico_firmy(new.tenant_id)))
+            or (v_ico is distinct from app.dodavatel_ico_firmy(new.tenant_id)
+                and (v_ico = app.dodavatel_normalizovat_ico(k.ico)
+                     or exists (select 1 from public.dodavatel_slouceni s
+                                 where s.tenant_id = a.tenant_id and s.id = a.slouceni_id
+                                   and s.skupina = 'ico:' || v_ico))))
        for key share of a;
     new.dodavatel_id := v_kontakt;
     new.dodavatel_slouceni := v_slouceni;
@@ -398,16 +445,28 @@ as $$
 $$;
 
 -- Dodavatel v registru, kam skupina patří (aktivní dodavatel firmy):
--- u IČO ten se stejným IČO, u názvu ten, komu název patří.
+--   u IČO ten se stejným IČO v Kontaktech; když takový není, ten, do
+--     kterého člověk tuhle skupinu IČO už sloučil (nevrácená sloučení —
+--     jen když je to jediný dodavatel; dva různí = cíl není);
+--   u názvu ten, komu název patří.
+-- U sporného IČO je cíl jen návrh: potvrzení může místo něj založit
+-- nového dodavatele (p_novy).
 create function app.registr_cil_skupiny(p_tenant uuid, p_skupina text)
 returns uuid
 language sql stable security definer set search_path = ''
 as $$
   select case
            when p_skupina like 'ico:%' then
-             (select k.id from public.kontakty k
-               where k.tenant_id = p_tenant and k.je_dodavatel and k.deleted_at is null
-                 and app.dodavatel_normalizovat_ico(k.ico) = substr(p_skupina, 5))
+             coalesce(
+               (select k.id from public.kontakty k
+                 where k.tenant_id = p_tenant and k.je_dodavatel and k.deleted_at is null
+                   and app.dodavatel_normalizovat_ico(k.ico) = substr(p_skupina, 5)),
+               (select min(s.kontakt_id::text)::uuid
+                  from public.dodavatel_slouceni s
+                  join public.kontakty k on k.tenant_id = s.tenant_id and k.id = s.kontakt_id
+                 where s.tenant_id = p_tenant and s.skupina = p_skupina and s.vraceno_kdy is null
+                   and k.je_dodavatel and k.deleted_at is null
+                having count(distinct s.kontakt_id) = 1))
            when p_skupina like 'nazev:%' then
              (select k.id from public.dodavatel_aliasy a
                 join public.kontakty k on k.tenant_id = a.tenant_id and k.id = a.kontakt_id
@@ -416,16 +475,44 @@ as $$
          end
 $$;
 
+-- Sporné IČO skupiny — JEDNA definice (návrhy i potvrzení):
+--   * krok 5 (app.dodavatel_ico_sporne): pod IČO jsou ve firmě faktury
+--     aspoň od dvou různých názvů — přiřazené i nepřiřazené; nebo
+--   * cíl skupiny už má potvrzené názvy a mezi nepřiřazenými fakturami
+--     pod IČO je název, který mu nepatří (registr zná dodavatele pod
+--     jiným jménem).
+-- Doklady bez čitelného názvu se nepočítají. Hledá přes index
+-- faktury_dodavatel_ico_norm (krok 5), ne přes celou firmu.
+create function app.registr_ico_sporne(p_tenant uuid, p_ico text, p_kontakt uuid)
+returns boolean
+language sql stable security definer set search_path = ''
+as $$
+  select app.dodavatel_ico_sporne(p_tenant, p_ico)
+      or (p_kontakt is not null
+          and exists (select 1 from public.dodavatel_aliasy a
+                       where a.tenant_id = p_tenant and a.kontakt_id = p_kontakt)
+          and exists (select 1 from public.faktury g
+                       where g.tenant_id = p_tenant
+                         and g.dodavatel_ico is not null
+                         and app.dodavatel_normalizovat_ico(g.dodavatel_ico) = p_ico
+                         and g.dodavatel_id is null
+                         and app.dodavatel_normalizovat_nazev(g.dodavatel) is not null
+                         and not exists (select 1 from public.dodavatel_aliasy a
+                                          where a.tenant_id = p_tenant and a.kontakt_id = p_kontakt
+                                            and a.alias = app.dodavatel_normalizovat_nazev(g.dodavatel))))
+$$;
+
 -- Návrhy sloučení: nepřiřazené faktury firmy po skupinách. Jen čtení.
 --   kontakt_id   dodavatel v registru, kam skupina patří (NULL = založí
 --                se nový);
---   ico_sporne   u skupiny podle IČO: pod IČO jsou aspoň dva různé
---                dodavatelé — nové názvy (ne aliasy cíle) a cíl s už
---                potvrzenými názvy se počítají jako různí;
+--   ico_sporne   u skupiny podle IČO: app.registr_ico_sporne;
 --   ico_vlastni  u skupiny podle názvu: některý doklad nese IČO firmy;
 --   nazvy        po názvech: alias ('' = bez čitelného názvu), nejčastější
 --                zápis, počet, součet v CZK, znamy (už alias cíle),
---                jiny_dodavatel (název patří jinému dodavateli);
+--                jiny_dodavatel (název patří jinému dodavateli — jeho
+--                jméno; '' = kontaktu, který už není dodavatel: jeho jméno
+--                čtenář Faktur v Kontaktech nevidí, tak ho nevidí ani tady —
+--                funkce běží s právy vlastníka a RLS v ní neplatí);
 --   castka_czk   součet v CZK (prázdná měna = CZK), jine_meny zvlášť —
 --                měny se nesčítají.
 -- Řádek se skupinou NULL = doklady bez názvu i IČO (jen počet).
@@ -476,9 +563,7 @@ begin
      group by r.sk
   ),
   cile as (
-    select s.sk, c.kid,
-           exists (select 1 from public.dodavatel_aliasy a
-                    where a.tenant_id = p_tenant and a.kontakt_id = c.kid) as kid_ma_nazvy
+    select s.sk, c.kid
       from skupiny s
       cross join lateral (select app.registr_cil_skupiny(p_tenant, s.sk) as kid) c
   ),
@@ -501,17 +586,14 @@ begin
   ),
   jmena_cil as (
     select j.sk, j.n, j.nazev_n, j.pocet_n, j.czk_n, c.kid,
-           a.kontakt_id as vlastnik, k2.nazev as vlastnik_nazev
+           a.kontakt_id as vlastnik,
+           case when a.kontakt_id is null then null
+                when k2.je_dodavatel then k2.nazev
+                else '' end as vlastnik_nazev
       from jmena j
       join cile c on c.sk = j.sk
       left join public.dodavatel_aliasy a on a.tenant_id = p_tenant and a.alias = j.n
       left join public.kontakty k2 on k2.tenant_id = a.tenant_id and k2.id = a.kontakt_id
-  ),
-  sporne as (
-    select j.sk,
-           (count(distinct j.n) filter (where j.n <> '' and not coalesce(j.vlastnik = j.kid, false)))::integer as nove_s
-      from jmena_cil j
-     group by j.sk
   )
   select s.sk,
          case when s.sk like 'ico:%' then substr(s.sk, 5) end,
@@ -520,7 +602,7 @@ begin
          s.pocet_s,
          s.czk_s,
          coalesce(m.jine, '{}'::jsonb),
-         (s.sk like 'ico:%' and sp.nove_s + (case when c.kid_ma_nazvy then 1 else 0 end) >= 2),
+         (s.sk like 'ico:%' and app.registr_ico_sporne(p_tenant, substr(s.sk, 5), c.kid)),
          (s.sk like 'nazev:%' and s.vlastni_s),
          (select jsonb_agg(jsonb_build_object(
                    'alias', j.n,
@@ -534,7 +616,6 @@ begin
            where j.sk = s.sk)
     from skupiny s
     join cile c on c.sk = s.sk
-    join sporne sp on sp.sk = s.sk
     left join public.kontakty k on k.tenant_id = p_tenant and k.id = c.kid
     left join meny m on m.sk = s.sk
   union all
@@ -556,12 +637,30 @@ $$;
 --   p_nazvy    u skupiny podle IČO vybrané normalizované názvy ('' =
 --              doklady bez čitelného názvu); u skupiny podle názvu se
 --              nečte (je to ten jeden název);
---   p_nazev    název nového dodavatele, když skupina cíl nemá.
+--   p_nazev    název nového dodavatele, když skupina cíl nemá (nebo když
+--              člověk navržený cíl odmítne);
+--   p_novy     true = navržený cíl odmítnout a založit nového dodavatele
+--              — jen u sporného IČO (pod IČO jsou různí dodavatelé, třeba
+--              IČO firmy přečtené z dokladů různých dodavatelů); jinde je
+--              cíl jistý (stejné IČO v Kontaktech nebo potvrzený název).
 -- Přiřadí VŠECHNY dnes nepřiřazené faktury skupiny s vybranými názvy —
 -- rozhodnutí je „tenhle název pod tímhle IČO je tenhle dodavatel", ne
 -- konkrétní sada faktur. Název, který už patří JINÉMU dodavateli, se
 -- u skupiny podle IČO jen přiřadí podle IČO (alias zůstane, kde byl).
-create function app.potvrdit_slouceni_dodavatelu(p_tenant uuid, p_skupina text, p_nazvy text[], p_nazev text)
+-- Nový dodavatel dostane IČO skupiny jen u nesporného IČO a jen když má
+-- firma platné vlastní IČO (otázka 206) — jinak by IČO firmy přečtené na
+-- dokladu (nepoznané, dokud tenants.ico neplatí) nebo cizí IČO trvale
+-- obsadilo dodavatele (jedno IČO = jeden dodavatel) a stalo se cílem
+-- celé skupiny. Dvojice název + IČO zůstane v záznamu sloučení a nové
+-- faktury se podle ní přiřadí i bez IČO v Kontaktech.
+-- ROZHODNOUT (otázka 206): IČO se novému dodavateli nezapíše u sporného
+-- IČO ani u firmy bez platného tenants.ico. Kdyby se mělo zapsat vždy,
+-- stačí v insertu níž vrátit v_ico — pak ale IČO firmy přečtené na
+-- dokladu obsadí dodavatele a stane se cílem celé skupiny.
+-- ROZHODNOUT (otázka 207): navržený cíl jde odmítnout (p_novy) jen
+-- u sporného IČO.
+create function app.potvrdit_slouceni_dodavatelu(p_tenant uuid, p_skupina text, p_nazvy text[], p_nazev text,
+                                                 p_novy boolean default false)
 returns uuid
 language plpgsql security definer set search_path = ''
 as $$
@@ -574,6 +673,7 @@ declare
   v_ids      uuid[];
   v_hash     bigint;
   v_kontakt  uuid;
+  v_sporne   boolean := false;
   v_zalozen  boolean := false;
   v_nazev    text;
   v_slouceni uuid;
@@ -648,6 +748,16 @@ begin
   end loop;
 
   v_kontakt := app.registr_cil_skupiny(p_tenant, p_skupina);
+  if v_ico is not null then
+    v_sporne := app.registr_ico_sporne(p_tenant, v_ico, v_kontakt);
+  end if;
+  if coalesce(p_novy, false) and v_kontakt is not null then
+    if not v_sporne then
+      raise exception 'Nového dodavatele místo navrženého jde založit jen u sporného IČO — tady cíl určuje IČO nebo potvrzený název.'
+        using errcode = 'check_violation';
+    end if;
+    v_kontakt := null;
+  end if;
   -- Skupina podle názvu, jehož alias patří smazanému dodavateli (nebo
   -- kontaktu, který už není dodavatel): bez člověka se neví, komu název
   -- patří. U skupiny podle IČO se takový název jen přiřadí podle IČO
@@ -673,7 +783,9 @@ begin
     end if;
     begin
       insert into public.kontakty (tenant_id, nazev, ico, je_dodavatel, created_by)
-      values (p_tenant, v_nazev, v_ico, true, v_autor)
+      values (p_tenant, v_nazev,
+              case when not v_sporne and v_vlastni is not null then v_ico end,
+              true, v_autor)
       returning id into v_kontakt;
     exception when unique_violation then
       get stacked diagnostics v_omezeni = constraint_name;
@@ -800,12 +912,13 @@ $$;
 revoke all on function app.registr_skupina(text, text, text) from public, anon, authenticated, service_role;
 revoke all on function app.smi_spravovat_dodavatele(uuid) from public, anon, authenticated, service_role;
 revoke all on function app.registr_cil_skupiny(uuid, text) from public, anon, authenticated, service_role;
+revoke all on function app.registr_ico_sporne(uuid, text, uuid) from public, anon, authenticated, service_role;
 revoke all on function app.navrhy_slouceni_dodavatelu(uuid) from public, anon, authenticated, service_role;
-revoke all on function app.potvrdit_slouceni_dodavatelu(uuid, text, text[], text) from public, anon, authenticated, service_role;
+revoke all on function app.potvrdit_slouceni_dodavatelu(uuid, text, text[], text, boolean) from public, anon, authenticated, service_role;
 revoke all on function app.vratit_slouceni_dodavatelu(uuid, uuid) from public, anon, authenticated, service_role;
 grant execute on function app.smi_spravovat_dodavatele(uuid) to authenticated;
 grant execute on function app.navrhy_slouceni_dodavatelu(uuid) to authenticated;
-grant execute on function app.potvrdit_slouceni_dodavatelu(uuid, text, text[], text) to authenticated;
+grant execute on function app.potvrdit_slouceni_dodavatelu(uuid, text, text[], text, boolean) to authenticated;
 grant execute on function app.vratit_slouceni_dodavatelu(uuid, uuid) to authenticated;
 
 -- Veřejné obálky pro PostgREST (s právy volajícího; právo a firmu
@@ -822,10 +935,11 @@ returns table (skupina text, ico text, kontakt_id uuid, kontakt_nazev text,
 language sql stable security invoker set search_path = ''
 as $$ select * from app.navrhy_slouceni_dodavatelu(p_tenant) $$;
 
-create function public.potvrdit_slouceni_dodavatelu(p_tenant uuid, p_skupina text, p_nazvy text[], p_nazev text)
+create function public.potvrdit_slouceni_dodavatelu(p_tenant uuid, p_skupina text, p_nazvy text[], p_nazev text,
+                                                    p_novy boolean default false)
 returns uuid
 language sql volatile security invoker set search_path = ''
-as $$ select app.potvrdit_slouceni_dodavatelu(p_tenant, p_skupina, p_nazvy, p_nazev) $$;
+as $$ select app.potvrdit_slouceni_dodavatelu(p_tenant, p_skupina, p_nazvy, p_nazev, p_novy) $$;
 
 create function public.vratit_slouceni_dodavatelu(p_tenant uuid, p_slouceni uuid)
 returns table (faktur integer, dodavatel_odebran boolean)
@@ -834,9 +948,9 @@ as $$ select * from app.vratit_slouceni_dodavatelu(p_tenant, p_slouceni) $$;
 
 revoke all on function public.smi_spravovat_dodavatele(uuid) from public, anon, authenticated, service_role;
 revoke all on function public.navrhy_slouceni_dodavatelu(uuid) from public, anon, authenticated, service_role;
-revoke all on function public.potvrdit_slouceni_dodavatelu(uuid, text, text[], text) from public, anon, authenticated, service_role;
+revoke all on function public.potvrdit_slouceni_dodavatelu(uuid, text, text[], text, boolean) from public, anon, authenticated, service_role;
 revoke all on function public.vratit_slouceni_dodavatelu(uuid, uuid) from public, anon, authenticated, service_role;
 grant execute on function public.smi_spravovat_dodavatele(uuid) to authenticated;
 grant execute on function public.navrhy_slouceni_dodavatelu(uuid) to authenticated;
-grant execute on function public.potvrdit_slouceni_dodavatelu(uuid, text, text[], text) to authenticated;
+grant execute on function public.potvrdit_slouceni_dodavatelu(uuid, text, text[], text, boolean) to authenticated;
 grant execute on function public.vratit_slouceni_dodavatelu(uuid, uuid) to authenticated;
