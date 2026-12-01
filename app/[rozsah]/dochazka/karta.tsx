@@ -92,8 +92,16 @@ export default function MzdovaKarta({
     rok: Number(mesic.slice(0, 4)),
   });
   const bezSazby = radek.sazba_chybi || (sPlanem && radek.plan_sazba_chybi);
+  // Hodiny jsou, ale žádná nemá sazbu: hrubá 0 neznamená „nic“ (snímek 1. 12.).
+  const jenBezSazby = hrubaHaleru === 0 && bezSazby;
   const zalohy = radek.zalohy_haleru;
   const r = vypocet.druh === "spocitano" ? vypocet.rozpis : null;
+  const procNepocita =
+    vypocet.druh === "spocitano"
+      ? null
+      : vypocet.duvod === "nic" && jenBezSazby
+        ? "Bez hodinové sazby se hrubá ani čistá spočítat nedá — sazbu doplní ten, kdo spravuje lidi."
+        : vypocet.text;
 
   return (
     <section className="ds-plocha ds-mk" aria-label={`${nadpis}, orientačně`} data-karta="mesic-v-cislech">
@@ -143,7 +151,7 @@ export default function MzdovaKarta({
                   nazev="Podle Rozpisu ještě"
                   hodnota={radek.plan_sazba_chybi && radek.plan_haleru === 0 && radek.plan_smen > 0 ? "bez sazby" : koruny(radek.plan_haleru)}
                 />
-                <Radek nazev="Předpoklad za měsíc" hodnota={koruny(hrubaHaleru)} soucet />
+                <Radek nazev="Předpoklad za měsíc" hodnota={jenBezSazby ? "bez sazby" : koruny(hrubaHaleru)} soucet />
               </>
             ) : null}
           </dl>
@@ -174,7 +182,7 @@ export default function MzdovaKarta({
               />
             </dl>
           ) : (
-            <p className="ds-mk-nepocita">{vypocet.druh === "nepocita" ? vypocet.text : null}</p>
+            <p className="ds-mk-nepocita">{procNepocita}</p>
           )}
         </div>
       </div>
@@ -240,32 +248,40 @@ function Rozpis({ r }: { r: RozpisMzdy }) {
     <details className="ds-mk-rozpis">
       <summary>Z čeho to je</summary>
       <div className="ds-mk-mrizka">
-        <dl>
-          <Radek nazev="Hrubá" hodnota={koruny(r.hruba * 100)} />
-          {r.pojisteni ? (
-            <>
-              <Radek nazev="Sociální pojištění" hodnota={minus(r.spZamestnanec)} />
-              <Radek nazev="Zdravotní pojištění" hodnota={minus(r.zpZamestnanec)} />
-              {r.doplatekZp > 0 ? (
-                <Radek nazev="Doplatek zdravotního" hodnota={minus(r.doplatekZp)} pod="do minimálního základu" />
-              ) : null}
-            </>
-          ) : (
-            <Radek nazev="Pojištění" hodnota={koruny(0)} pod="pod limitem se neplatí" />
-          )}
-          <Radek
-            nazev={r.druhDane === "srazkova" ? "Srážková daň" : "Záloha na daň"}
-            hodnota={minus(r.dan)}
-            pod={r.slevaNaDani > 0 ? `po slevě ${koruny(r.slevaNaDani * 100)}` : undefined}
-          />
-          <Radek nazev="Čistá" hodnota={koruny(r.cista * 100)} soucet />
-        </dl>
-        <dl>
-          <Radek nazev="Hrubá" hodnota={koruny(r.hruba * 100)} />
-          <Radek nazev="Sociální pojištění firmy" hodnota={plus(r.spZamestnavatel)} />
-          <Radek nazev="Zdravotní pojištění firmy" hodnota={plus(r.zpZamestnavatel)} />
-          <Radek nazev="Náklady zaměstnavatele" hodnota={koruny(r.naklady * 100)} soucet />
-        </dl>
+        {/* Nadpisy: na telefonu jsou sloupce pod sebou a druhý by začínal
+            znovu „Hrubá“ bez vysvětlení (snímek 1. 12.). */}
+        <div>
+          <h4>Zaměstnanec</h4>
+          <dl>
+            <Radek nazev="Hrubá" hodnota={koruny(r.hruba * 100)} />
+            {r.pojisteni ? (
+              <>
+                <Radek nazev="Sociální pojištění" hodnota={minus(r.spZamestnanec)} />
+                <Radek nazev="Zdravotní pojištění" hodnota={minus(r.zpZamestnanec)} />
+                {r.doplatekZp > 0 ? (
+                  <Radek nazev="Doplatek zdravotního" hodnota={minus(r.doplatekZp)} pod="do minimálního základu" />
+                ) : null}
+              </>
+            ) : (
+              <Radek nazev="Pojištění" hodnota={koruny(0)} pod="pod limitem se neplatí" />
+            )}
+            <Radek
+              nazev={r.druhDane === "srazkova" ? "Srážková daň" : "Záloha na daň"}
+              hodnota={minus(r.dan)}
+              pod={r.slevaNaDani > 0 ? `po slevě ${koruny(r.slevaNaDani * 100)}` : undefined}
+            />
+            <Radek nazev="Čistá" hodnota={koruny(r.cista * 100)} soucet />
+          </dl>
+        </div>
+        <div>
+          <h4>Firma</h4>
+          <dl>
+            <Radek nazev="Hrubá" hodnota={koruny(r.hruba * 100)} />
+            <Radek nazev="Sociální pojištění firmy" hodnota={plus(r.spZamestnavatel)} />
+            <Radek nazev="Zdravotní pojištění firmy" hodnota={plus(r.zpZamestnavatel)} />
+            <Radek nazev="Náklady zaměstnavatele" hodnota={koruny(r.naklady * 100)} soucet />
+          </dl>
+        </div>
       </div>
     </details>
   );

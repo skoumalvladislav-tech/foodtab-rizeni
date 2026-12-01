@@ -2883,6 +2883,7 @@ span.ck-box { cursor: default; }
 .ds-mk-rozpis summary:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; border-radius: 4px; }
 .ds-mk-rozpis .ds-mk-mrizka { grid-template-columns: repeat(2, minmax(0, 1fr)); padding-bottom: 4px; }
 @container (max-width: 700px) { .ds-mk-rozpis .ds-mk-mrizka { grid-template-columns: minmax(0, 1fr); } }
+.ds-mk-rozpis h4 { margin: 4px 0 8px; font-size: 12.5px; font-weight: 600; letter-spacing: 0.02em; color: var(--muted); }
 
 .ds-mk-jako { margin-top: 14px; font-size: 12.5px; line-height: 1.5; color: var(--muted); max-width: 76ch; }
 .ds-mk-jako p { margin: 0 0 2px; font-weight: 600; }

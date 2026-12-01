@@ -297,9 +297,22 @@ ma('OSVČ: hodiny a hrubá ano, místo čisté věta, žádný rozpis ani „po�
   'true true false')
 const hBez = vykresli({ ...RADEK, plan_sazba_chybi: true })
 ma('směna bez sazby: varování „v součtech chybí“', text(hBez).includes('bez sazby — v součtech chybí'), true)
+ma('… část bez sazby: předpoklad dál v Kč (součet toho, co sazbu má)',
+  blok(hBez, 'hruba')['Předpoklad za měsíc'], '10 000 Kč')
 ma('bez varování, když sazby jsou', /v součtech chybí/.test(text(h)), false)
 ma('vše bez sazby: Vyděláno „bez sazby“, ne 0 Kč',
   blok(vykresli({ ...RADEK, sazba_chybi: true, vydelano_haleru: 0 }), 'hruba')['Vyděláno'], 'bez sazby')
+// Snímek 1. 12.: hodiny byly, sazba žádná — karta psala „nic odpracovaného“
+// a předpoklad „0 Kč“.
+const hNicSazby = vykresli({ ...RADEK, sazba_chybi: true, vydelano_haleru: 0, plan_sazba_chybi: true, plan_haleru: 0 })
+ma('jen bez sazby: Předpoklad „bez sazby“, místo čisté důvod sazba, ne „nic odpracovaného“',
+  `${blok(hNicSazby, 'hruba')['Předpoklad za měsíc']} ${text(hNicSazby).includes('Bez hodinové sazby se hrubá ani čistá spočítat nedá')} ${/nic odpracovaného/.test(text(hNicSazby))}`,
+  'bez sazby true false')
+const hPrazdny = vykresli({ ...RADEK, odpracovano_minut: 0, vydelano_haleru: 0, plan_minut: 0, plan_haleru: 0, plan_smen: 0 })
+ma('prázdný měsíc (bez hodin): „Zatím není z čeho počítat“, předpoklad 0 Kč',
+  `${blok(hPrazdny, 'hruba')['Předpoklad za měsíc']} ${text(hPrazdny).includes('Zatím není z čeho počítat')}`, '0 Kč true')
+ma('rozpis má nadpisy Zaměstnanec a Firma (na telefonu jsou sloupce pod sebou)',
+  /<details class="ds-mk-rozpis">[\s\S]*<h4>Zaměstnanec<\/h4>[\s\S]*<h4>Firma<\/h4>[\s\S]*<\/details>/.test(h), true)
 
 zkus('naRadekKarty: zálohy NULL zůstanou NULL, neznámá volba = odecitat',
   () => { const r = naRadekKarty({ ...RADEK, zalohy_haleru: null, zobrazeni: 'cokoli' }); return `${r.zalohy_haleru} ${r.zobrazeni}` },
