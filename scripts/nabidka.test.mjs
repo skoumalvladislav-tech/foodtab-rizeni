@@ -420,6 +420,9 @@ async function scena(popis, [databaze, rozsah, cesta, rozsahy = []], kontroly) {
   const naFirme = authz.resolveScope(ctx, rozsah).level === 'tenant'
   const polozky = ctx.modules.flatMap((m) => nabidka.polozkyModulu(ctx, m.key, naFirme))
   const nastaveni = nabidka.polozkyNastaveni(ctx)
+  // Jako layout (1. 12. 2026): zkratka Záloh do spodní lišty, jen s právem.
+  const z = nabidka.zkratkaZaloh(ctx)
+  const zkratkaZaloh = z ? { segment: z.segment, nazev: z.nazev, kratky: z.kratky, ikona: z.ikona, hotovo: z.hotovo, modul: z.modul } : null
   const h = spustit(() =>
     createElement(AppShell, {
       rozsah,
@@ -437,6 +440,7 @@ async function scena(popis, [databaze, rozsah, cesta, rozsahy = []], kontroly) {
       moduly: [],
       polozky,
       nastaveni,
+      zkratkaZaloh,
       cilNastaveni: null,
       nazvyModulu: nabidka.NAZVY_MODULU,
     }, null),
@@ -1456,6 +1460,118 @@ console.log('\n== Jiné platby: položku pustí kterékoli právo agendy ==')
   } finally {
     nabidka.NABIDKA.pop()
   }
+}
+
+/*
+  SPODNÍ LIŠTA: PÍCHNOUT A ZÁLOHY (1. 12. 2026)
+
+  Zadání majitele: zaměstnanci mají dole v liště „zvýrazněné jako první"
+  píchání příchodů a odchodů; kdo smí vydávat zálohy, má tam Zálohy
+  místo Zaměstnanců. Skládá to lib/spodni-lista.ts (čistá funkce má
+  vlastní scripts/spodni-lista.test.mjs); tady se hlídá, že to rám
+  opravdu kreslí nad SKUTEČNOU nabídkou a že Zálohy dostane jen ten,
+  komu je nabídka (zkratkaZaloh, advances.manage) dá.
+*/
+console.log('\n== Spodní lišta: Píchnout a Zálohy (1. 12. 2026) ==')
+
+const odkazyListy = (h) => lista(h).mista.map((u) => u.props.href ?? null)
+const tridy = (u) => String(u?.props?.className ?? '')
+const RADOVY_LISTA = { ...CISNIK, kontext: { ...CISNIK.kontext, permissions: ['shifts.read', 'communication.read', 'tasks.read'] } }
+const sPravem = (prava) => ({ ...CISNIK, kontext: { ...CISNIK.kontext, permissions: [...RADOVY_LISTA.kontext.permissions, ...prava] } })
+// Tvar ikony píchačky (app/[rozsah]/ikona.tsx) — šipka do dveří.
+const TVAR_PICHACKY = 'M11.5 3.5h3.5a1.5 1.5 0 011.5 1.5v10'
+
+await scena('lišta: řadový na Dnes', [RADOVY_LISTA, 'cerna-perla', '/cerna-perla/dnes'], ({ h }) => {
+  const l = lista(h)
+  const odkazy = odkazyListy(h)
+  ok('řadový: lišta Píchnout · Dnes · Směny · Vzkazy (adresy)' + ` — ${odkazy.join(', ')}`,
+    odkazy.join(' ') === '/cerna-perla/dochazka /cerna-perla/dnes /cerna-perla/smeny /cerna-perla/vzkazy-a-ukoly')
+  const prvni = l.mista[0]
+  ok('  první je zvýrazněné (ft-mob-pichnout) a jen to', tridy(prvni).includes('ft-mob-pichnout') &&
+    l.mista.slice(1).every((u) => !tridy(u).includes('ft-mob-pichnout')))
+  ok('  s nápisem „Píchnout" a celým názvem pro odečítač',
+    Boolean(prvni) && h.text(prvni).includes('Píchnout') && prvni.props['aria-label'] === 'Píchnout příchod nebo odchod')
+  ok('  s ikonou píchačky v mosazném kruhu',
+    Boolean(prvni) && /class="ft-mob-pichnout-kruh"[\s\S]*M11\.5 3\.5h3\.5/.test(h.html(prvni)))
+  ok('  a nesvítí (je na Dnes); svítí Dnes',
+    Boolean(prvni) && !tridy(prvni).split(' ').includes('on') && tridy(l.mista[1]).split(' ').includes('on'))
+  ok('  Zálohy v liště nemá (nesmí je vyplácet)', !odkazy.includes('/cerna-perla/dochazka/zalohy'))
+  ok('  pořád čtyři místa a Více', l.mista.length === 4 && l.posledni === l.vice && l.vice !== null)
+})
+
+await scena('lišta: řadový na Moje docházce', [RADOVY_LISTA, 'cerna-perla', '/cerna-perla/dochazka'], ({ h }) => {
+  const prvni = lista(h).mista[0]
+  ok('na /dochazka svítí Píchnout (on + aria-current)',
+    tridy(prvni).split(' ').includes('on') && prvni?.props['aria-current'] === 'page')
+})
+
+await scena('lišta: vyplácí zálohy, na Dnes', [sPravem(['advances.manage']), 'cerna-perla', '/cerna-perla/dnes'], ({ h }) => {
+  const l = lista(h)
+  const odkazy = odkazyListy(h)
+  ok('advances.manage: lišta Píchnout · Dnes · Směny · Zálohy' + ` — ${odkazy.join(', ')}`,
+    odkazy.join(' ') === '/cerna-perla/dochazka /cerna-perla/dnes /cerna-perla/smeny /cerna-perla/dochazka/zalohy')
+  ok('  Zálohy s nápisem „Zálohy"', Boolean(l.mista[3]) && h.text(l.mista[3]).includes('Zálohy'))
+  ok('  Zaměstnanci v liště nejsou', !odkazy.includes('/cerna-perla/dochazka/lide'))
+  const panel = otevritVice(h)
+  const vice = panel ? h.html(panel) : ''
+  ok('  ale pod Více jsou', maOdkaz(vice, '/cerna-perla/dochazka/lide'))
+  ok('  a Více nemá zvláštní položku Záloh (zkratka není v nabídce)',
+    panel !== null && !maOdkaz(vice, '/cerna-perla/dochazka/zalohy'))
+})
+
+await scena('lišta: vyplácí zálohy, na Zálohách', [sPravem(['advances.manage']), 'cerna-perla', '/cerna-perla/dochazka/zalohy'], ({ h }) => {
+  const l = lista(h)
+  const zalohy = l.mista.find((u) => u.props.href === '/cerna-perla/dochazka/zalohy')
+  ok('na /dochazka/zalohy svítí Zálohy (on + aria-current)',
+    tridy(zalohy).split(' ').includes('on') && zalohy?.props['aria-current'] === 'page')
+  ok('  a Píchnout ne', !tridy(l.mista[0]).split(' ').includes('on'))
+})
+
+await scena('lišta: vyplácí zálohy, na Zaměstnancích', [sPravem(['advances.manage']), 'cerna-perla', '/cerna-perla/dochazka/lide'], ({ h }) => {
+  const l = lista(h)
+  ok('na /dochazka/lide (Zaměstnanci pod Více) v liště nesvítí nic, ani Píchnout',
+    l.mista.length === 4 && l.mista.every((u) => !tridy(u).split(' ').includes('on')))
+})
+
+await scena('lišta: vidí Zaměstnance bez záloh', [sPravem(['payroll.read']), 'cerna-perla', '/cerna-perla/dnes'], ({ h }) => {
+  const odkazy = odkazyListy(h)
+  ok('payroll.read bez záloh: lišta Píchnout · Dnes · Směny · Zaměstnanci (otázka 303)' + ` — ${odkazy.join(', ')}`,
+    odkazy.join(' ') === '/cerna-perla/dochazka /cerna-perla/dnes /cerna-perla/smeny /cerna-perla/dochazka/lide')
+})
+
+await scena('lišta: majitel ve Financích', [MAJITEL, 'cerna-perla', '/cerna-perla/finance'], ({ h }) => {
+  const l = lista(h)
+  ok('Finance: v liště obrazovky Financí, Píchnout ani Zálohy ne (otázka 302)',
+    l.mista.length === 4 && l.mista.every((u) => String(u.props.href ?? '').startsWith('/cerna-perla/finance')) &&
+      !h.html(l.nav).includes('ft-mob-pichnout'))
+})
+
+{
+  globalThis.__databaze = RADOVY_LISTA
+  const bez = nabidka.zkratkaZaloh(await authz.getContext('t1'))
+  globalThis.__databaze = sPravem(['advances.manage'])
+  const s = nabidka.zkratkaZaloh(await authz.getContext('t1'))
+  globalThis.__databaze = sPravem(['payroll.read', 'attendance.read'])
+  const jine = nabidka.zkratkaZaloh(await authz.getContext('t1'))
+  const bezProvozu = sPravem(['advances.manage'])
+  globalThis.__databaze = { ...bezProvozu, kontext: { ...bezProvozu.kontext, modules: MODULY.map((m) => (m.key === 'provoz' ? { ...m, active: false } : m)) } }
+  const vypnuty = nabidka.zkratkaZaloh(await authz.getContext('t1'))
+  ok('zkratkaZaloh: bez práva null', bez === null)
+  ok('  s advances.manage Zálohy (dochazka/zalohy, „Zálohy", „Vyplatit zálohy")',
+    s?.segment === 'dochazka/zalohy' && s?.kratky === 'Zálohy' && s?.nazev === 'Vyplatit zálohy' && s?.hotovo === true)
+  ok('  jiná práva Zaměstnanců (výdělky, docházka) zkratku nedají', jine === null)
+  ok('  s vypnutým Provozem null', vypnuty === null)
+  ok('zkratka Záloh NENÍ v nabídce (sloupec ani Více ji nezdvojí)',
+    ![...nabidka.NABIDKA, ...nabidka.NASTAVENI].some((p) => p.segment === 'dochazka/zalohy'))
+  ok('  stránka, kam vede, existuje', existsSync('app/[rozsah]/dochazka/zalohy/page.tsx'))
+}
+
+{
+  // Layout se nespouští (serverová komponenta s databází) — aspoň že
+  // zkratku z nabídky opravdu předává rámu.
+  const layout = readFileSync('app/[rozsah]/layout.tsx', 'utf8')
+  ok('layout bere zkratku z nabídky (zkratkaZaloh(ctx))', /=\s*zkratkaZaloh\(ctx\)/.test(layout))
+  ok('  a předává ji rámu (zkratkaZaloh={…})', /\bzkratkaZaloh=\{zalohyDoListy\}/.test(layout))
 }
 
 console.log(chyb === 0 ? '\nVŠECHNY KONTROLY PROŠLY\n' : `\n${chyb} KONTROL SPADLO\n`)
