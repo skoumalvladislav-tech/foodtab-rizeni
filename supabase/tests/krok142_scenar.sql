@@ -334,6 +334,12 @@ select set_config('test.user_id', :'u_cizi', false);
 select pg_temp.check('majitel cizí firmy: naši Janu nedostane ani přes naši, ani přes svou firmu',
   not exists (select 1 from public.mzdova_karta(:'firma', :'m_minus', :'jana'))
   and not exists (select 1 from public.mzdova_karta(:'cizi_firma', :'m_minus', :'jana')));
+-- U Jany drží i can_read_scoped (její pobočka patří naší firmě). Náš
+-- majitel pobočku nemá: přes cizí firmu by ho pustilo has_access(cizí
+-- firma, payroll.read, null) a drží jen e.tenant_id = p_tenant.
+-- (Rozbití 1. 12.: bez toho filtru předchozí kontrola prošla.)
+select pg_temp.check('majitel cizí firmy: našeho majitele (bez pobočky) přes svou firmu nedostane',
+  not exists (select 1 from public.mzdova_karta(:'cizi_firma', :'m_minus', :'majitel')));
 
 select set_config('test.user_id', :'u_pozast', false);
 select pg_temp.check('pozastavené členství: ani svoje karta',
