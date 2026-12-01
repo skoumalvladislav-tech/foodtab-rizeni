@@ -33,7 +33,7 @@
 --  5. Změna měsíce: kdo smí (advances.manage na pobočce výdeje), cizí
 --     firma, stornovaná, rozsah, „uzavřený" měsíc (otázka 299), audit,
 --     a že se součty přestěhují.
---  6. Katalog: granty a definer.
+--  6. Katalog: granty a definer (v souboru PRVNÍ, oddíl 0).
 --
 -- Výjimky se kontrolují i s HLÁŠKOU, ne jen s kódem: rozsah měsíce
 -- hlídá omezení na tabulce i funkce (kvůli hlášce) — vyndání funkční
@@ -157,6 +157,41 @@ select v.vydelano_haleru as jana_m0 from app.earnings(:'jana', :'m0') v \gset
 select pg_temp.check('příprava: Jana má v předchozím měsíci vyděláno aspoň 1 000 Kč, v tomhle nic',
   :'jana_minus'::integer >= 100000 and :'jana_m0'::integer = 0);
 
+
+-- =====================================================================
+\echo '== 0. Katalog: granty a definer ============================='
+-- =====================================================================
+-- PRVNÍ schválně (1. 12. 2026): s funkcí přepnutou na invoker spadla dřív
+-- kontrola chování („Jana bez práva měsíc nezmění", jiná výjimka) a tahle
+-- se vůbec nedočkala. Katalog nezávisí na datech, tak jde před chování.
+
+select pg_temp.check('vyplatit_zalohu je jen jedna (PostgREST nemá dva kandidáty)',
+  (select count(*) from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+    where n.nspname = 'public' and p.proname = 'vyplatit_zalohu') = 1);
+select pg_temp.check('vyplatit_zalohu s měsícem: authenticated ano, anon ne',
+  has_function_privilege('authenticated',
+    'public.vyplatit_zalohu(uuid, uuid, integer, text, uuid, uuid, date)', 'execute')
+  and not has_function_privilege('anon',
+    'public.vyplatit_zalohu(uuid, uuid, integer, text, uuid, uuid, date)', 'execute'));
+select pg_temp.check('zmenit_mesic_zalohy: authenticated ano, anon ne',
+  has_function_privilege('authenticated', 'public.zmenit_mesic_zalohy(uuid, uuid, date)', 'execute')
+  and not has_function_privilege('anon', 'public.zmenit_mesic_zalohy(uuid, uuid, date)', 'execute'));
+select pg_temp.check('zmenit_mesic_zalohy je definer s prázdnou search_path',
+  (select p.prosecdef and p.proconfig @> array['search_path=""']
+     from pg_proc p where p.oid = to_regprocedure('public.zmenit_mesic_zalohy(uuid, uuid, date)')));
+select pg_temp.check('zalohy_pobocky a moje_nepotvrzene_zalohy: authenticated ano, anon ne',
+  has_function_privilege('authenticated', 'public.zalohy_pobocky(uuid, date, date, uuid)', 'execute')
+  and not has_function_privilege('anon', 'public.zalohy_pobocky(uuid, date, date, uuid)', 'execute')
+  and has_function_privilege('authenticated', 'public.moje_nepotvrzene_zalohy(uuid)', 'execute')
+  and not has_function_privilege('anon', 'public.moje_nepotvrzene_zalohy(uuid)', 'execute'));
+select pg_temp.check('spoušť výchozího měsíce nejde zavolat zvenku',
+  not has_function_privilege('authenticated', 'app.zaloha_vychozi_mesic()', 'execute')
+  and not has_function_privilege('anon', 'app.zaloha_vychozi_mesic()', 'execute'));
+select pg_temp.check('měsíc jde číst (sloupcový grant), zapisovat do advances ne',
+  has_column_privilege('authenticated', 'public.advances', 'mesic', 'select')
+  and not has_column_privilege('authenticated', 'public.advances', 'mesic', 'update')
+  and not has_table_privilege('authenticated', 'public.advances', 'update')
+  and not has_table_privilege('authenticated', 'public.advances', 'insert'));
 
 -- =====================================================================
 \echo '== 1. Sloupec a pravidla na tabulce ========================='
@@ -537,37 +572,5 @@ select pg_temp.check('majitel změní i zálohu z pobočky B',
   :'petr_novy'::date = :'m_plus'::date
   and (select mesic from public.advances where id = :'zal_petr') = :'m_plus'::date);
 
-
--- =====================================================================
-\echo '== 6. Katalog: granty a definer ============================='
--- =====================================================================
-
-select pg_temp.check('vyplatit_zalohu je jen jedna (PostgREST nemá dva kandidáty)',
-  (select count(*) from pg_proc p join pg_namespace n on n.oid = p.pronamespace
-    where n.nspname = 'public' and p.proname = 'vyplatit_zalohu') = 1);
-select pg_temp.check('vyplatit_zalohu s měsícem: authenticated ano, anon ne',
-  has_function_privilege('authenticated',
-    'public.vyplatit_zalohu(uuid, uuid, integer, text, uuid, uuid, date)', 'execute')
-  and not has_function_privilege('anon',
-    'public.vyplatit_zalohu(uuid, uuid, integer, text, uuid, uuid, date)', 'execute'));
-select pg_temp.check('zmenit_mesic_zalohy: authenticated ano, anon ne',
-  has_function_privilege('authenticated', 'public.zmenit_mesic_zalohy(uuid, uuid, date)', 'execute')
-  and not has_function_privilege('anon', 'public.zmenit_mesic_zalohy(uuid, uuid, date)', 'execute'));
-select pg_temp.check('zmenit_mesic_zalohy je definer s prázdnou search_path',
-  (select p.prosecdef and p.proconfig @> array['search_path=""']
-     from pg_proc p where p.oid = to_regprocedure('public.zmenit_mesic_zalohy(uuid, uuid, date)')));
-select pg_temp.check('zalohy_pobocky a moje_nepotvrzene_zalohy: authenticated ano, anon ne',
-  has_function_privilege('authenticated', 'public.zalohy_pobocky(uuid, date, date, uuid)', 'execute')
-  and not has_function_privilege('anon', 'public.zalohy_pobocky(uuid, date, date, uuid)', 'execute')
-  and has_function_privilege('authenticated', 'public.moje_nepotvrzene_zalohy(uuid)', 'execute')
-  and not has_function_privilege('anon', 'public.moje_nepotvrzene_zalohy(uuid)', 'execute'));
-select pg_temp.check('spoušť výchozího měsíce nejde zavolat zvenku',
-  not has_function_privilege('authenticated', 'app.zaloha_vychozi_mesic()', 'execute')
-  and not has_function_privilege('anon', 'app.zaloha_vychozi_mesic()', 'execute'));
-select pg_temp.check('měsíc jde číst (sloupcový grant), zapisovat do advances ne',
-  has_column_privilege('authenticated', 'public.advances', 'mesic', 'select')
-  and not has_column_privilege('authenticated', 'public.advances', 'mesic', 'update')
-  and not has_table_privilege('authenticated', 'public.advances', 'update')
-  and not has_table_privilege('authenticated', 'public.advances', 'insert'));
 
 \echo '== KROK 141 HOTOV ============================================'

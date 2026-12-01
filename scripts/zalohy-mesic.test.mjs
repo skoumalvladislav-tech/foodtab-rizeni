@@ -513,6 +513,8 @@ const zalTed = await strankaUctu('zalohy')
 ma('Moje zálohy v běžícím měsíci: šipka na leden je',
   /href="\/cerna-perla\/dochazka\/moje-zalohy\?mesic=2027-01"/.test(zalTed.html), true)
 ma('Moje zálohy v lednu: šipka dál (únor) není', /mesic=2027-02/.test((await strankaUctu('zalohy', '2027-01')).html), false)
+ma('Moje zálohy v lednu: popis „příští měsíc", ne běžící ani uzavřený',
+  text((await strankaUctu('zalohy', '2027-01')).html).includes('příští měsíc — zálohy, které k němu už patří'), true)
 ma('Můj výdělek v běžícím měsíci: šipka dopředu není', /Následující měsíc/.test((await strankaUctu('vydelek')).html), false)
 
 /* ======================================================================
@@ -531,7 +533,12 @@ const radekDne = (den) => hDny.match(new RegExp(`<tr data-den="${den}">[\\s\\S]*
 ma('2. 12. v listopadu: „vyplaceno v jiném měsíci"', text(radekDne('2026-12-02')).includes('vyplaceno v jiném měsíci'), true)
 ma('20. 11.: bez poznámky (a řádek se vykreslil)',
   radekDne('2026-11-20').length > 0 && !text(radekDne('2026-11-20')).includes('vyplaceno v jiném měsíci'), true)
-ma('Celkem poznámku nemá', /data-den="celkem"[^]*?vyplaceno v jiném měsíci/.test(hDny.match(/<tfoot>[\s\S]*?<\/tfoot>/)?.[0] ?? ''), false)
+// Karta pro telefon (tam se poznámka u dnů kreslí taky) i patička
+// tabulky. Den „celkem" není den — bez podmínky by z něj byl „jiný měsíc".
+const kartaCelkem = hDny.match(/<li[^>]*data-den="celkem"[^>]*>[\s\S]*?<\/li>/)?.[0] ?? ''
+ma('Celkem poznámku nemá (karta i patička; karta se vykreslila)',
+  kartaCelkem.includes('Celkem') && !kartaCelkem.includes('vyplaceno v jiném měsíci')
+    && !(hDny.match(/<tfoot>[\s\S]*?<\/tfoot>/)?.[0] ?? '').includes('vyplaceno v jiném měsíci'), true)
 
 /* ======================================================================
    8. UPOZORNĚNÍ A KARTA K POTVRZENÍ
