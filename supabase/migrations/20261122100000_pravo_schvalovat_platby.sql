@@ -1966,7 +1966,12 @@ grant execute on function public.obnovit_fakturu_z_archivu(uuid, uuid) to authen
 --     jednoho klienta KB může pokrývat víc účtů — firemní i pobočky);
 --   * Salt Edge čte connection_id a account_id jen klíčem aplikace,
 --     vlastní přístup k bance připojení nemá;
---   * Enable Banking čte account_uid klíčem aplikace.
+--   * Enable Banking čte account_uid klíčem aplikace. Pohyby dnes
+--     nestahuje (lib/banka/konektory.ts, vědomá mezera); account_uid
+--     zapisuje návrat z banky pod přihlášeným. ROZHODNOUT (otázka 168):
+--     než se zapojí do synchronizace, musí account_uid zapisovat služba
+--     (jako connection_id u Salt Edge) — první výběr přihlášeným by šel
+--     zkopírovat z firemního připojení bez přístupu do banky.
 -- Přepsáním těch klíčů by připojení účtu pobočky začalo číst bankovní
 -- účet firmy — stejná oklika jako přesměrování cíle. A připojení
 -- odpojené přímým zápisem si uložený přístup nechává (maže ho jen RPC
