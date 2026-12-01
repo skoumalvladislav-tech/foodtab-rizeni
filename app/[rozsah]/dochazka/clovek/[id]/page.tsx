@@ -24,6 +24,7 @@ import Ikona from "../../../ikona";
 import Nadpis from "../../../nadpis";
 import DochazkaZalozky from "../../zalozky";
 import zalozkyDochazky from "../../zalozky-prava";
+import MzdovaKarta, { naRadekKarty } from "../../karta";
 import SmenyCloveka, { type ObdobiCloveka, type Vysledek } from "../smeny-cloveka";
 
 export const dynamic = "force-dynamic";
@@ -202,10 +203,18 @@ export default async function DochazkaCloveka({
   // sama, tady se jen nenabízí tlačítko, které by skončilo odmítnutím.
   const smiZapsat = spravovane.length > 0 && (!clovek.je_sam || ctx.jeMajitel);
 
-  const [useky, penize] = await Promise.all([
+  /*
+    Osobní karta „Měsíc v číslech“ (1. 12. 2026) jen s penězi. Práva
+    hlídá databáze (public.mzdova_karta: payroll.read podmínkou
+    z vydelky_prehled), tady se jen neptá ten, kdo je nemá.
+  */
+  const [useky, penize, kartaVysledek] = await Promise.all([
     supabase.rpc("useky_cloveka", { p_tenant: tenantId, p_employee: id, p_mesic: mesic }),
     sPenezi
       ? supabase.rpc("vydelek_cloveka_po_dnech", { p_tenant: tenantId, p_employee: id, p_mesic: mesic })
+      : Promise.resolve({ data: null, error: null }),
+    sPenezi
+      ? supabase.rpc("mzdova_karta", { p_tenant: tenantId, p_mesic: mesic, p_employee: id })
       : Promise.resolve({ data: null, error: null }),
   ]);
   if (funkceNeexistuje(useky.error)) {
@@ -221,6 +230,13 @@ export default async function DochazkaCloveka({
   }
   if (useky.error) throw new DotazSelhal("úseky docházky", useky.error);
   if (penize.error && !funkceNeexistuje(penize.error)) throw new DotazSelhal("výdělek po dnech", penize.error);
+  // Nenasazená migrace karty: karta se nekreslí, docházka běží dál.
+  if (kartaVysledek.error && !funkceNeexistuje(kartaVysledek.error)) {
+    throw new DotazSelhal("osobní karta", kartaVysledek.error);
+  }
+  const radekKarty = kartaVysledek.error
+    ? undefined
+    : ((kartaVysledek.data ?? []) as Record<string, unknown>[])[0];
 
   const radky = ((useky.data ?? []) as Record<string, unknown>[])
     .map(naRadekUseku)
@@ -246,6 +262,9 @@ export default async function DochazkaCloveka({
       {hlavicka}
       <div style={obal}>
         {zalozky}
+        {radekKarty ? (
+          <MzdovaKarta radek={naRadekKarty(radekKarty)} mesic={mesic} obdobi={obdobi} />
+        ) : null}
         <SmenyCloveka
           rozsah={rozsah}
           osoba={{ id, jmeno: clovek.full_name }}

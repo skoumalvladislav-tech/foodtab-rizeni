@@ -13,6 +13,7 @@ import DochazkaZalozky from "../zalozky";
 import zalozkyDochazky from "../zalozky-prava";
 import { potvrditMojiZalohu } from "../zalohy/akce";
 import ZalohyKPotvrzeni, { HlaskaPotvrzeniZalohy, type ZalohaKPotvrzeni } from "../zalohy-k-potvrzeni";
+import MzdovaKarta, { naRadekKarty } from "../karta";
 import UcetZamestnance, { type ObdobiUctu, type RadekUctu, type RezimUctu, type Zobrazeni } from "./ucet";
 
 /**
@@ -198,10 +199,19 @@ export default async function StrankaUctu({
   const obdobi: ObdobiUctu =
     mesic < tenhleMesic ? "minuly" : mesic > tenhleMesic ? "pristi" : "tento";
 
-  const { data, error } = await supabase.rpc("muj_pracovni_ucet", {
-    p_tenant: tenantId,
-    p_mesic: mesic,
-  });
+  /*
+    OSOBNÍ KARTA „Měsíc v číslech“ (1. 12. 2026) — jen ve Výdělku.
+    Vlastní funkce v databázi (public.mzdova_karta, migrace
+    20261204100000); bez parametru zaměstnance je to karta přihlášeného,
+    práva hlídá ona. Ptá se souběžně s účtem.
+  */
+  const [ucet, kartaVysledek] = await Promise.all([
+    supabase.rpc("muj_pracovni_ucet", { p_tenant: tenantId, p_mesic: mesic }),
+    rezim === "vydelek"
+      ? supabase.rpc("mzdova_karta", { p_tenant: tenantId, p_mesic: mesic })
+      : Promise.resolve({ data: null, error: null }),
+  ]);
+  const { data, error } = ucet;
 
   // Nenasazená migrace obrazovku neshodí; prominutí JEN pro chybějící
   // funkci, cokoli jiného je porucha a padá (stejně jako Výdělky).
@@ -220,6 +230,19 @@ export default async function StrankaUctu({
   if (error) throw new DotazSelhal("můj pracovní účet", error);
 
   const radky = ((data ?? []) as Record<string, unknown>[]).map(naRadek);
+
+  // Nenasazená migrace karty: karta se nekreslí, účet běží dál. Jiná
+  // chyba obrazovku shodí — mlčky chybějící karta by vypadala jako
+  // „nic odpracovaného“.
+  if (kartaVysledek.error && !funkceNeexistuje(kartaVysledek.error)) {
+    throw new DotazSelhal("osobní karta", kartaVysledek.error);
+  }
+  const radekKarty = kartaVysledek.error
+    ? undefined
+    : ((kartaVysledek.data ?? []) as Record<string, unknown>[])[0];
+  const karta = radekKarty ? (
+    <MzdovaKarta radek={naRadekKarty(radekKarty)} mesic={mesic} obdobi={obdobi === "minuly" ? "minuly" : "tento"} />
+  ) : null;
 
   /*
     Volba firmy u záloh. S řádky ji nese každý řádek (databáze ji právě
@@ -260,6 +283,7 @@ export default async function StrankaUctu({
           obdobi={obdobi}
           predchozi={{ href: odkaz(predchozi), mesic: predchozi }}
           nasledujici={nasledujici <= nejdal ? { href: odkaz(nasledujici), mesic: nasledujici } : null}
+          karta={karta}
         />
       </div>
     </>

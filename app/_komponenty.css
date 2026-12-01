@@ -2843,6 +2843,53 @@ span.ck-box { cursor: default; }
 }
 
 /* =====================================================================
+   OSOBNÍ KARTA „MĚSÍC V ČÍSLECH“ (1. 12. 2026) — app/[rozsah]/dochazka/karta.tsx
+   Hodiny, hrubá a orientační čistá + náklady zaměstnavatele. NESMÍ
+   vypadat jako výplatní páska: žádná tabulka s hlavičkou, „orientačně“
+   v úvodu i jako štítek v nadpisu bloku, „Počítáno jako…“ hned pod
+   čísly. Řádky jsou `.ds-vy-radek` z Výdělků, čísla patkově (`.ds-cislo`).
+
+   Kontejner je karta sama: stojí na Můj výdělek i na Docházce člověka,
+   v různě širokém obsahu. Tři bloky vedle sebe od 700 px obsahu, pod
+   tím pod sebou (telefon).
+   ===================================================================== */
+
+.ds-mk { container-type: inline-size; }
+.ds-mk-uvod { margin: -6px 0 14px; font-size: 13px; line-height: 1.45; color: var(--muted); max-width: 76ch; }
+.ds-mk-mrizka { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px 28px; }
+@container (max-width: 700px) { .ds-mk-mrizka { grid-template-columns: minmax(0, 1fr); } }
+.ds-mk-blok { min-width: 0; }
+.ds-mk-blok h3 {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px;
+  margin: 0 0 8px; font-size: 15px; line-height: 1.3; font-weight: 600;
+}
+.ds-mk dl { display: grid; gap: 6px; margin: 0; font-size: 13.5px; min-width: 0; }
+.ds-mk .ds-vy-radek dd { white-space: nowrap; font-size: 15px; }
+.ds-mk-pod { display: block; font-size: 12px; color: var(--muted); }
+.ds-mk-soucet { padding-top: 6px; border-top: 1px solid var(--line); }
+.ds-mk-soucet dt, .ds-mk-soucet dd { font-weight: 600; color: var(--ink); }
+.ds-mk-stitek {
+  padding: 1px 8px; border-radius: 10px; background: var(--sunken);
+  color: var(--muted); font-family: inherit; font-size: 11.5px; font-weight: 500; white-space: nowrap;
+}
+.ds-mk-nepocita { margin: 0; font-size: 13.5px; line-height: 1.45; color: var(--muted); }
+.ds-mk-varovani { margin: 14px 0 0; font-size: 13px; font-weight: 600; color: var(--pozor); }
+
+.ds-mk-rozpis { margin-top: 16px; padding-top: 4px; border-top: 1px solid var(--line); }
+.ds-mk-rozpis summary {
+  display: flex; align-items: center; min-height: 44px; cursor: pointer;
+  font-size: 14px; font-weight: 500; color: var(--ink);
+}
+.ds-mk-rozpis summary:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; border-radius: 4px; }
+.ds-mk-rozpis .ds-mk-mrizka { grid-template-columns: repeat(2, minmax(0, 1fr)); padding-bottom: 4px; }
+@container (max-width: 700px) { .ds-mk-rozpis .ds-mk-mrizka { grid-template-columns: minmax(0, 1fr); } }
+
+.ds-mk-jako { margin-top: 14px; font-size: 12.5px; line-height: 1.5; color: var(--muted); max-width: 76ch; }
+.ds-mk-jako p { margin: 0 0 2px; font-weight: 600; }
+.ds-mk-jako ul { display: grid; gap: 3px; margin: 0; padding-left: 18px; }
+.ds-mk-paticka { margin: 12px 0 0; font-size: 12.5px; line-height: 1.5; color: var(--muted); max-width: 76ch; }
+
+/* =====================================================================
    Docházka člověka po dnech (27. 9. 2026) — /dochazka/clovek/[id]
    a oddíl „Moje úseky" v Můj účet.
 
