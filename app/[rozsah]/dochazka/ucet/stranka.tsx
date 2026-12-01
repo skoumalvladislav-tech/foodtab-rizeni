@@ -186,10 +186,17 @@ export default async function StrankaUctu({
   }
 
   const tenhleMesic = `${dnes.slice(0, 7)}-01`;
-  // Do budoucna se nechodí — uzavřená docházka tam z principu není.
+  /*
+    Do budoucna se ve Výdělku nechodí — uzavřená docházka tam z principu
+    není. V Zálohách o JEDEN měsíc ano (1. 12. 2026, migrace
+    20261203100000): záloha se dá vyplatit dopředu k příštímu měsíci
+    a zaměstnanec ji musí najít dřív, než ten měsíc začne.
+  */
+  const nejdal = rezim === "zalohy" ? posunMesic(tenhleMesic, 1) : tenhleMesic;
   const mesic =
-    mesicZAdresy && `${mesicZAdresy}-01` <= tenhleMesic ? `${mesicZAdresy}-01` : tenhleMesic;
-  const obdobi: ObdobiUctu = mesic < tenhleMesic ? "minuly" : "tento";
+    mesicZAdresy && `${mesicZAdresy}-01` <= nejdal ? `${mesicZAdresy}-01` : tenhleMesic;
+  const obdobi: ObdobiUctu =
+    mesic < tenhleMesic ? "minuly" : mesic > tenhleMesic ? "pristi" : "tento";
 
   const { data, error } = await supabase.rpc("muj_pracovni_ucet", {
     p_tenant: tenantId,
@@ -252,7 +259,7 @@ export default async function StrankaUctu({
           mesic={mesic}
           obdobi={obdobi}
           predchozi={{ href: odkaz(predchozi), mesic: predchozi }}
-          nasledujici={nasledujici <= tenhleMesic ? { href: odkaz(nasledujici), mesic: nasledujici } : null}
+          nasledujici={nasledujici <= nejdal ? { href: odkaz(nasledujici), mesic: nasledujici } : null}
         />
       </div>
     </>

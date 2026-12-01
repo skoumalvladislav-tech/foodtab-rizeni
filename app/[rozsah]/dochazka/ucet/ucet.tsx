@@ -70,8 +70,11 @@ export type RadekUctu = {
 
 export type Zobrazeni = "odecitat" | "jen_ukazat" | "neukazovat";
 
-/** Běžící, nebo uzavřený měsíc (do budoucna se tu nechodí). */
-export type ObdobiUctu = "tento" | "minuly";
+/**
+ * Běžící, uzavřený, nebo příští měsíc. Do příštího jen v Zálohách
+ * (záloha vyplacená dopředu k příštímu měsíci, 1. 12. 2026).
+ */
+export type ObdobiUctu = "tento" | "minuly" | "pristi";
 
 /** Kterou záložku Moje docházky komponenta kreslí. */
 export type RezimUctu = "vydelek" | "zalohy";
@@ -133,7 +136,9 @@ export default function UcetZamestnance({
           <span>
             {obdobi === "tento"
               ? "běžící měsíc — do dneška, co je uzavřené"
-              : "uzavřený měsíc"}
+              : obdobi === "pristi"
+                ? "příští měsíc — zálohy, které k němu už patří"
+                : "uzavřený měsíc"}
           </span>
         </p>
         {/* Měsíc v adrese, šipky jsou odkazy — stejně jako na Výdělcích. */}
@@ -254,7 +259,10 @@ export default function UcetZamestnance({
                 <tbody>
                   {dny.map((r) => (
                     <tr key={r.den} data-den={r.den}>
-                      <th scope="row">{denZkraceny(r.den)}</th>
+                      <th scope="row">
+                        {denZkraceny(r.den)}
+                        <JinyMesic den={r.den} mesic={mesic} />
+                      </th>
                       {bunkyDne(r).map((b, i) => (
                         <td key={sloupce[i + 1]}>{b}</td>
                       ))}
@@ -268,7 +276,10 @@ export default function UcetZamestnance({
             <ul className="ds-vy-karty">
               {dny.map((r) => (
                 <li key={r.den} className="ds-vy-karta" data-den={r.den}>
-                  <span className="ds-vy-jmeno">{denZkraceny(r.den)}</span>
+                  <span className="ds-vy-jmeno">
+                    {denZkraceny(r.den)}
+                    <JinyMesic den={r.den} mesic={mesic} />
+                  </span>
                   <dl>
                     {bunkyDne(r).map((b, i) => (
                       <div key={sloupce[i + 1]} className="ds-vy-radek">
@@ -314,6 +325,10 @@ export default function UcetZamestnance({
             <li>
               Zálohy jsou nestornované zálohy ze všech poboček, i ty, které
               ještě čekají na potvrzení.
+            </li>
+            <li>
+              Záloha se počítá v měsíci, ke kterému patří — i když se vyplatila
+              dřív nebo později. U takové stojí „vyplaceno v jiném měsíci“.
             </li>
             {sZustatkem ? (
               <li>
@@ -405,6 +420,17 @@ function napred(zustatekHaleru: number): boolean {
 function zbyvaHodnota(s: Souhrn): string {
   if (s.dnuBezSazby > 0 && s.vydelano === 0) return "bez sazby";
   return koruny(Math.max(0, s.zbyva));
+}
+
+/**
+ * Den výplaty mimo zobrazený měsíc (1. 12. 2026): záloha za listopad
+ * vyplacená 2. prosince stojí v listopadu na 2. 12. Bez téhle poznámky
+ * by „2. 12." v listopadové tabulce vypadalo jako chyba.
+ */
+function JinyMesic({ den, mesic }: { den: string; mesic: string }) {
+  return den.slice(0, 7) !== mesic.slice(0, 7) ? (
+    <span className="ds-vy-sazba ds-vy-pod">vyplaceno v jiném měsíci</span>
+  ) : null;
 }
 
 function BezSazby() {

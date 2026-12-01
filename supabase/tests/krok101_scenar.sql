@@ -398,9 +398,9 @@ select pg_temp.check('výplata existuje JEDNOU — PostgREST nemá dva kandidát
 
 select pg_temp.check('výplatu smí volat přihlášený, anonym ne',
   has_function_privilege('authenticated',
-    'public.vyplatit_zalohu(uuid, uuid, integer, text, uuid, uuid)', 'execute')
+    'public.vyplatit_zalohu(uuid, uuid, integer, text, uuid, uuid, date)', 'execute')
   and not has_function_privilege('anon',
-    'public.vyplatit_zalohu(uuid, uuid, integer, text, uuid, uuid)', 'execute'));
+    'public.vyplatit_zalohu(uuid, uuid, integer, text, uuid, uuid, date)', 'execute'));
 
 select pg_temp.check('pomocnou funkci nevolá zvenku nikdo',
   not has_function_privilege('authenticated',
