@@ -257,7 +257,14 @@ export function castkyTextem(castky: readonly CastkaVMene[], format: (castka: nu
   return castky.map((c) => format(c.castkaHaleru / 100, c.mena)).join(' · ')
 }
 
-/** Seznam faktur dodavatele: podle registru, jinak podle textu (jako dřív). */
+/**
+ * Seznam faktur dodavatele: podle registru, jinak podle textu (jako dřív).
+ * ROZHODNOUT (otázka 204): karta „jen podle textu" vede na seznam VŠECH
+ * faktur s tím textem — i těch, které už patří dodavateli z registru
+ * (jsou na jeho kartě). Počet v seznamu pak může být vyšší než na kartě.
+ * Kdyby měl seznam ukázat jen nepřiřazené, přibude filtr
+ * `dodavatel_id is null` (jen když je migrace kroku 6 nasazená).
+ */
 export function odkazNaFakturyDodavatele(rozsah: string, karta: Pick<KartaDodavatele, 'dodavatelId' | 'jmeno'>): string {
   const zaklad = `/${rozsah}/finance/faktury/seznam`
   if (karta.dodavatelId) return `${zaklad}?dodavatel_id=${encodeURIComponent(karta.dodavatelId)}`

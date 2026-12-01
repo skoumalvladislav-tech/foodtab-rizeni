@@ -39,6 +39,12 @@ export const dynamic = 'force-dynamic'
  *
  * Výchozí kategorie z Kategorií dodavatelů (krok 5) se nepřebírají —
  * stránka jen ukáže, co je u klíčů skupiny potvrzené.
+ *
+ * ROZHODNOUT (otázka 203): cíl sloučení vybírá databáze
+ * (app.registr_cil_skupiny — dodavatel se stejným IČO, u názvu ten, komu
+ * název patří); jinak vznikne nový dodavatel. Ručně vybrat existujícího
+ * dodavatele z Kontaktů (třeba bez IČO) obrazovka neumí — kdyby to bylo
+ * potřeba, přibude výběr a RPC dostane p_kontakt.
  */
 
 const karta = {

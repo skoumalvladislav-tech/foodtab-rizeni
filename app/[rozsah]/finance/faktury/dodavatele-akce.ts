@@ -91,6 +91,10 @@ export async function potvrditSlouceni(formData: FormData): Promise<void> {
  * dodavatele z registru, názvy, které sloučení přidalo, zmizí. Dodavatel
  * založený sloučením se z Kontaktů odebere, jen když na něj už nic
  * neodkazuje — výsledek to řekne.
+ * ROZHODNOUT (otázka 205): „odebere" = označí jako smazaný (deleted_at),
+ * jako tlačítko Smazat v Kontaktech. Kdyby měl dodavatel po návratu
+ * v Kontaktech zůstat, stačí v app.vratit_slouceni_dodavatelu vypustit
+ * blok s deleted_at.
  */
 export async function vratitSlouceni(formData: FormData): Promise<void> {
   const p = await pripravit()
