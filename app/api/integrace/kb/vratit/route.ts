@@ -7,6 +7,7 @@ import { konfiguraceKb, platnostSouhlasu, nactiUcty, vymenitKod, ziskatAccessTok
 import { precistStavKb } from '@/lib/kb-adaa-stav'
 import { synchronizovatKbPripojeni } from '@/lib/kb-adaa-sync'
 import { ucetKbJinde } from '@/lib/kb-adaa-ucty'
+import { hlaskaPripojeniBanky } from '@/lib/schvalovani'
 
 /**
  * Návrat ze souhlasu u Komerční banky (`redirect_uri`): `?code=…&state=…`.
@@ -113,13 +114,18 @@ export async function GET(request: NextRequest) {
     stazeno_do: dosavadni ? ucet.stazeno_do : undefined,
   }
   const ted = new Date().toISOString()
-  await supabase.from('integrace_pripojeni').update({
+  // Zápis se čte: databáze ho může odmítnout (krok 4 — kdo schvaluje
+  // platby jen na vybraných pobočkách, bankovní účet v připojení
+  // nevybírá). Bez kontroly by appka hlásila „připojeno" u připojení,
+  // které žádný účet nemá.
+  const { error: chybaZapisu } = await supabase.from('integrace_pripojeni').update({
     stav: vybrany ? 'pripojeno' : 'vyzaduje_pozornost',
     externi_ucet: novyUcet,
     posledni_test_kdy: ted,
     posledni_test_ok: true,
     posledni_chyba: vybrany ? null : obsazeny ?? 'Vyberte, který účet z Komerční banky patří k platebnímu účtu.',
   }).eq('id', pripojeni.id)
+  if (chybaZapisu) return nahlasit(hlaskaPripojeniBanky(chybaZapisu) ?? 'Připojení se nepodařilo uložit — zkuste to znovu.')
 
   if (obsazeny) return cil({ chyba: `${obsazeny} Obnovte souhlas a v KB vyberte účet, který patří k tomuto platebnímu účtu.` })
   if (!vybrany) return cil({ kb: `Komerční banka je připojená (${ucty.length} účtů). Vyberte, který účet appka má sledovat.` })

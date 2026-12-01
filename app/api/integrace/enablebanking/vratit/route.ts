@@ -4,6 +4,7 @@ import { getServerSupabase } from '@/lib/supabase/server'
 import { enableBankingProvider, podepsatJwt } from '@/lib/integrace-enablebanking'
 import { ZDROJ_BANKY_API } from '@/lib/banka/konektor'
 import { hlaskaPrvnihoZustatku } from '@/lib/banka/zapis'
+import { hlaskaPripojeniBanky } from '@/lib/schvalovani'
 
 /**
  * Návrat z Enable Banking po souhlasu PSU (PSD2 redirect).
@@ -56,7 +57,11 @@ export async function GET(request: NextRequest) {
   const ucet = vysledek.ucty[0]
   const puvodniExterniUcet = (pripojeni.externi_ucet ?? {}) as Record<string, unknown>
 
-  await supabase
+  // Zápis se čte: databáze ho může odmítnout (krok 4 — kdo schvaluje
+  // platby jen na vybraných pobočkách, bankovní účet v připojení
+  // nevybírá). Bez kontroly by appka hlásila „připojeno" u připojení,
+  // které žádný účet nemá.
+  const { error: chybaZapisu } = await supabase
     .from('integrace_pripojeni')
     .update({
       stav: 'pripojeno',
@@ -65,6 +70,14 @@ export async function GET(request: NextRequest) {
       posledni_test_ok: true,
     })
     .eq('id', pripojeni.id)
+  if (chybaZapisu) {
+    const duvod = hlaskaPripojeniBanky(chybaZapisu) ?? 'Připojení se nepodařilo uložit — zkuste to znovu.'
+    await supabase
+      .from('integrace_pripojeni')
+      .update({ stav: 'chyba', posledni_chyba: duvod, posledni_test_kdy: new Date().toISOString(), posledni_test_ok: false })
+      .eq('id', pripojeni.id)
+    return cil({ chyba: duvod })
+  }
 
   /*
     První zůstatek best-effort — appka na něm nestaví úspěch celého

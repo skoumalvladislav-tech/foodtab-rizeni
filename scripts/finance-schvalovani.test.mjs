@@ -373,6 +373,25 @@ ok('hlaskaPripojeniBanky: jiný kód, jiná hláška a nic → null',
     && /if \(\(znamaSpojeni \?\? \[\]\)\.length > 0\) \{\s+return NextResponse\.json\(\{ zpracovano: false/.test(webhook),
     `ověření na ${iZname}, párování na ${iParovani}`)
 }
+{
+  // Návraty z banky zapisují pod přihlášeným (spoušť 14d je hlídá): zápis
+  // bankovního účtu se čte a odmítnutí se řekne dřív, než appka ohlásí
+  // „připojeno" nebo začne stahovat.
+  const kb = bezKomentaru(cist('app/api/integrace/kb/vratit/route.ts'))
+  const iZapisKb = kb.search(/const \{ error: chybaZapisu \} = await supabase\.from\('integrace_pripojeni'\)\.update\(\{\s+stav: vybrany \? 'pripojeno'/)
+  const iChybaKb = kb.indexOf("if (chybaZapisu) return nahlasit(hlaskaPripojeniBanky(chybaZapisu) ?? 'Připojení se nepodařilo uložit")
+  const iDalKb = Math.min(...[kb.indexOf('if (obsazeny) return cil('), kb.indexOf('await synchronizovatKbPripojeni(')].map((i) => (i < 0 ? Infinity : i)))
+  ok('KB návrat: odmítnutý zápis bankovního účtu se řekne větou dřív, než appka ohlásí připojeno',
+    iZapisKb >= 0 && iChybaKb > iZapisKb && iDalKb > iChybaKb && iDalKb !== Infinity,
+    `zápis na ${iZapisKb}, kontrola na ${iChybaKb}, pokračování na ${iDalKb}`)
+  const eb = bezKomentaru(cist('app/api/integrace/enablebanking/vratit/route.ts'))
+  const iZapisEb = eb.search(/const \{ error: chybaZapisu \} = await supabase\s+\.from\('integrace_pripojeni'\)\s+\.update\(\{\s+stav: 'pripojeno',/)
+  const iChybaEb = eb.search(/if \(chybaZapisu\) \{\s+const duvod = hlaskaPripojeniBanky\(chybaZapisu\) \?\? 'Připojení se nepodařilo uložit[^']*'\s+await supabase\s+\.from\('integrace_pripojeni'\)\s+\.update\(\{ stav: 'chyba', posledni_chyba: duvod,[^\n]*\s+\.eq\('id', pripojeni\.id\)\s+return cil\(\{ chyba: duvod \}\)/)
+  const iDalEb = eb.indexOf("from('bankovni_zustatky')")
+  ok('Enable Banking návrat: odmítnutý zápis bankovního účtu se řekne větou a připojení skončí chybou dřív, než se zapíše zůstatek',
+    iZapisEb >= 0 && iChybaEb > iZapisEb && iDalEb > iChybaEb,
+    `zápis na ${iZapisEb}, kontrola na ${iChybaEb}, zůstatek na ${iDalEb}`)
+}
 
 // Formulář limitu: předvyplní platné, prázdné pole jen s „Bez limitu“.
 const formLimitu = bezKomentaru(cist('app/[rozsah]/nastaveni/limit-schvalovani.tsx'))
