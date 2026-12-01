@@ -372,6 +372,8 @@ jobs:
             || { echo "CHYBÍ hláška: KROK 113"; chybi=1; }
           grep -qE '^[[:space:]]*== KROK 115 HOTOV[[:space:]=]*$' vystup.txt \
             || { echo "CHYBÍ hláška: KROK 115"; chybi=1; }
+          grep -qE '^[[:space:]]*== KROK 116 HOTOV[[:space:]=]*$' vystup.txt \
+            || { echo "CHYBÍ hláška: KROK 116"; chybi=1; }
 
           # Marketing má vlastní číselnou řadu. Bez téhle kontroly by
           # marketing1_scenar mohl přestat běžet a nikdo by si nevšiml —
