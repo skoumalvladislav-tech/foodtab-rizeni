@@ -16,9 +16,12 @@ export const dynamic = 'force-dynamic'
  * Finance — Kontakty (CRM dodavatelů/odběratelů/partnerů).
  *
  * Firemní úroveň, bez vazby na pobočku (stejně jako suroviny/receptury).
- * Historie Faktur (`invoices.supplier`, prostý text v oddělené databázi)
- * se sem nemigruje — tahle tabulka slouží novým tokům (objednávky,
- * párování plateb), ne přepisu minulosti.
+ * Od kroku 6 Finance Fáze 0 jsou dodavatelé tady zároveň registrem
+ * dodavatelů Faktur: faktura na ně odkazuje (faktury.dodavatel_id) až po
+ * potvrzeném návrhu sloučení (Faktury → Podle dodavatele → Návrhy
+ * sloučení) a text dodavatele na faktuře se nikdy nepřepisuje. Hromadný
+ * převod historie neexistuje. Aktivní dodavatelé nesmí mít stejné IČO
+ * a IČO vaší firmy nejde zapsat jako IČO dodavatele.
  */
 
 type Kontakt = {

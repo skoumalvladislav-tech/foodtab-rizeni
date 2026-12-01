@@ -11,7 +11,8 @@ import { barvaDodavatele, inicialyDodavatele } from '@/lib/faktury-color'
 import { formatCastku, formatDatum } from '@/lib/faktury-format'
 import { STAV_CASTECNE, STAV_ODMITNUTO, STAV_UHRAZENO } from '@/lib/faktury-types'
 import { menaNeboCzk, smiOznacitUhrazenou, STAVY_PRO_RUCNI_UHRAZENI, zbyvaZaplatit } from '@/lib/finance-parovani'
-import { pouzitFiltry, type FakturyFiltry } from '@/lib/faktury-filtry'
+import { dodavatelIdZAdresy, pouzitFiltry, type FakturyFiltry } from '@/lib/faktury-filtry'
+import { dodavateleRegistru, odkazyDoRegistru } from '@/lib/dodavatel-registr-db'
 import Sdeleni from '@/app/sdeleni'
 import Ikona from '../../../ikona'
 import Nadpis from '../../../nadpis'
@@ -85,7 +86,7 @@ export default async function FakturySeznam({
   params: Promise<{ rozsah: string }>
   searchParams: Promise<{
     stav?: string; mesic?: string; kontrola?: string; archiv?: string
-    dodavatel?: string; hledat?: string; duplicity?: string; strana?: string; vyrazeno?: string; chyba?: string
+    dodavatel?: string; dodavatel_id?: string; hledat?: string; duplicity?: string; strana?: string; vyrazeno?: string; chyba?: string
   }>
 }) {
   const { rozsah } = await params
@@ -113,6 +114,8 @@ export default async function FakturySeznam({
     kontrola: sp.kontrola === '1',
     mesic: sp.mesic,
     dodavatel: sp.dodavatel,
+    // Dodavatel z registru (karty dodavatelů, krok 6) — všechny zápisy názvu.
+    dodavatelId: dodavatelIdZAdresy(sp.dodavatel_id),
     hledat: (sp.hledat ?? '').trim(),
     duplicity: sp.duplicity === '1',
   }
@@ -143,6 +146,16 @@ export default async function FakturySeznam({
   const celkem = count ?? 0
   const celkemStran = Math.max(1, Math.ceil(celkem / NA_STRANU))
   const aktualniStrana = Math.min(pozadovanaStrana, celkemStran)
+
+  // Registr dodavatelů (krok 6) zvlášť: odkaz řádku na dodavatele z registru
+  // a jméno do nadpisu. Když se nepodaří, odkazy jsou podle textu jako dřív.
+  const [odkazyRadku, dodavatelFiltru] = await Promise.all([
+    radky.length > 0 ? odkazyDoRegistru(pristupFaktury, radky.map((f) => f.id)) : Promise.resolve(null),
+    filtry.dodavatelId ? dodavateleRegistru(pristupFaktury, [filtry.dodavatelId]) : Promise.resolve(null),
+  ])
+  const jmenoDodavatele = filtry.dodavatelId
+    ? (dodavatelFiltru?.get(filtry.dodavatelId)?.nazev || 'Dodavatel z Kontaktů')
+    : filtry.dodavatel
 
   // Ruční úhrady, zbytek k zaplacení a faktury k započtení dobropisu —
   // jen pro řádky téhle stránky a jen pro správce (formuláře v nabídce
@@ -199,7 +212,7 @@ export default async function FakturySeznam({
   )).sort((a, b) => b.localeCompare(a))
 
   const zaklad = `/${rozsah}/finance/faktury/seznam`
-  function stavPole(prepis: Partial<Record<'stav' | 'mesic' | 'kontrola' | 'archiv' | 'dodavatel' | 'hledat' | 'duplicity', string | undefined>>) {
+  function stavPole(prepis: Partial<Record<'stav' | 'mesic' | 'kontrola' | 'archiv' | 'dodavatel' | 'dodavatel_id' | 'hledat' | 'duplicity', string | undefined>>) {
     const p = new URLSearchParams()
     const hodnoty = {
       stav: 'stav' in prepis ? prepis.stav : filtry.stav,
@@ -207,6 +220,7 @@ export default async function FakturySeznam({
       kontrola: 'kontrola' in prepis ? prepis.kontrola : (filtry.kontrola ? '1' : undefined),
       archiv: 'archiv' in prepis ? prepis.archiv : (filtry.archiv ? '1' : undefined),
       dodavatel: 'dodavatel' in prepis ? prepis.dodavatel : filtry.dodavatel,
+      dodavatel_id: 'dodavatel_id' in prepis ? prepis.dodavatel_id : filtry.dodavatelId,
       hledat: 'hledat' in prepis ? prepis.hledat : (filtry.hledat || undefined),
       duplicity: 'duplicity' in prepis ? prepis.duplicity : (filtry.duplicity ? '1' : undefined),
     }
@@ -221,10 +235,12 @@ export default async function FakturySeznam({
     return qs ? `${zaklad}?${qs}` : zaklad
   }
 
-  const nadpis = filtry.archiv ? 'Archivované faktury' : filtry.dodavatel || 'Všechny faktury'
-  const popis = filtry.dodavatel
-    ? `Faktury od dodavatele ${filtry.dodavatel}. ${celkem} ${pluralFaktur(celkem)}.`
-    : `${celkem} ${pluralFaktur(celkem)}${filtry.archiv ? '' : ' od 1. 1. 2026'}.`
+  const nadpis = filtry.archiv ? 'Archivované faktury' : jmenoDodavatele || 'Všechny faktury'
+  const popis = filtry.dodavatelId
+    ? `Faktury dodavatele ${jmenoDodavatele} z Kontaktů (všechny zápisy názvu na dokladech). ${celkem} ${pluralFaktur(celkem)}.`
+    : filtry.dodavatel
+      ? `Faktury od dodavatele ${filtry.dodavatel}. ${celkem} ${pluralFaktur(celkem)}.`
+      : `${celkem} ${pluralFaktur(celkem)}${filtry.archiv ? '' : ' od 1. 1. 2026'}.`
 
   return (
     <>
@@ -240,11 +256,11 @@ export default async function FakturySeznam({
         {sp.chyba ? <p role="alert" style={{ margin: 0, fontSize: '13px', color: 'var(--bad)' }}>{sp.chyba}</p> : null}
 
         <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
-          {filtry.dodavatel ? (
-            <Link href={stavPole({ dodavatel: undefined })} className="ft-tl ft-tl-male">← Všichni dodavatelé</Link>
+          {filtry.dodavatel || filtry.dodavatelId ? (
+            <Link href={stavPole({ dodavatel: undefined, dodavatel_id: undefined })} className="ft-tl ft-tl-male">← Všichni dodavatelé</Link>
           ) : null}
           <Link
-            href={stavPole({ archiv: filtry.archiv ? undefined : '1', stav: undefined, kontrola: undefined, mesic: undefined, dodavatel: undefined })}
+            href={stavPole({ archiv: filtry.archiv ? undefined : '1', stav: undefined, kontrola: undefined, mesic: undefined, dodavatel: undefined, dodavatel_id: undefined })}
             className="ft-tl ft-tl-male"
           >
             {filtry.archiv ? '← Zpět na faktury' : `Archivované (${archivovanychCelkem ?? 0})`}
@@ -265,6 +281,7 @@ export default async function FakturySeznam({
               {filtry.mesic ? <input type="hidden" name="mesic" value={filtry.mesic} /> : null}
               {filtry.kontrola ? <input type="hidden" name="kontrola" value="1" /> : null}
               {filtry.dodavatel ? <input type="hidden" name="dodavatel" value={filtry.dodavatel} /> : null}
+              {filtry.dodavatelId ? <input type="hidden" name="dodavatel_id" value={filtry.dodavatelId} /> : null}
               <input type="text" name="hledat" placeholder="Hledat…" defaultValue={filtry.hledat} style={pole} />
               <button type="submit" className="ft-tl ft-tl-male">Hledat</button>
             </form>
@@ -306,7 +323,11 @@ export default async function FakturySeznam({
                 {radky.map((f) => (
                   <tr key={f.id} style={{ borderTop: '1px solid var(--line)' }}>
                     <td style={{ padding: '10px 12px' }}>
-                      <Link href={stavPole({ dodavatel: f.supplier || undefined })} style={{ display: 'flex', alignItems: 'center', gap: '8px', textDecoration: 'none', color: 'inherit' }}>
+                      <Link
+                        href={odkazyRadku?.get(f.id)
+                          ? stavPole({ dodavatel_id: odkazyRadku.get(f.id), dodavatel: undefined })
+                          : stavPole({ dodavatel: f.supplier || undefined, dodavatel_id: undefined })}
+                        style={{ display: 'flex', alignItems: 'center', gap: '8px', textDecoration: 'none', color: 'inherit' }}>
                         <span style={{ width: '22px', height: '22px', borderRadius: 'var(--radius-full)', background: barvaDodavatele(f.supplier), color: '#fff', fontSize: '10px', display: 'grid', placeItems: 'center', flex: 'none' }}>
                           {inicialyDodavatele(f.supplier)}
                         </span>

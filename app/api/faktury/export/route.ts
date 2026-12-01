@@ -6,7 +6,7 @@ import { odkazNaPrihlaseni } from '@/lib/prihlaseni-adresa'
 import { fakturyFirmy, pristupKFakturam } from '@/lib/faktury-pristup'
 import { naFaktury, odkazNaPrilohu, SLOUPCE_FAKTURY, type RadekFaktury } from '@/lib/faktury-sloupce'
 import { potrebujeKontrolu, type Faktura } from '@/lib/faktury-types'
-import { pouzitFiltry, type FakturyFiltry } from '@/lib/faktury-filtry'
+import { dodavatelIdZAdresy, pouzitFiltry, type FakturyFiltry } from '@/lib/faktury-filtry'
 import { csvBunka } from '@/lib/csv-bunka'
 
 export const dynamic = 'force-dynamic'
@@ -70,6 +70,7 @@ export async function GET(request: Request) {
     kontrola: searchParams.get('kontrola') === '1',
     mesic: searchParams.get('mesic') ?? undefined,
     dodavatel: searchParams.get('dodavatel') ?? undefined,
+    dodavatelId: dodavatelIdZAdresy(searchParams.get('dodavatel_id')),
     hledat: (searchParams.get('hledat') ?? '').trim(),
     duplicity: searchParams.get('duplicity') === '1',
   }

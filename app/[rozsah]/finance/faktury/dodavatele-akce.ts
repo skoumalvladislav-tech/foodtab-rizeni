@@ -1,0 +1,115 @@
+'use server'
+
+import { revalidatePath } from 'next/cache'
+import { redirect } from 'next/navigation'
+
+import { TENANT_SCOPE_SEGMENT } from '@/lib/authz'
+import { getCurrentTenantId, zkusPristup } from '@/lib/firma'
+import { pristupKFakturam } from '@/lib/faktury-pristup'
+import { DELKA_NAZVU_DODAVATELE, jePlatnaSkupina, vybraneNazvy } from '@/lib/dodavatel-registr'
+
+/**
+ * Registr dodavatelů ve Fakturách (Finance Fáze 0, krok 6) — serverové akce
+ * obrazovky Návrhy sloučení.
+ *
+ * Akce jen volají RPC; kdo smí slučovat a vracet, rozhoduje databáze
+ * (app.smi_spravovat_dodavatele: „Zadávat, schvalovat a mazat faktury" za
+ * celou firmu — otázka 202). Sloupce faktury.dodavatel_id a
+ * dodavatel_slouceni přihlášený přímo zapsat nesmí (spoušť
+ * trg_faktury_dodavatel_hlida je vynuluje) a tabulky dodavatel_slouceni
+ * a dodavatel_aliasy má jen ke čtení.
+ *
+ * Faktury pobočku nemají: právo se ověřuje VŽDY za celou firmu a akce se
+ * vrací na adresu celé firmy — rozsah z formuláře se nečte.
+ */
+
+const VZOR_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+const NAVRHY = `/${TENANT_SCOPE_SEGMENT}/finance/faktury/dodavatele/navrhy`
+const DODAVATELE = `/${TENANT_SCOPE_SEGMENT}/finance/faktury/dodavatele`
+
+/** Hlášky, které píše databáze sama a česky (odmítnutí práva, kontrola vstupu). */
+const KODY_S_HLASKOU = new Set(['42501', '23514'])
+
+async function pripravit() {
+  const tenantId = await getCurrentTenantId()
+  if (!tenantId) redirect('/')
+  const pristup = await zkusPristup(tenantId, 'faktury.manage', TENANT_SCOPE_SEGMENT)
+  if (pristup.stav === 'neprihlasen') redirect('/prihlaseni')
+  if (pristup.stav === 'odepren') {
+    redirect(`${NAVRHY}?chyba=${encodeURIComponent('Dodavatele slučuje ten, kdo má právo „Zadávat, schvalovat a mazat faktury“.')}`)
+  }
+  const p = await pristupKFakturam(tenantId)
+  if (p.stav !== 'ok') redirect(`/${TENANT_SCOPE_SEGMENT}/finance/faktury`)
+  return p
+}
+
+function hlaska(error: { code?: string; message?: string }, obecna: string): string {
+  if (error.code && KODY_S_HLASKOU.has(error.code) && error.message) return error.message
+  console.error(error)
+  return obecna
+}
+
+const chyba = (text: string): never => redirect(`${NAVRHY}?chyba=${encodeURIComponent(text)}`)
+
+const faktur = (n: number) => `${n} ${n === 1 ? 'faktura' : n >= 2 && n <= 4 ? 'faktury' : 'faktur'}`
+
+/**
+ * Potvrzení návrhu: faktury skupiny s vybranými názvy se přiřadí dodavateli
+ * v registru (cíl skupiny, jinak nový dodavatel s vyplněným názvem). Text
+ * faktur se nemění; vrátit jde tlačítkem u sloučení.
+ */
+export async function potvrditSlouceni(formData: FormData): Promise<void> {
+  const p = await pripravit()
+
+  const skupina = String(formData.get('skupina') ?? '')
+  if (!jePlatnaSkupina(skupina)) chyba('Neplatná skupina.')
+  // U skupiny podle IČO vybírá člověk názvy; u skupiny podle názvu je to
+  // ten jeden název a databáze pole nečte.
+  const podleIco = skupina.startsWith('ico:')
+  const nazvy = podleIco ? vybraneNazvy(formData.getAll('nazev')) : []
+  if (nazvy === null) chyba('Neplatný výběr názvů.')
+  if (podleIco && nazvy!.length === 0) chyba('Vyberte aspoň jeden název.')
+  const novy = String(formData.get('nazev_noveho') ?? '').trim()
+  if (novy.length > DELKA_NAZVU_DODAVATELE) chyba(`Název nového dodavatele může mít nejvýš ${DELKA_NAZVU_DODAVATELE} znaků.`)
+
+  const { error } = await p.supabase.rpc('potvrdit_slouceni_dodavatelu', {
+    p_tenant: p.tenantId,
+    p_skupina: skupina,
+    p_nazvy: nazvy,
+    p_nazev: novy === '' ? null : novy,
+  })
+  if (error) chyba(hlaska(error, 'Sloučení se nepodařilo uložit — zkuste to znovu.'))
+
+  revalidatePath(NAVRHY)
+  revalidatePath(DODAVATELE)
+  redirect(`${NAVRHY}?hotovo=${encodeURIComponent('Faktury jsou přiřazené dodavateli v registru. Sloučení jde vrátit dole na stránce.')}`)
+}
+
+/**
+ * Návrat sloučení: faktury, které na sloučení odkazují, jsou zase bez
+ * dodavatele z registru, názvy, které sloučení přidalo, zmizí. Dodavatel
+ * založený sloučením se z Kontaktů odebere, jen když na něj už nic
+ * neodkazuje — výsledek to řekne.
+ */
+export async function vratitSlouceni(formData: FormData): Promise<void> {
+  const p = await pripravit()
+
+  const slouceni = String(formData.get('slouceni') ?? '')
+  if (!VZOR_UUID.test(slouceni)) chyba('Neplatné sloučení.')
+
+  const { data, error } = await p.supabase.rpc('vratit_slouceni_dodavatelu', {
+    p_tenant: p.tenantId,
+    p_slouceni: slouceni,
+  })
+  if (error) chyba(hlaska(error, 'Sloučení se nepodařilo vrátit — zkuste to znovu.'))
+
+  const radek = (Array.isArray(data) ? data[0] : data) as { faktur?: number; dodavatel_odebran?: boolean } | null
+  const pocet = typeof radek?.faktur === 'number' ? radek.faktur : 0
+  const zprava = `Sloučení je vrácené — ${faktur(pocet)} znovu bez dodavatele z registru.`
+    + (radek?.dodavatel_odebran ? ' Dodavatel, kterého sloučení založilo, je z Kontaktů odebraný.' : '')
+
+  revalidatePath(NAVRHY)
+  revalidatePath(DODAVATELE)
+  redirect(`${NAVRHY}?hotovo=${encodeURIComponent(zprava)}`)
+}

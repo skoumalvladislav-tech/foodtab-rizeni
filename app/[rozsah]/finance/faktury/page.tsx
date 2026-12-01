@@ -15,6 +15,14 @@ import {
   type Faktura,
   potrebujeKontrolu,
 } from '@/lib/faktury-types'
+import {
+  castkyTextem,
+  odkazNaFakturyDodavatele,
+  seskupitPodleDodavatele,
+  type DodavatelRegistru,
+  type FakturaKarty,
+} from '@/lib/dodavatel-registr'
+import { dodavateleRegistru, doplnitOdkazy, odkazyDoRegistru } from '@/lib/dodavatel-registr-db'
 import Sdeleni from '@/app/sdeleni'
 import Nadpis from '../../nadpis'
 import StavZnacka from './stav-znacka'
@@ -37,9 +45,9 @@ const karta = {
   padding: '16px',
 } as const
 
-async function nactiFaktury(tenantId: string): Promise<Faktura[]> {
+async function nactiFaktury(tenantId: string): Promise<{ faktury: (Faktura & FakturaKarty)[]; registr: Map<string, DodavatelRegistru> }> {
   const pristupFaktury = await pristupKFakturam(tenantId)
-  if (pristupFaktury.stav !== 'ok') return []
+  if (pristupFaktury.stav !== 'ok') return { faktury: [], registr: new Map() }
   // Supabase/PostgREST má strop 1000 řádků na odpověď (db.max_rows) — stránkuje
   // se přes .range() přes stejný filtrovaný/seřazený dotaz, dokud stránka
   // nepřijde kratší, a spojí se do jednoho pole. Stejný postup jako
@@ -62,7 +70,10 @@ async function nactiFaktury(tenantId: string): Promise<Faktura[]> {
     if (data.length < velikostStranky) break
     od += velikostStranky
   }
-  return vse
+  // Dodavatel z registru (krok 6) se čte zvlášť — když migrace ještě není
+  // nebo dotaz spadne, žebříček je podle textu názvu jako dřív.
+  const [odkazy, registr] = await Promise.all([odkazyDoRegistru(pristupFaktury), dodavateleRegistru(pristupFaktury)])
+  return { faktury: doplnitOdkazy(vse, odkazy), registr }
 }
 
 function mesicKlic(datum: string): string {
@@ -91,7 +102,7 @@ export default async function FakturyPrehled({ params }: { params: Promise<{ roz
     )
   }
 
-  const faktury = await nactiFaktury(tenantId)
+  const { faktury, registr } = await nactiFaktury(tenantId)
   const mena = faktury[0]?.currency ?? 'CZK'
 
   const cekaNaSchvaleni = faktury.filter((f) => f.status === STAV_KE_SCHVALENI)
@@ -109,30 +120,26 @@ export default async function FakturyPrehled({ params }: { params: Promise<{ roz
   const tentoMesic = mesicKlic(new Date().toISOString())
   const prijateTentoMesic = viditelne.filter((f) => mesicKlic(f.received_at) === tentoMesic)
 
+  // Dodavatel = dodavatel z registru, když ho faktura má, jinak text názvu;
+  // počítají se jen faktury, které se počítají i do karet dodavatelů (bez
+  // duplicit, upomínek, „Ke schválení" a „Odmítnuto") — lib/dodavatel-registr.ts.
   const pred90Dny = new Date()
   pred90Dny.setDate(pred90Dny.getDate() - 90)
-  const aktivniDodavatele = new Set(
-    viditelne
-      .filter((f) => new Date(f.received_at) >= pred90Dny)
-      .map((f) => f.supplier)
-      .filter(Boolean),
-  )
+  const aktivniDodavatele = seskupitPodleDodavatele(
+    faktury.filter((f) => new Date(f.received_at) >= pred90Dny),
+    registr,
+  ).filter((k) => k.pocet > 0)
 
   const posledni = viditelne.slice(0, 6)
 
   const pred30Dny = new Date()
   pred30Dny.setDate(pred30Dny.getDate() - 30)
-  const podleDodavatele30d = new Map<string, { celkem: number; pocet: number }>()
-  for (const f of viditelne) {
-    if (!f.supplier) continue
-    if (new Date(f.received_at) < pred30Dny) continue
-    const aktualni = podleDodavatele30d.get(f.supplier) ?? { celkem: 0, pocet: 0 }
-    aktualni.celkem += Number(f.amount || 0)
-    aktualni.pocet += 1
-    podleDodavatele30d.set(f.supplier, aktualni)
-  }
-  const nejvyssiOdber = Array.from(podleDodavatele30d.entries())
-    .sort((a, b) => b[1].celkem - a[1].celkem)
+  // Součty po měnách (nikdy dohromady), řazení podle CZK.
+  const nejvyssiOdber = seskupitPodleDodavatele(
+    faktury.filter((f) => new Date(f.received_at) >= pred30Dny),
+    registr,
+  )
+    .filter((k) => k.pocet > 0)
     .slice(0, 6)
 
   return (
@@ -197,7 +204,7 @@ export default async function FakturyPrehled({ params }: { params: Promise<{ roz
           </div>
           <div style={karta}>
             <span style={{ fontSize: '13px', color: 'var(--muted)' }}>Aktivních dodavatelů</span>
-            <div style={{ fontSize: '22px', marginTop: '4px' }}>{aktivniDodavatele.size}</div>
+            <div style={{ fontSize: '22px', marginTop: '4px' }}>{aktivniDodavatele.length}</div>
             <span style={{ fontSize: '12px', color: 'var(--muted)' }}>za posledních 90 dní</span>
           </div>
         </div>
@@ -246,19 +253,19 @@ export default async function FakturyPrehled({ params }: { params: Promise<{ roz
               </p>
             ) : (
               <ul style={{ margin: 0, padding: 0, listStyle: 'none', display: 'grid', gap: '8px' }}>
-                {nejvyssiOdber.map(([dodavatel, stat]) => (
-                  <li key={dodavatel}>
+                {nejvyssiOdber.map((d) => (
+                  <li key={d.klic}>
                     <Link
-                      href={`/${rozsah}/finance/faktury/seznam?dodavatel=${encodeURIComponent(dodavatel)}`}
+                      href={odkazNaFakturyDodavatele(rozsah, d)}
                       style={{ display: 'flex', alignItems: 'center', gap: '8px', textDecoration: 'none', color: 'inherit' }}
                     >
-                      <span style={{ width: '8px', height: '8px', borderRadius: 'var(--radius-full)', background: barvaDodavatele(dodavatel), flex: 'none' }} />
-                      <strong style={{ flex: 1, fontSize: '14px' }}>{dodavatel}</strong>
+                      <span style={{ width: '8px', height: '8px', borderRadius: 'var(--radius-full)', background: barvaDodavatele(d.jmeno), flex: 'none' }} />
+                      <strong style={{ flex: 1, minWidth: 0, fontSize: '14px', overflowWrap: 'anywhere' }}>{d.jmeno}</strong>
                       <span style={{ textAlign: 'right' }}>
                         <span style={{ display: 'block', fontFamily: 'ui-monospace, monospace' }}>
-                          {formatCastku(stat.celkem, mena)}
+                          {castkyTextem(d.castky, formatCastku)}
                         </span>
-                        <small style={{ color: 'var(--muted)' }}>{stat.pocet} {stat.pocet === 1 ? 'faktura' : 'faktur'}</small>
+                        <small style={{ color: 'var(--muted)' }}>{d.pocet} {d.pocet === 1 ? 'faktura' : d.pocet >= 2 && d.pocet <= 4 ? 'faktury' : 'faktur'}</small>
                       </span>
                     </Link>
                   </li>
