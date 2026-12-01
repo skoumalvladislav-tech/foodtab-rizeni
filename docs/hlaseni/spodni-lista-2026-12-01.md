@@ -109,6 +109,10 @@ není v commitu). Měřilo se z hotové stránky:
   `zalohy-mesic`, tady `spodni-lista`). Řešení je ponechat obojí.
   Čísla otázek se nekryjí.
 - Ostatní soubory #190 nemění.
+- **Vyřešeno 1. 12. 2026:** po sloučení #190 (`70bab45`) jsem `main`
+  sloučil do větve (merge, ne rebase) a nechal obojí. V TESTY je
+  `spodni-lista` i `zalohy-mesic`, otázky jdou 298–301 a pak 302–304.
+  Nad sloučeným stavem prošel tsc i celá sada TESTY.
 
 ## Co NENÍ hotové / čeká
 
