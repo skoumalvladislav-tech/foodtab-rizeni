@@ -1541,6 +1541,24 @@ values (:'firma', 'pokladna', 'krok114-pokladna-h', 'zakaznicky', 'Krok114 12h p
   '{"account_id": "K114-POS-1"}'::jsonb)
 returning id as c_h_pos \gset
 
+-- Služba (service_role: synchronizace, webhook Salt Edge) spoušť nehlídá —
+-- zapisuje spojení i vybraný účet a stav připojení dál.
+insert into public.platebni_ucty (tenant_id, branch_id, nazev, typ)
+values (:'firma', null, 'Krok114 12h firemní služba', 'banka') returning id as u_h_sluzba \gset
+insert into public.integrace_pripojeni (tenant_id, oblast, poskytovatel, rezim, nazev, stav, platebni_ucet_id, externi_ucet)
+values (:'firma', 'banka', 'saltedge', 'zakaznicky', 'Krok114 12h SE služba', 'pripojuje_se', :'u_h_sluzba', '{}'::jsonb)
+returning id as c_h_sluzba \gset
+set role service_role;
+select pg_temp.zmeneno(format($s$update public.integrace_pripojeni set stav = 'pripojeno', externi_ucet = externi_ucet || '{"connection_id": "K114-SE-SLUZBA", "consent_id": "K114-SE-SLUZBA-S", "account_id": "K114-SE-SLUZBA-A"}'::jsonb where id = %L$s$, :'c_h_sluzba')) as v \gset
+select pg_temp.zmeneno(format($s$update public.integrace_pripojeni set externi_ucet = externi_ucet || '{"connection_id": "K114-SE-SLUZBA-2", "account_id": "K114-SE-SLUZBA-A2"}'::jsonb, stav = 'odpojeno', odpojeno_kdy = now() where id = %L$s$, :'c_h_sluzba')) as v2 \gset
+select pg_temp.zmeneno(format($s$update public.integrace_pripojeni set stav = 'pripojeno', odpojeno_kdy = null where id = %L$s$, :'c_h_sluzba')) as v3 \gset
+reset role;
+select pg_temp.check('služba — service_role — spojení i vybraný účet zapíše a změní a odpojené připojení zapne; spoušť ji nehlídá — naměřeno: '
+    || :'v' || ' / ' || :'v2' || ' / ' || :'v3',
+  :'v' = '1' and :'v2' = '1' and :'v3' = '1'
+  and (select (externi_ucet ->> 'connection_id') || '|' || (externi_ucet ->> 'account_id') || '|' || stav
+         from public.integrace_pripojeni where id = :'c_h_sluzba') = 'K114-SE-SLUZBA-2|K114-SE-SLUZBA-A2|pripojeno');
+
 set role authenticated;
 select set_config('test.user_id', :'pavel', false);
 select pg_temp.check('Pavel schvaluje jen na PA: připojení účtu PA nepřepne na bankovní účet firmy ani v čekajícím bankovní účet nevybere — 42501',
