@@ -2366,3 +2366,51 @@ měsíci“; migrace `20261203100000_zalohy_mesic.sql`).
 - **Když to má být jinak:** upozornění při změně = jedno volání
   `app.notifikovat` ve funkci `zmenit_mesic_zalohy` a věta v textech
   upozornění (nová migrace).
+
+## 302. Píchnout i ve spodní liště jiných modulů?
+
+**Vzniklo:** 1. 12. 2026, spodní lišta na mobilu (zadání „aby
+zaměstnanci dole v liště na mobilu nebo i zvýrazněné jako první viděli
+ikonu na píchání příchodů a odchodů“; `lib/spodni-lista.ts`).
+
+- **Vybral jsem:** Píchnout je první a zvýrazněné v liště **Provozu**
+  (Dnes, Směny, Vzkazy…) — tam je každý zaměstnanec. Ve Financích,
+  Marketingu a v Nastavení zůstává lišta jako dnes, s obrazovkami toho
+  modulu. Píchnout tam není a k Moje docházce se jde přes „Více“.
+- **Proč opatrně:** lišta má pět míst a páté je „Více“. Píchnout navíc
+  by ve Financích vytlačilo jednu jejich obrazovku pod „Více“
+  a do modulů, kde se nepíchá, by šlo jen kvůli tomu.
+- **Když to má být jinak:** Píchnout první všude — v `slozListu`
+  přidat Moje docházku i do lišty ostatních modulů (bez migrace);
+  jedna obrazovka modulu pak spadne pod „Více“.
+
+## 303. Kdo Zaměstnance vidí, ale zálohy nevyplácí
+
+**Vzniklo:** 1. 12. 2026, tamtéž (zadání „pro ty co mají právo vydávat
+zálohy, aby dole v liště na mobilu byl název vyplatit zálohy nebo jen
+zálohy. To bych vyměnil za název zaměstnanci“).
+
+- **Vybral jsem:** Zálohy místo Zaměstnanců dostane do lišty jen ten,
+  kdo smí zálohy vyplácet (`advances.manage`). Kdo Zaměstnance vidí
+  kvůli docházce nebo výdělkům (`attendance.read`, `payroll.read`), ale
+  zálohy nevyplácí, má v liště dál **Zaměstnanci** — Zálohy by mu
+  ukázaly jen „nemáte oprávnění“. Zaměstnanci zůstávají pod „Více“
+  i u toho, kdo má v liště Zálohy. V liště je napsané „Zálohy“, ne
+  „Vyplatit zálohy“ — delší název se do pětiny šířky telefonu nevejde.
+- **Když to má být jinak:** jiné pravidlo je jedna podmínka ve funkci
+  `zkratkaZaloh` (`app/[rozsah]/nabidka.ts`), bez migrace.
+
+## 304. Ťuknutí na Píchnout v liště: rovnou píchnout?
+
+**Vzniklo:** 1. 12. 2026, tamtéž.
+
+- **Vybral jsem:** Píchnout v liště **otevře Moje docházku**, kde je
+  nahoře karta s tlačítky Příchod a Odchod (a odkud se píchá i přes QR
+  z tabletu). Samo ťuknutí do lišty nic nezapíše.
+- **Proč opatrně:** lišta je pod palcem a ťukne se do ní i omylem —
+  při posouvání stránky, s mokrýma rukama. Zapsaný příchod nebo odchod
+  pak musí opravovat vedoucí. Na Moje docházce člověk vidí, jestli je
+  přihlášený jako „v práci“, a ťukne vědomě.
+- **Když to má být jinak:** píchnutí rovnou z lišty (s potvrzením
+  „Píchnout příchod v 8:02?“) — nová malá obrazovka, bez migrace;
+  stejná serverová akce jako na Moje docházce.
