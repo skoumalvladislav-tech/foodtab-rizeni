@@ -8,13 +8,29 @@ import { fakturyFirmy, pristupKFakturam } from '@/lib/faktury-pristup'
 import { naFaktury, SLOUPCE_FAKTURY, type RadekFaktury } from '@/lib/faktury-sloupce'
 import { barvaDodavatele, inicialyDodavatele } from '@/lib/faktury-color'
 import { formatCastku, formatDatum } from '@/lib/faktury-format'
-import { dniPoSplatnosti, jeNezaplacena, potrebujeKontrolu, type Faktura } from '@/lib/faktury-types'
+import type { Faktura } from '@/lib/faktury-types'
+import {
+  castkyTextem,
+  odkazNaFakturyDodavatele,
+  popisObdobi,
+  seskupitPodleDodavatele,
+  type DodavatelRegistru,
+  type FakturaKarty,
+} from '@/lib/dodavatel-registr'
+import { dodavateleRegistru, doplnitOdkazy, odkazyDoRegistru } from '@/lib/dodavatel-registr-db'
 import Sdeleni from '@/app/sdeleni'
 import Nadpis from '../../../nadpis'
 
 export const dynamic = 'force-dynamic'
 
-/** Přeneseno z faktury-app (src/app/dodavatele/page.tsx), beze změny logiky. */
+/**
+ * Faktury podle dodavatele. Přeneseno z faktury-app (src/app/dodavatele);
+ * od kroku 6 Finance Fáze 0 je karta dodavatel z registru (Kontakty), když
+ * ho faktura má, jinak přesný text názvu z dokladu jako dřív
+ * (lib/dodavatel-registr.ts). Součty po měnách, nikdy dohromady; bez
+ * duplicit, upomínek, „Ke schválení" a „Odmítnuto"; popisek období podle
+ * započtených faktur (dřív stálo „Od 1. 1. 2026" nad vším).
+ */
 
 const pole = {
   padding: '6px 10px',
@@ -26,21 +42,16 @@ const pole = {
   minHeight: '44px',
 } as const
 
-type StatDodavatele = {
-  jmeno: string
-  ico: string | null
-  celkem: number
-  mena: string
-  pocet: number
-  keKontrole: number
-  poSplatnosti: number
-  nezaplaceno: number
-  posledniPrijata: string
+type Nactene = {
+  faktury: FakturaKarty[]
+  registr: Map<string, DodavatelRegistru>
+  /** Odkazy do registru se podařilo načíst (jinak karty jen podle textu). */
+  sRegistrem: boolean
 }
 
-async function nactiFaktury(tenantId: string): Promise<Faktura[]> {
+async function nactiFaktury(tenantId: string): Promise<Nactene> {
   const pristupFaktury = await pristupKFakturam(tenantId)
-  if (pristupFaktury.stav !== 'ok') return []
+  if (pristupFaktury.stav !== 'ok') return { faktury: [], registr: new Map(), sRegistrem: false }
   const velikostStranky = 1000
   const vse: Faktura[] = []
   let od = 0
@@ -54,7 +65,10 @@ async function nactiFaktury(tenantId: string): Promise<Faktura[]> {
     if (data.length < velikostStranky) break
     od += velikostStranky
   }
-  return vse
+  // Odkaz do registru se čte zvlášť (lib/dodavatel-registr-db.ts): když
+  // migrace kroku 6 ještě není nebo dotaz spadne, karty jsou podle textu.
+  const [odkazy, registr] = await Promise.all([odkazyDoRegistru(pristupFaktury), dodavateleRegistru(pristupFaktury)])
+  return { faktury: doplnitOdkazy(vse, odkazy), registr, sRegistrem: odkazy !== null }
 }
 
 export default async function FakturyDodavatele({
@@ -80,32 +94,13 @@ export default async function FakturyDodavatele({
     return <Sdeleni nadpis="Na tohle nemáte oprávnění">Faktury vidí ten, kdo má právo „Vidět přijaté faktury“.</Sdeleni>
   }
 
-  const faktury = await nactiFaktury(tenantId)
+  const nactene = await nactiFaktury(tenantId)
   const dotaz = (hledat ?? '').trim()
 
-  const podleDodavatele = new Map<string, StatDodavatele>()
-  for (const f of faktury) {
-    if (!f.supplier) continue
-    const aktualni = podleDodavatele.get(f.supplier) ?? {
-      jmeno: f.supplier, ico: f.supplier_ico, celkem: 0, mena: f.currency || 'CZK',
-      pocet: 0, keKontrole: 0, poSplatnosti: 0, nezaplaceno: 0, posledniPrijata: f.received_at,
-    }
-    aktualni.celkem += Number(f.amount || 0)
-    aktualni.pocet += 1
-    if (!aktualni.ico && f.supplier_ico) aktualni.ico = f.supplier_ico
-    if (potrebujeKontrolu(f)) aktualni.keKontrole += 1
-    if (jeNezaplacena(f)) {
-      aktualni.nezaplaceno += 1
-      if (dniPoSplatnosti(f.due_date) > 0) aktualni.poSplatnosti += 1
-    }
-    if (f.received_at > aktualni.posledniPrijata) aktualni.posledniPrijata = f.received_at
-    podleDodavatele.set(f.supplier, aktualni)
-  }
-
-  let dodavatele = Array.from(podleDodavatele.values()).sort((a, b) => b.celkem - a.celkem)
+  let dodavatele = seskupitPodleDodavatele(nactene.faktury, nactene.registr)
   if (dotaz) {
-    const q = dotaz.toLowerCase()
-    dodavatele = dodavatele.filter((d) => d.jmeno.toLowerCase().includes(q))
+    const q = dotaz.toLocaleLowerCase('cs')
+    dodavatele = dodavatele.filter((d) => d.jmeno.toLocaleLowerCase('cs').includes(q) || (d.ico ?? '').includes(q))
   }
 
   return (
@@ -118,9 +113,25 @@ export default async function FakturyDodavatele({
       </Nadpis>
 
       <div style={{ padding: '16px', paddingBottom: '32px', display: 'grid', gap: '16px' }}>
-        <form action={`/${rozsah}/finance/faktury/dodavatele`} method="get" style={{ maxWidth: '320px' }}>
-          <input type="text" name="hledat" placeholder="Hledat dodavatele…" defaultValue={dotaz} style={{ ...pole, width: '100%' }} />
-        </form>
+        <div style={{ display: 'flex', gap: '12px 20px', flexWrap: 'wrap', alignItems: 'center' }}>
+          <form action={`/${rozsah}/finance/faktury/dodavatele`} method="get" style={{ flex: '1 1 240px', maxWidth: '320px' }}>
+            <input
+              type="text"
+              name="hledat"
+              placeholder="Hledat dodavatele nebo IČO…"
+              aria-label="Hledat dodavatele nebo IČO"
+              defaultValue={dotaz}
+              style={{ ...pole, width: '100%' }}
+            />
+          </form>
+          <Link href={`/${rozsah}/finance/faktury/dodavatele/navrhy`} style={{ fontSize: '13.5px', minHeight: '44px', display: 'inline-flex', alignItems: 'center' }}>
+            Návrhy sloučení dodavatelů →
+          </Link>
+        </div>
+        <p style={{ margin: 0, fontSize: '12.5px', color: 'var(--muted)', maxWidth: '72ch' }}>
+          Součty jsou po měnách a bez duplicit, upomínek a dokladů ke schválení nebo odmítnutých.
+          {nactene.sRegistrem ? '' : ' Registr dodavatelů se teď nepodařilo načíst — karty jsou podle názvu z dokladu.'}
+        </p>
 
         {dodavatele.length === 0 ? (
           <p style={{ margin: 0, fontSize: '14px', color: 'var(--muted)' }}>
@@ -134,11 +145,16 @@ export default async function FakturyDodavatele({
               if (d.keKontrole > 0) stitek = { bg: 'var(--pozor-bg)', barva: 'var(--pozor)', text: `${d.keKontrole} ke kontrole` }
               else if (d.poSplatnosti > 0) stitek = { bg: 'var(--bad-bg)', barva: 'var(--bad)', text: d.poSplatnosti === 1 ? 'Po splatnosti' : `${d.poSplatnosti} po splatnosti` }
               else if (d.nezaplaceno > 0) stitek = { bg: 'var(--sunken)', barva: 'var(--muted)', text: `${d.nezaplaceno} neuhrazené` }
+              const podpis = [
+                d.ico ? `IČO ${d.ico}` : null,
+                d.dodavatelId ? 'z registru' : 'podle názvu z dokladu',
+                d.zapisuNazvu > 1 ? `${d.zapisuNazvu} zápisy názvu` : null,
+              ].filter(Boolean).join(' · ')
 
               return (
                 <Link
-                  key={d.jmeno}
-                  href={`/${rozsah}/finance/faktury/seznam?dodavatel=${encodeURIComponent(d.jmeno)}`}
+                  key={d.klic}
+                  href={odkazNaFakturyDodavatele(rozsah, d)}
                   style={{
                     display: 'block', textDecoration: 'none', color: 'inherit',
                     background: 'var(--card)', border: '1px solid var(--line)', borderRadius: 'var(--radius-lg)', overflow: 'hidden',
@@ -152,22 +168,24 @@ export default async function FakturyDodavatele({
                       </span>
                       <div style={{ minWidth: 0 }}>
                         <h3 style={{ margin: 0, fontSize: '14.5px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{d.jmeno}</h3>
-                        {d.ico ? <div style={{ fontSize: '12px', color: 'var(--muted)' }}>IČO {d.ico}</div> : null}
+                        <div style={{ fontSize: '12px', color: 'var(--muted)' }}>{podpis}</div>
                       </div>
                     </div>
-                    <div style={{ display: 'flex', gap: '16px' }}>
-                      <div>
-                        <span style={{ display: 'block', fontSize: '11.5px', color: 'var(--muted)' }}>Od 1. 1. 2026</span>
-                        <strong style={{ fontFamily: 'ui-monospace, monospace' }}>{formatCastku(d.celkem, d.mena)}</strong>
+                    <div style={{ display: 'flex', gap: '16px', flexWrap: 'wrap' }}>
+                      <div style={{ minWidth: 0 }}>
+                        <span style={{ display: 'block', fontSize: '11.5px', color: 'var(--muted)' }}>{popisObdobi(d.od, d.do)}</span>
+                        <strong style={{ fontFamily: 'ui-monospace, monospace', overflowWrap: 'anywhere' }}>{castkyTextem(d.castky, formatCastku)}</strong>
                       </div>
                       <div>
                         <span style={{ display: 'block', fontSize: '11.5px', color: 'var(--muted)' }}>Faktur</span>
                         <strong style={{ fontFamily: 'ui-monospace, monospace' }}>{d.pocet}</strong>
                       </div>
                     </div>
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
                       <span style={{ fontSize: '11px', padding: '2px 8px', borderRadius: 'var(--radius-full)', background: stitek.bg, color: stitek.barva }}>{stitek.text}</span>
-                      <span style={{ fontSize: '11.5px', color: 'var(--muted)' }}>poslední {formatDatum(d.posledniPrijata)}</span>
+                      <span style={{ fontSize: '11.5px', color: 'var(--muted)' }}>
+                        {[d.do ? `poslední ${formatDatum(d.do)}` : null, d.vynechano > 0 ? `mimo součet ${d.vynechano}` : null].filter(Boolean).join(' · ')}
+                      </span>
                     </div>
                   </div>
                 </Link>

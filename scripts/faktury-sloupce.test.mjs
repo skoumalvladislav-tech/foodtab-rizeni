@@ -29,6 +29,11 @@ const migrace = readdirSync('supabase/migrations').filter((f) => f.endsWith('.sq
 const tabulka = /create table public\.faktury \(([\s\S]*?)\n\);/.exec(migrace)?.[1] ?? ''
 const sloupce = new Set([...tabulka.matchAll(/^\s{2}([a-z_]+)\s/gm)].map((m) => m[1]))
 ok(`definice tabulky nalezena (${sloupce.size} sloupců)`, sloupce.size >= 25)
+// Sloupce přidané později (`alter table public.faktury add column …`,
+// např. dodavatel_id z kroku 6) — jinak by je výčet níž hlásil jako chybějící.
+const pridane = [...migrace.matchAll(/alter table public\.faktury\s+add column (?:if not exists )?([a-z_]+)\s/g)].map((m) => m[1])
+for (const s of pridane) sloupce.add(s)
+ok(`přidané sloupce obsahují dodavatel_id — nalezeno ${pridane.length}`, pridane.includes('dodavatel_id'))
 const casti = SLOUPCE_FAKTURY.split(',').map((c) => c.trim())
 const cil = casti.map((c) => (c.includes(':') ? c.split(':')[1] : c))
 const chybi = cil.filter((c) => !sloupce.has(c))
