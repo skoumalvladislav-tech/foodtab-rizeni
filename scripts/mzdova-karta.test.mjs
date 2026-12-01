@@ -149,8 +149,12 @@ zkus('DPP 12 000 bez prohlášení → pojištěná, zálohová 1 800, čistá 7
 // doplatek 17 900 × 13,5 % = 2 416,5 → 2 417, záloha 675.
 zkus('DPČ 4 499 bez prohlášení → bez pojištění, srážková 674',
   () => cisla(rozpocitej(S, 'dpc', 4499, BEZ_PROHL)), '0 0 0 674 3825 0 0 4499')
-zkus('DPČ 4 500 bez prohlášení → pojištěná, doplatek 2 417, čistá 885',
-  () => cisla(rozpocitej(S, 'dpc', 4500, BEZ_PROHL)), '320 203 2417 675 885 1116 405 6021')
+// Druh daně patří do porovnání: z 4 500 vyjde srážková i zálohová 675 Kč,
+// takže čísla samy hranici 4 499 pro „jiné“ nerozliší (rozbití 1. 12.:
+// DPČ s hranicí DPP 11 999 prošla).
+zkus('DPČ 4 500 bez prohlášení → pojištěná, doplatek 2 417, čistá 885, už zálohová',
+  () => `${cisla(rozpocitej(S, 'dpc', 4500, BEZ_PROHL))} ${rozpocitej(S, 'dpc', 4500, BEZ_PROHL).druhDane}`,
+  '320 203 2417 675 885 1116 405 6021 zalohova')
 // HPP 200 000 s prohlášením: 146 901 × 15 % + 53 099 × 23 % = 22 035,15 + 12 212,77 = 34 247,92 → 34 248; − 2 570.
 zkus('HPP 200 000 s prohlášením → vyšší sazba nad 146 901, daň 31 678',
   () => cisla(rozpocitej(S, 'hpp', 200000, S_PROHL)), '14200 9000 0 31678 145122 49600 18000 267600')
@@ -255,7 +259,9 @@ ma('Orientačně z předpokladu: čistá 8 500, zálohy − 2 000, po zálohách
   JSON.stringify({
     'Čistá mzda': '8 500 Kč', 'Zálohy za měsíc': '− 2 000 Kč', 'Na výplatu po zálohách': '6 500 Kč', 'Náklady zaměstnavatele': '10 000 Kč',
   }))
-ma('čistá se počítá z PŘEDPOKLADU (odpracováno + Rozpis), ne jen z vydělaného',
+// Že se čistá POČÍTÁ z předpokladu (8 500 z 10 000, ne 5 100 z 6 000),
+// hlídá kontrola nad ní; tahle jen, že to nadpis bloku říká.
+ma('nadpis bloku: „Z předpokladu za měsíc“ se štítkem',
   text(h).includes('Z předpokladu za měsíc orientačně'), true)
 ma('úvod: „Odhad, ne výplatní páska.“', text(h).includes('Odhad, ne výplatní páska.'), true)
 ma('štítek „orientačně“ v nadpisu bloku', /<span class="ds-mk-stitek">orientačně<\/span>/.test(h), true)
