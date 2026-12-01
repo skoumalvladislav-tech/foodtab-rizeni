@@ -282,6 +282,12 @@ export async function zahajitPripojeniSaltEdgeAkce(formData: FormData): Promise<
  * nevybírá sama, nechá to na klientovi (zadání §2: „průvodce...
  * výběr zdrojů"). `account_id` appka doplní do `externi_ucet`, teprve
  * od té chvíle ví synchronizační job, který konkrétní účet stahovat.
+ *
+ * Vybírá se jednou, z prázdného (stejně jako u KB): vybraný bankovní
+ * účet změní jen majitel nebo kdo schvaluje platby bez limitu za celou
+ * firmu — jinak by připojení účtu pobočky šlo přepnout na bankovní účet
+ * firmy (spoušť trg_schvalovani_cil_pripojeni, krok 4). Výsledek zápisu
+ * se čte, odmítnutí se řekne větou.
  */
 export async function vybratUcetSaltEdge(formData: FormData): Promise<void> {
   const rozsah = String(formData.get('rozsah') ?? '')
@@ -301,11 +307,18 @@ export async function vybratUcetSaltEdge(formData: FormData): Promise<void> {
   if (!pripojeni || !accountId) {
     redirect(`/${rozsah}/finance/integrace/banka?chyba=${encodeURIComponent('Připojení nepatří vaší firmě, nebo účet nebyl vybrán.')}`)
   }
+  const externiUcet = (pripojeni.externi_ucet ?? {}) as Record<string, unknown>
+  if (externiUcet.account_id) {
+    redirect(`/${rozsah}/finance/integrace/banka?chyba=${encodeURIComponent('Účet ze Salt Edge už je u tohoto připojení vybraný — jiný vyberete, když připojení odpojíte a připojíte znovu.')}`)
+  }
 
-  await supabase
+  const { error } = await supabase
     .from('integrace_pripojeni')
-    .update({ externi_ucet: { ...(pripojeni.externi_ucet as Record<string, unknown>), account_id: accountId } })
+    .update({ externi_ucet: { ...externiUcet, account_id: accountId } })
     .eq('id', id)
+  if (error) {
+    redirect(`/${rozsah}/finance/integrace/banka?chyba=${encodeURIComponent(hlaskaPripojeniBanky(error) ?? 'Výběr účtu se nepodařilo uložit.')}`)
+  }
 
   revalidatePath(`/${rozsah}/finance/integrace/banka`)
   redirect(`/${rozsah}/finance/integrace/banka`)
@@ -598,7 +611,9 @@ export async function vybratUcetKb(formData: FormData): Promise<void> {
       externi_ucet: { ...ucet, account_id: vybrany.account_id, iban: vybrany.iban, mena: vybrany.mena, nazev_uctu: vybrany.nazev, stazeno_do: undefined } satisfies ExterniUcetKb,
     })
     .eq('id', pripojeni.id)
-  if (error) redirect(cestaBanky(rozsah, { chyba: 'Výběr účtu se nepodařilo uložit.' }))
+  // Kdo schvaluje platby jen na vybraných pobočkách, bankovní účet
+  // nevybírá (spoušť trg_schvalovani_cil_pripojeni, krok 4) — vlastní věta.
+  if (error) redirect(cestaBanky(rozsah, { chyba: hlaskaPripojeniBanky(error) ?? 'Výběr účtu se nepodařilo uložit.' }))
 
   const vysledek = await synchronizovatKbPripojeni(pripojeni.id as string)
   revalidatePath(cestaBanky(rozsah))

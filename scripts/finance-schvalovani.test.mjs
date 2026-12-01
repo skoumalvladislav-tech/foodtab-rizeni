@@ -330,7 +330,7 @@ ok('hlaskaPresunuUctu: věta o účtu s platbami říká i připojení banky, st
   && /app\.schvalovani_ucet_ma_platby\(old\.tenant_id, old\.id\)\s+or app\.schvalovani_ucet_ma_zive_pripojeni\(old\.tenant_id, old\.id\) then/.test(spoustUctu),
   presunPlatby ?? '—')
 const spoustCile = migrace.match(/create function app\.integrace_pripojeni_hlida_cil_schvalovani\(\)[\s\S]*?end \$\$;/)?.[0] ?? ''
-const pripojeniPobocky = hlaskaPripojeniBanky({ code: '42501', message: 'Kdo schvaluje platby jen na vybraných pobočkách, banku k platebnímu účtu nepřipojuje ani připojení nepřesměruje — banku připojí majitel.' })
+const pripojeniPobocky = hlaskaPripojeniBanky({ code: '42501', message: 'Kdo schvaluje platby jen na vybraných pobočkách, banku k platebnímu účtu nepřipojuje, připojení nepřesměruje, nevybírá v něm bankovní účet ani ho znovu nezapíná — banku připojí majitel.' })
 ok('hlaskaPripojeniBanky: schvalovatel jen na pobočkách dostane vlastní větu, databáze ji opravdu říká',
   /jen na vybraných pobočkách/.test(pripojeniPobocky ?? '') && /nepřipojujete/.test(pripojeniPobocky ?? '')
   && /raise exception 'Kdo schvaluje platby jen na vybraných pobočkách, banku k platebnímu účtu nepřipojuje/.test(spoustCile),
@@ -345,6 +345,33 @@ ok('hlaskaPripojeniBanky: jiný kód, jiná hláška a nic → null',
   ok('Integrace banky: všechna 4 založení připojení řeknou odmítnutí kvůli schvalování vlastní větou',
     sVetou.length === 4 && (banka.match(/hlaskaZalozeniPripojeni\((chybaPripojeni|error)\)/g) ?? []).length === 4,
     `${sVetou.length}`)
+
+  // Bankovní strana připojení (14d, kontrola 1. 12.): účet se vybírá
+  // jednou, z prázdného, a odmítnutí databáze se řekne větou.
+  const se = banka.match(/export async function vybratUcetSaltEdge[\s\S]*?\n\}/)?.[0] ?? ''
+  const iKontrola = se.indexOf('if (externiUcet.account_id) {')
+  const iZapis = se.indexOf('.update({ externi_ucet: { ...externiUcet, account_id: accountId } })')
+  ok('Salt Edge: vybraný účet se znovu nevybírá a odmítnutý zápis se řekne větou',
+    iKontrola >= 0 && iZapis > iKontrola
+    && /const \{ error \} = await supabase\s+\.from\('integrace_pripojeni'\)\s+\.update\(\{ externi_ucet: \{ \.\.\.externiUcet, account_id: accountId \} \}\)/.test(se)
+    && /if \(error\) \{\s+redirect\([^\n]*hlaskaPripojeniBanky\(error\) \?\? 'Výběr účtu se nepodařilo uložit\.'/.test(se),
+    `kontrola na ${iKontrola}, zápis na ${iZapis}`)
+  const kb = banka.match(/export async function vybratUcetKb[\s\S]*?\n\}/)?.[0] ?? ''
+  ok('KB: odmítnutý výběr účtu se řekne větou o schvalování',
+    /if \(error\) redirect\(cestaBanky\(rozsah, \{ chyba: hlaskaPripojeniBanky\(error\) \?\? 'Výběr účtu se nepodařilo uložit\.' \}\)\)/.test(kb))
+}
+{
+  // Webhook Salt Edge běží jako služba (spoušť ho nehlídá): spojení, které
+  // už čte jiné neodpojené připojení firmy, nesmí přidělit čekajícímu.
+  const webhook = bezKomentaru(cist('app/api/integrace/saltedge/webhook/route.ts'))
+  const iZname = webhook.indexOf(".eq('externi_ucet->>connection_id', connectionId)")
+  const iParovani = webhook.indexOf(".eq('stav', 'pripojuje_se')")
+  ok('webhook Salt Edge: spojení, které už čte jiné neodpojené připojení firmy, nepřidělí čekajícímu',
+    iZname >= 0 && iParovani > iZname
+    && /\.eq\('tenant_id', tenantId\)\s+\.eq\('oblast', 'banka'\)\s+\.eq\('poskytovatel', 'saltedge'\)\s+\.eq\('externi_ucet->>connection_id', connectionId\)\s+\.is\('odpojeno_kdy', null\)/.test(webhook)
+    && /if \(chybaZnamych\) return NextResponse\.json\(/.test(webhook)
+    && /if \(\(znamaSpojeni \?\? \[\]\)\.length > 0\) \{\s+return NextResponse\.json\(\{ zpracovano: false/.test(webhook),
+    `ověření na ${iZname}, párování na ${iParovani}`)
 }
 
 // Formulář limitu: předvyplní platné, prázdné pole jen s „Bez limitu“.

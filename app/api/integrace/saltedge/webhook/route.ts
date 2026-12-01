@@ -65,6 +65,27 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   const supabase = klientUlohy()
   if (!supabase) return NextResponse.json({ chyba: 'service_role není nastavený.' }, { status: 503 })
 
+  // Spojení, které už čte jiné neodpojené připojení firmy, patří jemu —
+  // Salt Edge posílá callbacky i při každé obnově a opětovném připojení.
+  // Bez téhle kontroly by ho appka přidělila jakémukoli připojení, které
+  // zrovna čeká („Připojuje se…"): kdo smí banku připojit k účtu pobočky,
+  // by si takové připojení založil a bez přístupu do banky by četlo
+  // bankovní účet firmy (krok 4 — schválení plateb oklikou). Výsledek
+  // dotazu se čte: když ho nejde ověřit, nepřiděluje se nic.
+  const { data: znamaSpojeni, error: chybaZnamych } = await supabase
+    .from('integrace_pripojeni')
+    .select('id')
+    .eq('tenant_id', tenantId)
+    .eq('oblast', 'banka')
+    .eq('poskytovatel', 'saltedge')
+    .eq('externi_ucet->>connection_id', connectionId)
+    .is('odpojeno_kdy', null)
+    .limit(1)
+  if (chybaZnamych) return NextResponse.json({ chyba: 'Připojení se nepodařilo ověřit.' }, { status: 503 })
+  if ((znamaSpojeni ?? []).length > 0) {
+    return NextResponse.json({ zpracovano: false, duvod: 'spojení už čte jiné připojení této firmy' })
+  }
+
   const { data: pripojeni } = await supabase
     .from('integrace_pripojeni')
     .select('id, tenant_id')
