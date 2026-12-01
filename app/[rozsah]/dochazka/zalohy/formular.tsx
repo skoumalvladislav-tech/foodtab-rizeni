@@ -2,6 +2,8 @@
 
 import { useActionState, useState } from 'react'
 
+import { mesicDne, mesiceKVyberu } from '@/lib/zalohy-mesic'
+
 import { vyplatitZalohu, type StavVyplaceni } from './akce'
 
 /**
@@ -42,6 +44,7 @@ export async function odeslatZalohu(
           zamestnanec: String(formData.get('zamestnanec') ?? ''),
           castka: String(formData.get('castka') ?? ''),
           poznamka: String(formData.get('poznamka') ?? ''),
+          mesic: String(formData.get('mesic') ?? ''),
         },
       },
       noveCislo: false,
@@ -64,18 +67,32 @@ export async function odeslatZalohu(
  * chybě nebo výpadku se opakuje se stejným číslem a databáze druhou
  * zálohu nezapíše. Totéž dvojí ťuknutí: React druhé odeslání zařadí do
  * fronty, ale s číslem z chvíle ťuknutí, tedy stejným.
+ *
+ * MĚSÍC ZÁLOHY (1. 12. 2026). „Aby se vydaná záloha vztahovala
+ * k určitému měsíci": záloha za listopad vyplacená 2. prosince se počítá
+ * v listopadu. Výchozí je měsíc výplaty — kdo nic nevybere, zapíše to
+ * samé co dřív. Na výběr je předchozí, tenhle a následující (otázka 298).
  */
 export default function FormularZalohy({
   rozsah,
   lide,
   klic: prvniKlic,
+  denVydeje = null,
 }: {
   rozsah: string
   lide: { id: string; jmeno: string }[]
   /** Číslo prvního vyplnění, vylosované serverem (bez rozdílu při hydrataci). */
   klic: string
+  /**
+   * Dnešní provozní den pobočky výdeje (YYYY-MM-DD). Z něj měsíc výplaty
+   * a nabídka měsíců. Bez něj se měsíc nevybírá a databáze dá měsíc
+   * výplaty sama.
+   */
+  denVydeje?: string | null
 }) {
   const [klic, setKlic] = useState(prvniKlic)
+  const mesicVychozi = denVydeje ? mesicDne(denVydeje) : null
+  const mesice = denVydeje ? mesiceKVyberu(denVydeje) : []
 
   const [stav, akce, ceka] = useActionState<StavVyplaceni, FormData>(
     async (predchozi, formData) => {
@@ -129,6 +146,32 @@ export default function FormularZalohy({
           />
         </label>
 
+        {mesicVychozi ? (
+          <label style={{ ...poleLabel, gridColumn: '1 / -1' }}>
+            <span>Patří k měsíci</span>
+            <input type="hidden" name="mesic_vychozi" value={mesicVychozi} />
+            <select
+              name="mesic"
+              style={{ ...pole, maxWidth: '320px' }}
+              defaultValue={
+                hodnoty?.mesic && mesice.some((m) => m.hodnota === hodnoty.mesic)
+                  ? hodnoty.mesic
+                  : mesicVychozi
+              }
+            >
+              {mesice.map((m) => (
+                <option key={m.hodnota} value={m.hodnota}>
+                  {m.hodnota === mesicVychozi ? `${m.popis} (měsíc výplaty)` : m.popis}
+                </option>
+              ))}
+            </select>
+            <span style={vysvetlivka}>
+              Výdělky, mzdy i Můj účet ji počítají v tomhle měsíci. Záloha za
+              minulý měsíc vyplacená až teď patří k minulému.
+            </span>
+          </label>
+        ) : null}
+
         <label style={{ ...poleLabel, gridColumn: '1 / -1' }}>
           <span>Poznámka (nepovinná)</span>
           <input
@@ -162,6 +205,12 @@ export default function FormularZalohy({
               až ji potvrdí — v telefonu, nebo PINem na tabletu.
             </p>
           )}
+
+          {stav.zaMesic ? (
+            <p style={{ margin: 0, fontSize: '14px', color: 'var(--ink)' }}>
+              Počítá se za <strong>{stav.zaMesic}</strong>.
+            </p>
+          ) : null}
 
           {/*
             Varování, ne odmítnutí. Záloha už je zapsaná — tohle je
@@ -224,6 +273,14 @@ const pole = {
   background: 'var(--paper)',
   color: 'var(--ink)',
   minHeight: '44px',
+} as const
+
+const vysvetlivka = {
+  fontSize: '12.5px',
+  color: 'var(--muted)',
+  textTransform: 'none' as const,
+  letterSpacing: 'normal',
+  lineHeight: 1.45,
 } as const
 
 const ramecek = {

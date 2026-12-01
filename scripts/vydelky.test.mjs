@@ -816,6 +816,8 @@ const akce = await nactiModul('app/[rozsah]/dochazka/zalohy/akce.ts', [
   ['@/lib/mzdy', new URL('lib/mzdy.ts', KOREN).href],
   ['@/lib/supabase/dotaz', DOTAZ_AKCE],
   ['@/lib/supabase/server', SERVER_AKCE],
+  // Měsíc zálohy (1. 12. 2026): čisté pomůcky, skutečný soubor.
+  ['@/lib/zalohy-mesic', new URL('lib/zalohy-mesic.ts', KOREN).href],
 ])
 
 async function kamPresmeruje(fn, pole) {

@@ -2291,6 +2291,82 @@ počítají do celkových nákladů, stejně jako zálohy zaměstnanců.
   dne rezervace (nový stav „propadlo“ a úloha v plánovači) — nová
   migrace, scénář `krok140` se rozšíří.
 
+## 298. K jakým měsícům jde zálohu přiřadit?
+
+**Vzniklo:** 1. 12. 2026, záloha patří k měsíci (zadání „u vyplácení
+záloh přidej možnost, aby se vydaná záloha vztahovala k určitému
+měsíci“; migrace `20261203100000_zalohy_mesic.sql`).
+
+- **Vybral jsem:** k měsíci výplaty, k předchozímu, nebo
+  k následujícímu. Výchozí je měsíc výplaty — kdo na výběr nesáhne,
+  zapíše zálohu jako dosud. Hlídá to databáze dvakrát: omezení na
+  tabulce (platí pro každou cestu dovnitř) a funkce výplaty (kvůli
+  srozumitelné hlášce).
+- **Proč opatrně:** projde nejčastější případ (záloha za listopad
+  vyplacená začátkem prosince) i záloha dopředu na příští měsíc.
+  Neprojde překlep o půl roku nebo o rok, který by tiše snížil
+  výplatu v měsíci, kam záloha nepatří.
+- **Když to má být jinak:** širší rozsah (např. ±2 měsíce) je úprava
+  omezení `advances_mesic_u_vyplaty` a dvou podmínek ve funkcích
+  `vyplatit_zalohu` a `zmenit_mesic_zalohy` — nová migrace, scénář
+  `krok141` se upraví.
+
+## 299. Do kdy jde měsíc u vyplacené zálohy změnit?
+
+**Vzniklo:** 1. 12. 2026, tamtéž.
+
+- **Vybral jsem:** měsíc u už vyplacené zálohy jde změnit jen **do
+  konce měsíce, který následuje po měsíci výplaty** (vyplacená
+  v listopadu → do 31. 12.). Pak už ne. Uzávěrku mezd Foodtab nemá
+  (mzdy počítá účetní ve svém programu), takže tohle je náhrada: aby
+  se záloha nepřestěhovala v mzdách, které už mohou být spočítané.
+  Měnit smí jen ten, kdo smí zálohu vyplatit a stornovat
+  (`advances.manage` na pobočce, kde se vydala); každá změna jde do
+  auditu se starým i novým měsícem. Storno zůstává, jak bylo.
+- **Když to má být jinak:** (a) měnit kdykoli — vyndat jednu podmínku
+  ve funkci `zmenit_mesic_zalohy` (nová migrace); (b) zavést uzávěrku
+  mezd („Mzdy za listopad uzavřené“) — větší práce, nová tabulka
+  a obrazovka.
+
+## 300. Kde se záloha za jiný měsíc ukáže
+
+**Vzniklo:** 1. 12. 2026, tamtéž.
+
+- **Vybral jsem:**
+  - **Výdělky, Náklady na lidi, Můj výdělek, Moje zálohy:** záloha se
+    počítá v měsíci, ke kterému patří.
+  - **Po dnech** (Výdělky → Po dnech, Moje zálohy): záloha stojí
+    v tabulce měsíce, ke kterému patří, ale **na dni výplaty** — i když
+    je to den z jiného měsíce (2. 12. v tabulce listopadu), s poznámkou
+    „vyplaceno v jiném měsíci“. Den se nemění, aby neříkal nepravdu
+    o tom, kdy peníze přešly z ruky do ruky. Součet dnů je dál přesně
+    součet po lidech.
+  - **Seznam na stránce Zálohy** (běžný měsíc): zálohy vyplacené
+    v tomhle měsíci **i** zálohy, které k němu patří (třeba vyplacená
+    v listopadu dopředu na prosinec). Součet „za prosinec“ je jen
+    z těch, které k prosinci patří — stejné číslo jako ve Výdělcích;
+    vyplacené teď za jiný měsíc se uvedou zvlášť („k jinému měsíci …“).
+  - **Moje zálohy** jdou o jeden měsíc dopředu (zálohy vyplacené
+    dopředu na příští měsíc). Můj výdělek do budoucna dál nejde.
+  - **Ranní přehled** (e-mail) zůstává podle dne výplaty — je to
+    hotovost, která ten den odešla z pokladny.
+- **Když to má být jinak:** zálohu v Po dnech posadit na první den
+  měsíce, ke kterému patří (místo dne výplaty) — úprava funkcí
+  `vydelky_po_dnech` a `muj_pracovni_ucet`, nová migrace.
+
+## 301. Změna měsíce: dát vědět zaměstnanci? Blokovat při pozastavení?
+
+**Vzniklo:** 1. 12. 2026, tamtéž.
+
+- **Vybral jsem:** zaměstnanec o změně měsíce **upozornění nedostane**
+  — vidí ji v Moje zálohy a změna je v auditu. Pozastavení záloh
+  změnu měsíce **neblokuje** (není to nová výplata, peníze už předal).
+  Potvrzení převzetí (PIN, telefon, majitel) se změnou měsíce nemění;
+  potvrzuje se převzetí peněz, ne měsíc.
+- **Když to má být jinak:** upozornění při změně = jedno volání
+  `app.notifikovat` ve funkci `zmenit_mesic_zalohy` a věta v textech
+  upozornění (nová migrace).
+
 ## 302. Píchnout i ve spodní liště jiných modulů?
 
 **Vzniklo:** 1. 12. 2026, spodní lišta na mobilu (zadání „aby

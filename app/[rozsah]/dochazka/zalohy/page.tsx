@@ -5,9 +5,17 @@ import { redirect } from 'next/navigation'
 import { getContext, hasAccess } from '@/lib/authz'
 import { bezpecnyRozsah, getCurrentTenantId, zkusPristup } from '@/lib/firma'
 import { jmenoDoNabidky, lideProZalohy } from '@/lib/lide-pobocky'
-import { koruny, prvniDenMesice } from '@/lib/mzdy'
+import { denVPasmu } from '@/lib/cas'
+import { koruny, nazevMesice, prvniDenMesice } from '@/lib/mzdy'
 import { provozniDen } from '@/lib/provozni-den'
 import { pocet, veta } from '@/lib/sklonovani'
+import {
+  jinyMesicNezVyplata,
+  lzeMenitMesic,
+  mesiceKVyberu,
+  mesicZalohy,
+  popisMesice,
+} from '@/lib/zalohy-mesic'
 import { nabidkaKVyplaceni } from '@/lib/zalohy-nabidka'
 import {
   funkceNeexistuje,
@@ -21,11 +29,17 @@ import { PanelHlava } from '../../dnes/prvky'
 import Nadpis from '../../nadpis'
 import DochazkaZalozky from '../zalozky'
 import zalozkyDochazky from '../zalozky-prava'
-import { potvrditZaZamestnance, stornovatZalohu, ulozitNastaveniZaloh } from './akce'
+import {
+  potvrditZaZamestnance,
+  stornovatZalohu,
+  ulozitNastaveniZaloh,
+  zmenitMesicZalohy,
+} from './akce'
 import FormularZalohy from './formular'
 import Pozastaveni from './pozastaveni'
 import PotvrzeniZaZamestnance from './potvrzeni-za-zamestnance'
 import Storno from './storno'
+import ZmenaMesice from './zmena-mesice'
 
 export const dynamic = 'force-dynamic'
 
@@ -64,6 +78,12 @@ type Zaloha = {
    * `null` u potvrzené = PINem před 25. 9. 2026.
    */
   potvrzeno_jak?: string | null
+  /**
+   * Měsíc, ke kterému záloha patří (YYYY-MM-01, migrace 20261203100000).
+   * Klíč CHYBÍ, dokud migrace není nasazená — pak patří k měsíci dne
+   * výplaty (lib/zalohy-mesic.ts) a měsíc se změnit nedá.
+   */
+  mesic?: string | null
 }
 
 export default async function Zalohy({
@@ -255,9 +275,29 @@ export default async function Zalohy({
     firmaPozastavena,
   })
 
+  /*
+    MĚSÍC ZÁLOHY (1. 12. 2026). Seznam ukazuje zálohy vyplacené v tomhle
+    měsíci I zálohy, které k němu patří (otázka 300). Součet „za
+    prosinec" je jen z těch, které k prosinci PATŘÍ — stejné číslo, jaké
+    ukážou Výdělky. Vyplacené teď za jiný měsíc se řeknou zvlášť.
+  */
   const platne = zalohy.filter((z) => z.stav !== 'stornovana')
-  const soucet = platne.reduce((s, z) => s + z.castka_haleru, 0)
+  const zaTenhle = platne.filter((z) => mesicZalohy(z) === mesic)
+  const jinam = platne.filter((z) => mesicZalohy(z) !== mesic)
+  const soucet = zaTenhle.reduce((s, z) => s + z.castka_haleru, 0)
+  const soucetJinam = jinam.reduce((s, z) => s + z.castka_haleru, 0)
   const nepotvrzenych = platne.filter((z) => z.stav === 'nepotvrzena').length
+
+  /*
+    Kdy jde měsíc ještě změnit (otázka 299). Dnešek pobočky výdeje, na
+    firemní úrovni den v pásmu firmy — o hraně o půlnoci rozhodne stejně
+    databáze, tady jde jen o to, jestli se tlačítko kreslí. Kdo smí a že
+    záloha není stornovaná, se tu znovu neptá: tlačítko je ve sloupci
+    Akce jen tomu, kdo smí vyplácet, a jen u nestornované (jako Storno
+    níž) — podmínka napsaná dvakrát by se nedala ověřit.
+  */
+  const dnes = denVydeje ?? denVPasmu(new Date())
+  const lzeMenit = (z: Zaloha) => 'mesic' in z && lzeMenitMesic(z.business_date, dnes)
 
   /*
     Co majitel může potvrdit ZA ZAMĚSTNANCE: nepotvrzené, a jen když
@@ -306,6 +346,12 @@ export default async function Zalohy({
             to uvidí v upozorněních.
           </p>
         ) : null}
+        {ulozeno === 'mesic' ? (
+          <p style={hlaskaDobre}>
+            Měsíc u zálohy změněný. Výdělky a Můj účet ji teď počítají
+            v novém měsíci; změna je v auditu.
+          </p>
+        ) : null}
         {ulozeno === 'nastaveni' ? (
           <p style={hlaskaDobre}>
             Nastavení uloženo. Změnilo se jen to, co zaměstnanci vidí —
@@ -334,7 +380,13 @@ export default async function Zalohy({
                     <strong>{z.jmeno}</strong>
                     <span className="ds-cislo ds-zal-cekaji-castka">{koruny(z.castka_haleru)}</span>
                     <span className="ds-zal-cekaji-kdy">
-                      {[den(z.business_date), nazevPobocky(z.branch_id)].filter(Boolean).join(' · ')}
+                      {[
+                        den(z.business_date),
+                        nazevPobocky(z.branch_id),
+                        jinyMesicNezVyplata(z) ? `za ${popisMesice(mesicZalohy(z))}` : null,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
                     </span>
                   </span>
                   <PotvrzeniZaZamestnance
@@ -363,7 +415,10 @@ export default async function Zalohy({
             <p style={popisSekce}>
               {platne.length === 0
                 ? 'Zatím žádná záloha.'
-                : `${pocet(platne.length, 'záloha', 'zálohy', 'záloh')} v součtu ${koruny(soucet)}` +
+                : `${pocet(zaTenhle.length, 'záloha', 'zálohy', 'záloh')} za ${nazevMesice(mesic)} v součtu ${koruny(soucet)}` +
+                  (jinam.length > 0
+                    ? ` · k jinému měsíci ${pocet(jinam.length, 'záloha', 'zálohy', 'záloh')} (${koruny(soucetJinam)})`
+                    : '') +
                   (nepotvrzenych > 0
                     ? ` · ${nepotvrzenych} zatím nepotvrzen${nepotvrzenych === 1 ? 'á' : nepotvrzenych < 5 ? 'é' : 'ých'}`
                     : '')}
@@ -375,6 +430,7 @@ export default async function Zalohy({
                   <thead>
                     <tr style={headRow}>
                       <th style={th}>Den</th>
+                      <th style={th}>Za měsíc</th>
                       <th style={th}>Komu</th>
                       <th style={th}>Částka</th>
                       <th style={th}>Stav</th>
@@ -389,6 +445,22 @@ export default async function Zalohy({
                         style={{ ...tr, opacity: z.stav === 'stornovana' ? 0.55 : 1 }}
                       >
                         <td style={{ ...td, whiteSpace: 'nowrap' }}>{den(z.business_date)}</td>
+                        {/*
+                          Měsíc jiný než výplaty je tučně — to je ta
+                          záloha, která se počítá jinde, než kdy přešla
+                          z ruky do ruky.
+                        */}
+                        <td
+                          style={{
+                            ...td,
+                            whiteSpace: 'nowrap',
+                            fontSize: '13px',
+                            color: jinyMesicNezVyplata(z) ? 'var(--ink)' : 'var(--muted)',
+                            fontWeight: jinyMesicNezVyplata(z) ? 600 : undefined,
+                          }}
+                        >
+                          {popisMesice(mesicZalohy(z))}
+                        </td>
                         <td style={td}>{z.jmeno}</td>
                         <td
                           style={{
@@ -412,7 +484,19 @@ export default async function Zalohy({
                         {smiVyplacet ? (
                           <td style={td}>
                             {z.stav !== 'stornovana' ? (
-                              <Storno akce={stornovatZalohu} id={z.id} rozsah={rozsah} />
+                              <div style={{ display: 'grid', gap: '6px', justifyItems: 'start' }}>
+                                <Storno akce={stornovatZalohu} id={z.id} rozsah={rozsah} />
+                                {lzeMenit(z) ? (
+                                  <ZmenaMesice
+                                    akce={zmenitMesicZalohy}
+                                    id={z.id}
+                                    rozsah={rozsah}
+                                    mesic={mesicZalohy(z)}
+                                    mesice={mesiceKVyberu(z.business_date)}
+                                    popis={`${z.jmeno}, ${koruny(z.castka_haleru)}`}
+                                  />
+                                ) : null}
+                              </div>
                             ) : null}
                           </td>
                         ) : null}
@@ -449,6 +533,7 @@ export default async function Zalohy({
                   rozsah={rozsah}
                   lide={lideKVyplaceni.map((l) => ({ id: l.id, jmeno: jmenoDoNabidky(l) }))}
                   klic={randomUUID()}
+                  denVydeje={denVydeje}
                 />
                 {/*
                   Bez téhle věty by člověk u okénka hledal někoho, kdo
