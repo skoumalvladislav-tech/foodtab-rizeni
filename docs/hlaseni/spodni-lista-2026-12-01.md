@@ -19,7 +19,8 @@
 - **Lišta je zkratka, ne zámek.** Kdo do lišty co dostane, neříká nic
   o tom, kam smí: obrazovky si přístup ověřují samy (každá
   `page.tsx` prvním řádkem), tak jako dosud.
-- **Bez migrace.** Nesloučeno, nic nenasazeno. Větev
+- **Bez migrace. Sloučeno 1. 12. 2026** (PR #191, merge `57d4bcb`
+  ve 20:53, po #190). `db push` netřeba. Větev
   `lista-pichani-zalohy` z `main` (`ff4eeb9`), vlastní PR.
 - **Rozhodl jsem opatrně tři věci — otázky 302–304** (dole): Píchnout
   jen v liště Provozu, Zálohy jen pro `advances.manage` a ťuknutí
@@ -116,9 +117,9 @@ není v commitu). Měřilo se z hotové stránky:
 
 ## Co NENÍ hotové / čeká
 
-- **Sloučení — čeká na „sluč N“ od Šéfíka.** Migrace není, `db push`
+- ~~Sloučení~~ — hotovo 1. 12. („sluč 191“). Migrace není, `db push`
   netřeba.
-- Po sloučení ověřit na telefonu pod skutečným účtem: řadový
+- Ověřit na telefonu pod skutečným účtem: řadový
   (Píchnout první) a někdo s právem vyplácet zálohy (Zálohy v liště).
 
 ## Otázky

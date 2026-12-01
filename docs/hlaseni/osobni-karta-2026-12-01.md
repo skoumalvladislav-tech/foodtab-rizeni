@@ -41,13 +41,19 @@
   Test hlídá, že se 24,8 % ani 2 570 Kč nepíšou nikde jinde.
 - **Mzdy do AI nejdou.** Výpočet je čistá funkce na serveru stránky
   a nikam nic neposílá.
-- **Migrace `20261204100000_mzdova_karta.sql` čeká na „db push N“.**
-  Do té doby stránky fungují jako dnes a karta se jen nekreslí
-  (nenasazená funkce se promíjí, jiná chyba padá). Nesloučeno, nic
-  nenasazeno.
-- **Větev `osobni-karta` stojí na `zalohy-mesic` (PR #190), ne na
+- **Sloučeno a nasazeno 1. 12. 2026.** PR #192 je v `main` (merge
+  `2be43f7` ve 21:12, Vercel produkce v pořádku). Migrace
+  `20261204100000_mzdova_karta.sql` je v ostré databázi (`db push`
+  ve 21:14). Výdělky dávají před nasazením i po něm přesně stejný
+  výstup a karta se s nimi shoduje u všech 35 řádků. Viz oddíl
+  „Nasazení“ na konci.
+- Mezi sloučením a `db push` (asi dvě minuty) fungovaly stránky jako
+  dřív a karta se jen nekreslila (nenasazená funkce se promíjí, jiná
+  chyba padá).
+- **Větev `osobni-karta` stála na `zalohy-mesic` (PR #190), ne na
   `main`.** Karta sahá na stejné soubory (Můj výdělek) a počítá zálohy
-  podle měsíce zálohy, což přidává #190. Slučovat až po #190.
+  podle měsíce zálohy, což přidává #190. Proto se slučovala až po #190
+  (a po #191, se kterou kolidoval jen konec seznamu otázek).
   Migrace znovu vytváří `vydelky_prehled` z #190, beze změny výpočtu.
 
 ## Co je hotové
@@ -187,10 +193,9 @@ i rozbití:
 
 ## Co NENÍ hotové / čeká
 
-- **Sloučení a `db push` — čeká na Šéfíkův pokyn** („sluč N“, „db push
-  N“). Pořadí: nejdřív #190 (zálohy s měsícem, migrace
-  `20261203100000`), pak tahle (`20261204100000`).
-- Po nasazení ověřit pod skutečným účtem: vlastní karta (Moje
+- ~~Sloučení a `db push`~~ — hotovo 1. 12. („sluč 192“, „db push
+  192“), po #190 a #191.
+- Ověřit pod skutečným účtem: vlastní karta (Moje
   docházka → Výdělek), karta člověka u mzdové účetní a že ji řadový
   u kolegy nevidí.
 - Odpovědi na 306–310 (každá je bez migrace, nebo s malou: nový
@@ -205,3 +210,69 @@ i rozbití:
 - **309** — Třetina zdravotního: zaokrouhlení ± 1 Kč.
 - **310** — HPP s měsíční mzdou a další, co karta nebere. Souvisí
   s **otázkou 108** Financí (koeficient odvodů).
+
+## Nasazení (1. 12. 2026)
+
+Na Šéfíkův pokyn „sluč 192“ (sloučeno ve 21:12, merge `2be43f7`,
+Vercel produkce v pořádku) a „db push 192“. Spuštěno z nasazovacího
+worktree `foodtab-nasazeni` posunutého na `2be43f7`. CLI je napojené
+na `spekntcsuroqhehmjssv` / `foodtab-test`.
+
+**Než šlo do `main`:** větev dostala `main` po #191 sloučením (merge,
+ne rebase). Nad sloučeným stavem prošel `tsc` a sada TESTY dala 109
+ze 110. Spadl jen `web-push` a samotný prošel: test si pokaždé vyrobí
+náhodný klíč a asi ve 4 případech z 1 000 (89 z 20 000) vyjde
+soukromý klíč o bajt kratší, takže ho kontrola odmítne. S kartou to
+nesouvisí. V PR pak prošlo všech 5 kontrol včetně databáze proti
+PostgreSQL 16.
+
+**`migration list` před nasazením:** nenasazená byla jediná migrace
+`20261204100000`. Všechny starší jsou v databázi, včetně
+`20261203100000` z #190.
+
+**Měření před nasazením** (jen čtení):
+
+- `mzdova_karta` ani `app.plan_podle_rozpisu` v databázi nebyly,
+- `vydelky_prehled` měla jedinou verzi (`p_tenant, p_branch, p_mesic`),
+  anon ne, authenticated ano.
+
+**Otisk Výdělků před nasazením a po něm.** Migrace mění tělo
+`vydelky_prehled` (plán se přesunul do `app.plan_podle_rozpisu`), takže
+výstup se nesměl změnit. Dotaz zavolal Výdělky jako majitel firmy za
+říjen, listopad a prosinec. Ven šel jen počet řádků a otisk (md5)
+celého výstupu, žádné částky ani jména:
+
+| měsíc | před (21:13) | po (21:14) |
+|---|---|---|
+| 2026-10 | 12 řádků, `54cc5b43c8b9` | 12 řádků, `54cc5b43c8b9` |
+| 2026-11 | 10 řádků, `947b7f44fbf5` | 10 řádků, `947b7f44fbf5` |
+| 2026-12 | 13 řádků, `25f4445080c7` | 13 řádků, `25f4445080c7` |
+
+Shoda do posledního znaku: Výdělky počítají po nasazení přesně jako
+předtím, včetně plánu podle Rozpisu.
+
+**Výpis `db push`:**
+
+```
+Initialising login role...
+Connecting to remote database...
+Do you want to push these migrations to the remote database?
+ • 20261204100000_mzdova_karta.sql
+ [Y/n] y
+Applying migration 20261204100000_mzdova_karta.sql...
+{"upToDate":false,"dryRun":false,"migrations":["20261204100000_mzdova_karta.sql"],"seeds":[],"roles":[],"message":"Finished supabase db push."}
+```
+
+**Ověření po nasazení** (jen čtení):
+
+| co | výsledek |
+|---|---|
+| karta proti Výdělkům: pro každého člověka a měsíc z Výdělků zavolat `mzdova_karta` jako majitel | 35 řádků (12 + 10 + 13), karta chybí 0, odpracováno/výdělek/plán jinak 0, zálohy jinak 0 |
+| `mzdova_karta` | `p_tenant uuid, p_mesic date, p_employee uuid`; security definer, `search_path=""`; anon ne, authenticated ano |
+| `app.plan_podle_rozpisu` | `search_path=""`; anon ne, authenticated ne (volají ji jen Výdělky a karta) |
+| `vydelky_prehled` | podpis i práva beze změny (anon ne, authenticated ano) |
+| `schema_migrations` | `20261204100000` zapsaná; `migration list` už nic nenasazeného neukazuje |
+
+**Zbývá** bod „Ověřit pod skutečným účtem“ v „Co NENÍ hotové / čeká“:
+vlastní karta, karta člověka u mzdové účetní a že ji řadový u kolegy
+nevidí. Za Šéfíka se do aplikace nepřihlašuji.
