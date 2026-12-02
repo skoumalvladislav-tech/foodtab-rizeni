@@ -8,14 +8,18 @@ vydaná záloha vztahovala k určitému měsíci“.
 
 ## Nejdřív to podstatné
 
-- **Hotové ve větvi a v PR, nic sloučeno, bez `db push`, nenasazeno.**
-- Jedna migrace čeká na `db push`:
-  `20261203100000_zalohy_mesic.sql`. **Do té doby aplikace funguje jako
-  dnes:** záloha k měsíci výplaty se zapíše normálně; záloha k jinému
-  měsíci se odmítne větou „Zálohu k jinému měsíci, než ve kterém ji
-  vyplácíte, půjde zapsat až po nasazení databáze. Zatím ji zapište
-  k měsíci výplaty.“ (nic se tiše nezapíše jinam) a tlačítko „Změnit
-  měsíc“ se nekreslí. Obrazovky bez migrace nespadnou.
+- **Sloučeno a nasazeno 1. 12. 2026.** PR #190 je v `main` (merge
+  `70bab45`, Vercel produkce v pořádku). Migrace
+  `20261203100000_zalohy_mesic.sql` je v ostré databázi (`db push` kolem
+  20:20) a výsledek jsem ověřil čtením, viz oddíl „Nasazení“ na konci.
+  Pojistka převodu nezastavila: všech 72 záloh dostalo měsíc svého dne
+  výplaty, 0 jinak.
+- Mezi sloučením (20:15) a `db push` (kolem 20:20) aplikace fungovala
+  jako dřív: záloha k měsíci výplaty se zapsala normálně; záloha
+  k jinému měsíci by se odmítla větou „Zálohu k jinému měsíci, než ve
+  kterém ji vyplácíte, půjde zapsat až po nasazení databáze. Zatím ji
+  zapište k měsíci výplaty.“ (nic by se tiše nezapsalo jinam)
+  a tlačítko „Změnit měsíc“ se nekreslilo.
 - **Stará data se nezmění ani o korunu.** Každá dnešní záloha dostane
   měsíc svého dne výplaty — přesně ten, do kterého se dosud počítala.
   Migrace to sama přepočítá nad všemi zálohami a když by jediná
@@ -29,7 +33,7 @@ vydaná záloha vztahovala k určitému měsíci“.
 
 ## Co je hotové
 
-| Co | Čeká na `db push` |
+| Co | Potřebovalo `db push` (hotovo 1. 12.) |
 |---|---|
 | Formulář výplaty: pole „Patří k měsíci“ — předchozí měsíc, měsíc výplaty (výchozí, není potřeba nic vybírat), následující | ano |
 | Výdělky, Náklady na lidi, Můj výdělek a Moje zálohy počítají zálohu v měsíci, ke kterému patří (záloha za listopad vyplacená 2. 12. sníží „zbývá k výplatě“ za listopad) | ano |
@@ -79,7 +83,8 @@ vydaná záloha vztahovala k určitému měsíci“.
 ## Co čeká na Šéfíka
 
 1. Prohlédnout PR, odpovědět na otázky 298–301 (nebo nechat, jak jsou).
-2. „sluč N“ a potom „db push N“ pro `20261203100000_zalohy_mesic.sql`.
+2. ~~„sluč N“ a potom „db push N“~~ — hotovo 1. 12. („sluč 190“,
+   „db push 190“).
 3. Po `db push`: na jedné pobočce vyplatit zkušební zálohu „za minulý
    měsíc“ a podívat se do Výdělků — ověřím to v produkci.
 
@@ -122,7 +127,58 @@ vydaná záloha vztahovala k určitému měsíci“.
 
 Hotové celé. Zbývá jen to, co patří Šéfíkovi (výš).
 
-## Nenasazoval jsem
+## Nenasazoval jsem (platilo při psaní)
 
-Nic nesloučeno do `main`, žádný `db push`, žádné nasazení, žádný zápis
+Sloučení a nasazení přišlo později na Šéfíkův pokyn, viz „Nasazení“.
+Při psaní: nic nesloučeno do `main`, žádný `db push`, žádné nasazení, žádný zápis
 do ostré databáze. Mzdy, docházka ani zálohy nikam do AI nešly.
+
+## Nasazení (1. 12. 2026)
+
+Na Šéfíkův pokyn „sluč 190“ (sloučeno ve 20:15, merge `70bab45`,
+Vercel produkce v pořádku) a „db push 190“. Spuštěno z nasazovacího
+worktree `foodtab-nasazeni` posunutého na `70bab45`. CLI je napojené
+na `spekntcsuroqhehmjssv` / `foodtab-test`.
+
+**`migration list` před nasazením:** nenasazená byla jediná migrace
+`20261203100000`. Všechny starší jsou v databázi, včetně
+`20261202100000` z #186.
+
+**Měření před nasazením** (jen čtení, bez částek a jmen):
+
+- 72 záloh, podle měsíce výplaty září 17, říjen 51, listopad 4,
+- sloupec `mesic` neexistoval,
+- `vyplatit_zalohu` měla jedinou verzi se 6 parametry.
+
+**Výpis `db push`:**
+
+```
+Initialising login role...
+Connecting to remote database...
+Do you want to push these migrations to the remote database?
+ • 20261203100000_zalohy_mesic.sql
+ [Y/n] y
+Applying migration 20261203100000_zalohy_mesic.sql...
+{"upToDate":false,"dryRun":false,"migrations":["20261203100000_zalohy_mesic.sql"],"seeds":[],"roles":[],"message":"Finished supabase db push."}
+```
+
+**Ověření po nasazení** (jen čtení):
+
+| co | výsledek |
+|---|---|
+| zálohy | 72, stejně jako předtím |
+| bez měsíce | 0 |
+| měsíc jiný než měsíc výplaty | 0 |
+| po měsíci zálohy | září 17, říjen 51, listopad 4, stejně jako po měsíci výplaty před nasazením |
+| `vyplatit_zalohu` | jen nová verze se 7. parametrem `p_mesic date`; anon ne, authenticated ano |
+| `zmenit_mesic_zalohy` | security definer, `search_path=""`; anon ne, authenticated ano |
+| `app.zaloha_vychozi_mesic` | authenticated ne |
+| sloupec `advances.mesic` | čtení authenticated ano, anon ne |
+| `schema_migrations` | `20261203100000` zapsaná |
+
+Čísla sedí s předpovědí. Převod nezměnil, do kterého měsíce se která
+záloha počítá, a pojistka v migraci neměla důvod zastavit.
+
+**Zbývá na Šéfíkovi** bod 3 v „Co čeká na Šéfíka“: vyplatit zkušební
+zálohu „za minulý měsíc“ na jedné pobočce a podívat se do Výdělků.
+Zápis do ostrých dat za Šéfíka nedělám.
