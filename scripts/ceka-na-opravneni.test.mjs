@@ -506,7 +506,7 @@ console.log('== 1. Věty a odkazy ==')
 {
   const [kata, lada, nova, vendy] = CEKAJICI
   ma('bez záznamu: věta', lib.popisDuvodu(kata), 'Účet není propojený s nikým v Lidech.')
-  ma('smazaný záznam: věta', lib.popisDuvodu(lada), 'Záznam v Lidech je smazaný.')
+  ma('smazaný záznam: věta', lib.popisDuvodu(lada), 'Je v Archivu (Nastavení → Lidé → Archiv).')
   ma('bez zařazení: věta', lib.popisDuvodu(nova), 'V Lidech nemá zařazení ani žádné oprávnění.')
   ma('zařazení bez práv: věta s názvem zařazení', lib.popisDuvodu(vendy),
     'Zařazení Obsluha brig. zatím nemá žádná oprávnění.')
@@ -599,7 +599,7 @@ const htmlOkna = renderToStaticMarkup(createElement(Okno, { rozsah: 'firma', lid
   const lada = radek(htmlOkna, U_LADA)
   ma('Láďa (smazaný): jméno, kontakt, důvod a Odebrat z firmy',
     [lada.includes('Láďa'), lada.includes('lada@example.cz'),
-      lada.includes('Záznam v Lidech je smazaný.'), lada.includes('Odebrat z firmy')],
+      lada.includes('Je v Archivu (Nastavení → Lidé → Archiv).'), lada.includes('Odebrat z firmy')],
     [true, true, true, true])
 
   const nova = radek(htmlOkna, U_NOVA)
@@ -724,8 +724,8 @@ console.log('\n== 4b. Lidé: čekající pozvánky ==')
     [/Přesun účtu/.test(radekPozvanky(karta, I_PRESUN)), radekPozvanky(karta, I_PRESUN).includes('petr.novy@example.cz'),
       /Přesun účtu/.test(radekPozvanky(karta, I_NOVA))],
     [true, true, false])
-  ma('… u pozvánky pro smazaného člověka, že je smazaný',
-    radekPozvanky(karta, I_LADA).includes('Láďa (v Lidech smazaný)'), true)
+  ma('… u pozvánky pro člověka v Archivu, že je v Archivu',
+    radekPozvanky(karta, I_LADA).includes('Láďa (v Archivu)'), true)
   ma('majitel: u každé „Zrušit", které se jen ZEPTÁ (nic k odeslání)',
     [tlacitkaV(karta).map((t) => `${t.typ}:${t.text}`), /<form\b/.test(karta)],
     [['button:Zrušit', 'button:Zrušit', 'button:Zrušit'], false])

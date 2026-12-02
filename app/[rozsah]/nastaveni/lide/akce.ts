@@ -10,6 +10,7 @@ import { getCurrentTenantId, zkusPristup } from '@/lib/firma'
 import { DotazSelhal } from '@/lib/supabase/dotaz'
 import { getServerSupabase } from '@/lib/supabase/server'
 import { barvaNeboNic } from '@/lib/barvy-lidi'
+import { adresaArchivu, adresaLidi } from '@/lib/lide-archiv'
 import { najdiNeboZaloz } from '../pozice/akce'
 import { NOVA_POZICE } from './pozice-volba'
 
@@ -145,7 +146,13 @@ export async function upravitZamestnance(formData: FormData): Promise<void> {
 }
 
 /**
- * Soft-delete zaměstnance.
+ * Přesun zaměstnance do Archivu (dřív „Smazat", 2. 12. 2026).
+ *
+ * Archiv je `deleted_at` — řádek zůstává, nic se nemaže. Členství
+ * pozastaví spoušť `app.clenstvi_podle_zaznamu`. Přesun ODMÍTNE
+ * spoušť `app.hlida_archivaci` (20261208100000), dokud má člověk
+ * naplánovanou směnu nebo otevřený příchod — jinak by v Rozpisu visela
+ * směna, kterou nejde upravit, a příchod, který nejde ukončit.
  *
  * Bere FormData jako ostatní akce v tomhle souboru, aby šla pověsit
  * rovnou na <form action={…}>. Volat ji z onClick nešlo: stránka je
@@ -163,32 +170,45 @@ export async function smazatZamestnance(formData: FormData): Promise<void> {
   if (pristup.stav !== 'ok') return
 
   const supabase = await getServerSupabase()
-  const { error } = await supabase
+  const { data, error } = await supabase
     .from('employees')
     .update({ deleted_at: new Date().toISOString() })
     .eq('id', id)
     .eq('tenant_id', tenantId)
+    .is('deleted_at', null)
+    .select('full_name')
 
   /*
     Chyba se propouští, ne polyká. Dřív se tu výsledek zahazoval úplně,
     takže odmítnuté smazání vypadalo přesně jako povedené.
 
-    Od migrace 20260902010000 tudy chodí i „Ve firmě musí zůstat aspoň
-    jeden majitel“ — spoušť, ne politika, protože přes politiku se maže
-    tiše. Bez tohohle by ta věta nikam nedošla a člověk by koukal na
-    zaměstnance, který se nesmazal, a nevěděl proč.
+    Tudy chodí „Ve firmě musí zůstat aspoň jeden majitel“ (20260902010000)
+    i „má naplánované směny / otevřený příchod“ (20261208100000) — obojí
+    spoušť, ne politika, protože přes politiku se zápis zahodí tiše.
   */
   if (error) {
     redirect(
-      `/${rozsah}/nastaveni/lide?chyba=smazani&text=${encodeURIComponent(error.message)}`,
+      `${adresaLidi(rozsah)}?chyba=smazani&text=${encodeURIComponent(error.message)}`,
     )
   }
 
-  revalidatePath(`/${rozsah}/nastaveni/lide`)
+  /*
+    Nula změněných řádků NENÍ chyba a Supabase o ní mlčí — politika
+    `employees_write` update na cizí pobočce tiše zahodí. Bez téhle
+    kontroly by se hlásilo „přesunuto", a člověk by v Lidech zůstal.
+  */
+  const jmeno = (data ?? [])[0]?.full_name as string | undefined
+  if (!jmeno) {
+    redirect(`${adresaLidi(rozsah)}?chyba=smazani-neprovedeno`)
+  }
+
+  revalidatePath(adresaLidi(rozsah))
+  revalidatePath(adresaArchivu(rozsah))
+  redirect(`${adresaLidi(rozsah)}?archivovano=${encodeURIComponent(jmeno)}`)
 }
 
 /**
- * Obnovení smazaného zaměstnance (otázka 18 e, docs/hlaseni/otazky.md).
+ * Vrácení zaměstnance z Archivu (dřív „Obnovit", otázka 18 e).
  *
  * Zrcadlo `smazatZamestnance` — `deleted_at` zpátky na null. Vlastní
  * chování na to nesahá vůbec: spoušť `app.clenstvi_podle_zaznamu`
@@ -217,19 +237,29 @@ export async function obnovitZamestnance(formData: FormData): Promise<void> {
   if (pristup.stav !== 'ok') return
 
   const supabase = await getServerSupabase()
-  const { error } = await supabase
+  const { data, error } = await supabase
     .from('employees')
     .update({ deleted_at: null })
     .eq('id', id)
     .eq('tenant_id', tenantId)
+    .not('deleted_at', 'is', null)
+    .select('full_name')
 
+  // Vrací se z Archivu, takže i chyba patří tam — v Lidech ten člověk není.
   if (error) {
     redirect(
-      `/${rozsah}/nastaveni/lide?chyba=obnoveni&text=${encodeURIComponent(error.message)}`,
+      `${adresaArchivu(rozsah)}?chyba=obnoveni&text=${encodeURIComponent(error.message)}`,
     )
   }
 
-  revalidatePath(`/${rozsah}/nastaveni/lide`)
+  const jmeno = (data ?? [])[0]?.full_name as string | undefined
+  if (!jmeno) {
+    redirect(`${adresaArchivu(rozsah)}?chyba=obnoveni-neprovedeno`)
+  }
+
+  revalidatePath(adresaLidi(rozsah))
+  revalidatePath(adresaArchivu(rozsah))
+  redirect(`${adresaLidi(rozsah)}?vraceno=${encodeURIComponent(jmeno)}`)
 }
 
 /**

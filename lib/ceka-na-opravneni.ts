@@ -64,7 +64,7 @@ export function popisDuvodu(c: Cekajici): string | null {
     case 'bez_zaznamu':
       return 'Účet není propojený s nikým v Lidech.'
     case 'zaznam_smazany':
-      return 'Záznam v Lidech je smazaný.'
+      return 'Je v Archivu (Nastavení → Lidé → Archiv).'
     case 'bez_zarazeni':
       return 'V Lidech nemá zařazení ani žádné oprávnění.'
     case 'zarazeni_bez_prav':

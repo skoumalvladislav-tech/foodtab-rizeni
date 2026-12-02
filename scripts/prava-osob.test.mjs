@@ -234,12 +234,19 @@ function rpc(db, jmeno, a) {
 
 /** Kousek PostgRESTu: from().select().eq()… a await. */
 function dotaz(db, tabulka) {
-  const s = { op: 'select', filtry: [], poradi: [], limit: null, jeden: false, data: null, konflikt: null }
+  const s = { op: 'select', filtry: [], poradi: [], limit: null, jeden: false, data: null, konflikt: null, vracet: false }
   const b = {
-    select() { return b },
+    // `update(…).select()` vrací změněné řádky (Archiv, 2. 12. 2026:
+    // akce podle nich poznají, že se NIC nezměnilo — politika tiše zahodí).
+    select() { if (s.op !== 'select') s.vracet = true; return b },
     eq(k, v) { s.filtry.push((r) => String(r[k]) === String(v)); return b },
     in(k, arr) { const m = arr.map(String); s.filtry.push((r) => m.includes(String(r[k]))); return b },
     is(k, v) { s.filtry.push((r) => (r[k] ?? null) === v); return b },
+    not(k, op, v) {
+      if (op !== 'is') throw new Error(`podstrčená databáze neumí not(${k}, ${op})`)
+      s.filtry.push((r) => (r[k] ?? null) !== v)
+      return b
+    },
     // Čekající pozvánky v Lidech (`expires_at > teď`, 28. 9. 2026).
     gt(k, v) { s.filtry.push((r) => String(r[k]) > String(v)); return b },
     order(k, o = {}) { s.poradi.push([k, o.ascending !== false]); return b },
@@ -265,8 +272,13 @@ function dotaz(db, tabulka) {
       return { data: s.jeden ? out[0] ?? null : out, error: null }
     }
     if (s.op === 'update') {
-      for (const r of radky().filter(vyhovuje)) Object.assign(r, s.data)
-      return { data: null, error: null }
+      // Spoušť (chyba) nebo politika (tiše nic) — o obojím rozhoduje
+      // opravdová databáze (krok145); tady se jen napodobí, co vrátí.
+      const zasah = db.priZapisu?.(tabulka, s.data) ?? null
+      if (zasah?.error) return { data: null, error: zasah.error }
+      const zmenene = zasah?.zahodit ? [] : radky().filter(vyhovuje)
+      for (const r of zmenene) Object.assign(r, s.data)
+      return { data: s.vracet ? zmenene.map((r) => ({ ...r })) : null, error: null }
     }
     if (s.op === 'delete') {
       db[tabulka] = radky().filter((r) => !vyhovuje(r))
@@ -362,6 +374,9 @@ const akceLide = await import(AKCE_LIDE)
 const akceRole = await import(AKCE_ROLE)
 const StrankaLide = (await nactiModul('app/[rozsah]/nastaveni/lide/page.tsx', [
   ...SPOLECNE, ['./akce', AKCE_LIDE], ['./ceka-akce', CEKA_AKCE], ['./pozvanky-akce', POZVANKY_AKCE],
+])).default
+const StrankaArchiv = (await nactiModul('app/[rozsah]/nastaveni/lide/archiv/page.tsx', [
+  ...SPOLECNE, ['../akce', AKCE_LIDE],
 ])).default
 const StrankaRole = (await nactiModul('app/[rozsah]/nastaveni/role/page.tsx', [
   ...SPOLECNE, ['./akce', AKCE_ROLE], ['../../nabidka', NABIDKA],
@@ -778,58 +793,184 @@ console.log('\n== Lidé: odkaz „Docházka po dnech" jen s attendance.read (27.
 }
 
 /* =====================================================================
-   10. OBNOVIT SMAZANÉHO V LIDECH (otázka 18 e, docs/hlaseni/otazky.md)
+   10. LIDÉ → ARCHIV (zadání majitele 2. 12. 2026)
 
-   Server-side strop (app.smi_pridelit_zamestnance přes spoušť
-   app.clenstvi_podle_zaznamu) je otestovaný proti opravdové databázi
-   v supabase/tests/krok61_scenar.sql — tahle kontrola ho nezkouší
-   znovu. Ověřuje PRVNÍ linii: že smazaný člověk má v Lidech tlačítko
-   Obnovit (a živý ne), že u smazaného zmizí Smazat, a že formulář,
-   který se ve skutečnosti odešle, volá SKUTEČNOU akci
-   `obnovitZamestnance` (ne omylem `smazatZamestnance` nebo nic) —
-   stejná past jako v hlášení 24. 9. u oprávnění (viz hlavička souboru).
+   „při vymazání zaměstnance z registru se člověk odebral i ze seznamu
+   lidé, přesunul bych ho do archivu". Dřív zůstal smazaný v Lidech
+   zašedlý s tlačítkem Obnovit (otázka 18 e); teď v Lidech není vůbec
+   a vrací se z obrazovky Archiv.
+
+   Co se tu ověřuje (PRVNÍ linie, skutečné stránky a akce):
+     * kdo má `deleted_at`, je v Archivu a NENÍ v Lidech — a naopak;
+     * odkaz do Archivu v Lidech nese počet;
+     * Archiv pustí jen s `people.manage` (Petr ho nemá, ale má
+       attendance.read — kontrola chytí i dotaz na ŠPATNÉ právo);
+     * „Vrátit zpět" odešle skutečnou `obnovitZamestnance`;
+     * nula změněných řádků se NEhlásí jako povedené vrácení.
+
+   Spoušť `app.hlida_archivaci` (budoucí směny, otevřený příchod)
+   a strop vrácení (`app.smi_pridelit_zamestnance`) hlídá opravdová
+   databáze — supabase/tests/krok145_scenar.sql a krok61. Tady se jen
+   napodobí, co vrátí (`db.priZapisu`), a ověří se, že to aplikace
+   ukáže, ne spolkne.
    ================================================================== */
 
-console.log('\n== 10. Obnovit smazaného v Lidech (otázka 18 e) ==')
-{
-  const db = svet(U_MAJITEL)
-  const jana = db.employees.find((e) => e.id === E_JANA)
-  jana.deleted_at = '2026-09-20T08:00:00Z'
-
-  const html = await vykreslit(StrankaLide, 'firma')
-  const radek = (jmeno) => {
-    const r = [...html.matchAll(/<tr\b[\s\S]*?<\/tr>/g)].map((m) => m[0]).find((x) => x.includes(`Akce pro ${jmeno}`))
-    return r ?? ''
+/** Kontrola, která nesmí shodit ostatní, když spadne výjimkou. */
+async function zkus(popis, fn) {
+  try {
+    await fn()
+  } catch (e) {
+    ma(`${popis} (výjimka)`, String(e?.message ?? e), 'bez výjimky')
   }
-  const smazana = radek('Jana Brigádnice')
-  ma('smazaný člověk (Jana): řádek má tlačítko Obnovit', />Obnovit</.test(smazana), true)
-  ma('… a NEMÁ tlačítko Smazat (už smazaný je)', />Smazat</.test(smazana), false)
+}
 
-  const zivy = radek('Petr Číšník')
-  ma('živý člověk (Petr): tlačítko Obnovit nemá', />Obnovit</.test(zivy), false)
-  ma('… ale Smazat ano', />Smazat</.test(zivy), true)
+const radkyTabulky = (html) => [...html.matchAll(/<tr\b[\s\S]*?<\/tr>/g)].map((m) => m[0])
+const odkazArchivu = (html) => {
+  const m = html.match(/<a\b[^>]*data-odkaz-archiv="(\d+)"[^>]*>([\s\S]*?)<\/a>/)
+  return m ? { pocet: Number(m[1]), text: m[2].replace(/<[^>]+>/g, '').trim(), tag: m[0] } : null
+}
+/** Formulář, který nese obojí — id člověka i text tlačítka. */
+const formularPro = (html, id, tlacitko) => {
+  const f = [...html.matchAll(/<form\b[^>]*>[\s\S]*?<\/form>/g)].map((m) => m[0])
+    .find((x) => x.includes(`name="id" value="${id}"`) && x.includes(tlacitko))
+  return f ? formular(f, tlacitko) : null
+}
+
+console.log('\n== 10. Lidé → Archiv: kdo odešel, v Lidech není (2. 12. 2026) ==')
+await zkus('10 Lidé a Archiv', async () => {
+  const db = svet(U_MAJITEL)
+  db.employees.find((e) => e.id === E_JANA).deleted_at = '2026-09-20T08:00:00Z'
+
+  const lide = await vykreslit(StrankaLide, 'firma')
+  ma('Lidé: Jana (v Archivu) v tabulce NENÍ', lide.includes(`data-clovek="${E_JANA}"`), false)
+  ma('Lidé: … ani pod jménem v žádném řádku',
+    radkyTabulky(lide).some((r) => r.includes('Jana Brigádnice')), false)
+  ma('Lidé: živí tam jsou (Petr, majitel)',
+    [E_PETR, E_MAJITEL].map((id) => lide.includes(`data-clovek="${id}"`)), [true, true])
+  const odkaz = odkazArchivu(lide)
+  ma('Lidé: odkaz do Archivu se našel', odkaz !== null, true)
+  ma('Lidé: odkaz vede na /firma/nastaveni/lide/archiv',
+    odkaz?.tag.includes('href="/firma/nastaveni/lide/archiv"'), true)
+  ma('Lidé: odkaz nese počet lidí v Archivu (1)', [odkaz?.pocet, odkaz?.text], [1, 'Archiv · 1 člověk'])
+  ma('Lidé: v řádku nikde staré „Obnovit"', />Obnovit</.test(lide), false)
+
+  const archiv = await vykreslit(StrankaArchiv, 'firma')
+  ma('Archiv: Jana tam je', archiv.includes(`data-archiv="${E_JANA}"`), true)
+  ma('Archiv: živí tam nejsou (Petr, majitel, vedoucí)',
+    [E_PETR, E_MAJITEL, E_VEDOUCI].filter((id) => archiv.includes(`data-archiv="${id}"`)), [])
+  const janaRadek = radkyTabulky(archiv).find((r) => r.includes(`data-archiv="${E_JANA}"`)) ?? ''
+  ma('Archiv: u Jany den přesunu v pásmu firmy (20. 9. 2026)', janaRadek.includes('20. 9. 2026'), true)
+  ma('Archiv: u Jany zařazení a pobočka',
+    [janaRadek.includes('Číšník'), janaRadek.includes('Centrum')], [true, true])
 
   // Formulář tak, jak ho odešle prohlížeč — a skutečná serverová akce.
-  const prvky = formular(html, '>Obnovit<')
-  ma('formulář Obnovit se našel', prvky !== null, true)
-  const { fd, odeslatJde } = kliknoutAOdeslat(prvky)
-  ma('tlačítko Obnovit jde odeslat (není zamčené)', odeslatJde, true)
-  ma('formulář nese id Jany a rozsah', [fd.get('id'), fd.get('rozsah')], [E_JANA, 'firma'])
+  const prvky = formularPro(archiv, E_JANA, '>Vrátit zpět<')
+  ma('Archiv: formulář „Vrátit zpět" u Jany se našel', prvky !== null, true)
+  const { fd, odeslatJde } = kliknoutAOdeslat(prvky ?? [])
+  ma('… jde odeslat (není zamčený)', odeslatJde, true)
+  ma('… nese id Jany a rozsah', [fd.get('id'), fd.get('rozsah')], [E_JANA, 'firma'])
 
-  await odeslat(akceLide.obnovitZamestnance, fd)
-  ma('… a doopravdy zavolal obnovitZamestnance: deleted_at zpátky na null',
-    db.employees.find((e) => e.id === E_JANA)?.deleted_at, null)
-  ma('… přes UPDATE employees (ne INSERT, ne jiná tabulka)',
+  const kam = await odeslat(akceLide.obnovitZamestnance, fd)
+  ma('vrácení: Jana má deleted_at zpátky null', db.employees.find((e) => e.id === E_JANA)?.deleted_at, null)
+  ma('vrácení: přes UPDATE employees (ne INSERT, ne jiná tabulka)',
     db.zapisy.some((z) => z.op === 'update' && z.tabulka === 'employees' && z.data.deleted_at === null), true)
+  ma('vrácení: zpět do Lidí s hlášením', kam, `/firma/nastaveni/lide?vraceno=${encodeURIComponent('Jana Brigádnice')}`)
 
-  // Bez people.manage se Obnovit vůbec nenabídne — stejná brána jako
-  // u ostatních akcí v Lidech (přístup se ověřuje znovu i v akci samé).
-  const db2 = svet(U_PETR)
-  db2.employees.find((e) => e.id === E_JANA).deleted_at = '2026-09-20T08:00:00Z'
-  const bezPrava = await vykreslit(StrankaLide, 'firma')
-  ma('Petr (bez people.manage) obrazovku Lidé vůbec nevidí',
-    bezPrava.includes('Akce pro Jana Brigádnice'), false)
-}
+  const poVraceni = await vykreslit(StrankaLide, 'firma', { vraceno: 'Jana Brigádnice' })
+  ma('po vrácení je Jana zase v Lidech', poVraceni.includes(`data-clovek="${E_JANA}"`), true)
+  ma('… s hláškou „vráceno z Archivu"', poVraceni.includes('Jana Brigádnice: vráceno z Archivu do Lidí'), true)
+  ma('… a odkaz ukazuje prázdný Archiv', odkazArchivu(poVraceni)?.text, 'Archiv je prázdný')
+  ma('prázdný Archiv to řekne', (await vykreslit(StrankaArchiv, 'firma')).includes('Archiv je prázdný.'), true)
+})
+
+await zkus('10 vrácení, které se nepovede', async () => {
+  // Politika (nebo už vrácený) — nula řádků. Nesmí se hlásit „vráceno".
+  const db = svet(U_MAJITEL)
+  db.employees.find((e) => e.id === E_JANA).deleted_at = '2026-09-20T08:00:00Z'
+  db.priZapisu = () => ({ zahodit: true })
+  const fd = new FormData()
+  fd.append('id', E_JANA)
+  fd.append('rozsah', 'firma')
+  ma('vrácení bez změněného řádku → Archiv s „neprovedeno"',
+    await odeslat(akceLide.obnovitZamestnance, fd), '/firma/nastaveni/lide/archiv?chyba=obnoveni-neprovedeno')
+
+  // Strop vrácení (spoušť) — text z databáze dojde až na obrazovku.
+  db.priZapisu = () => ({ error: { code: '42501', message: 'Na tohle zařazení nemáte' } })
+  const kam = await odeslat(akceLide.obnovitZamestnance, fd)
+  ma('chyba z databáze → Archiv s textem chyby',
+    kam, `/firma/nastaveni/lide/archiv?chyba=obnoveni&text=${encodeURIComponent('Na tohle zařazení nemáte')}`)
+  const html = await vykreslit(StrankaArchiv, 'firma', { chyba: 'obnoveni', text: 'Na tohle zařazení nemáte' })
+  ma('… a Archiv ji ukáže', html.includes('Vrátit se to nepovedlo. (Na tohle zařazení nemáte)'), true)
+})
+
+await zkus('10 přístup do Archivu', async () => {
+  // Vedoucí má people.manage přes zařazení (ne majitel) — Archiv vidí.
+  svet(U_VEDOUCI).employees.find((e) => e.id === E_JANA).deleted_at = '2026-09-20T08:00:00Z'
+  ma('vedoucí (people.manage ze zařazení) Archiv vidí',
+    (await vykreslit(StrankaArchiv, 'firma')).includes(`data-archiv="${E_JANA}"`), true)
+
+  // Petr má attendance.read i shifts.read, people.manage ne.
+  svet(U_PETR).employees.find((e) => e.id === E_JANA).deleted_at = '2026-09-20T08:00:00Z'
+  const bezPrava = await vykreslit(StrankaArchiv, 'firma')
+  ma('Petr (bez people.manage): Archiv řekne „Sem nemáte přístup"', bezPrava.includes('Sem nemáte přístup'), true)
+  ma('… a Janu neukáže', bezPrava.includes('Jana Brigádnice'), false)
+  ma('Petr obrazovku Lidé taky nevidí', (await vykreslit(StrankaLide, 'firma')).includes('data-clovek='), false)
+})
+
+/* =====================================================================
+   11. DO ARCHIVU Z LIDÍ
+
+   Tlačítko „Do archivu" v nabídce řádku (dřív „Smazat"). Ověřuje se
+   skutečný formulář → `smazatZamestnance` → přesměrování → obrazovka.
+   Odmítnutí spouští (budoucí směna, otevřený příchod) musí dojít na
+   obrazovku s textem z databáze; tiché zahození politikou (nula řádků)
+   se nesmí hlásit jako „přesunuto".
+   ================================================================== */
+
+console.log('\n== 11. Do archivu z Lidí ==')
+await zkus('11 přesun', async () => {
+  const db = svet(U_MAJITEL)
+  const lide = await vykreslit(StrankaLide, 'firma')
+  const prvky = formularPro(lide, E_PETR, '>Do archivu<')
+  ma('u Petra formulář „Do archivu" se našel', prvky !== null, true)
+  const { fd, odeslatJde } = kliknoutAOdeslat(prvky ?? [])
+  ma('… jde odeslat a nese Petrovo id', [odeslatJde, fd.get('id')], [true, E_PETR])
+
+  const kam = await odeslat(akceLide.smazatZamestnance, fd)
+  const petr = db.employees.find((e) => e.id === E_PETR)
+  ma('Petr má vyplněné deleted_at (je v Archivu)', typeof petr.deleted_at === 'string' && petr.deleted_at.length > 0, true)
+  ma('řádek zůstal — nic se nesmazalo', db.zapisy.some((z) => z.op === 'delete'), false)
+  ma('přesměrování do Lidí s hlášením', kam, `/firma/nastaveni/lide?archivovano=${encodeURIComponent('Petr Číšník')}`)
+
+  const po = await vykreslit(StrankaLide, 'firma', { archivovano: 'Petr Číšník' })
+  ma('hláška „přesunuto do Archivu" s odkazem do Archivu',
+    po.includes('Petr Číšník: přesunuto do Archivu') && po.includes('<a href="/firma/nastaveni/lide/archiv">Archivu</a>'), true)
+  ma('hláška nezamlčí Výdělky', po.includes('přehled Výdělky ho nepočítá'), true)
+  ma('Petr v Lidech už není', po.includes(`data-clovek="${E_PETR}"`), false)
+  ma('odkaz do Archivu ukazuje 1', odkazArchivu(po)?.pocet, 1)
+  ma('Petr je v Archivu', (await vykreslit(StrankaArchiv, 'firma')).includes(`data-archiv="${E_PETR}"`), true)
+})
+
+await zkus('11 odmítnutí', async () => {
+  const db = svet(U_MAJITEL)
+  const hlaska = 'Do Archivu teď nejde: má naplánované směny, které ještě neproběhly (1, první 5. 12. 2026).'
+  db.priZapisu = (t, d) => (t === 'employees' && d.deleted_at ? { error: { code: '23514', message: hlaska } } : null)
+  const fd = new FormData()
+  fd.append('id', E_PETR)
+  fd.append('rozsah', 'firma')
+  const kam = await odeslat(akceLide.smazatZamestnance, fd)
+  ma('spoušť odmítne → Lidé s textem z databáze', kam, `/firma/nastaveni/lide?chyba=smazani&text=${encodeURIComponent(hlaska)}`)
+  ma('Petr zůstal v Lidech', db.employees.find((e) => e.id === E_PETR).deleted_at, null)
+  const html = await vykreslit(StrankaLide, 'firma', { chyba: 'smazani', text: hlaska })
+  ma('obrazovka ukáže důvod i radu', html.includes(`Do Archivu se to nepřesunulo. (${hlaska})`), true)
+
+  // Politika zahodí (cizí pobočka, už v Archivu) — nula řádků, bez chyby.
+  db.priZapisu = () => ({ zahodit: true })
+  const tise = await odeslat(akceLide.smazatZamestnance, fd)
+  ma('nula změněných řádků → „nepřesunulo se", ne „přesunuto"', tise, '/firma/nastaveni/lide?chyba=smazani-neprovedeno')
+  const html2 = await vykreslit(StrankaLide, 'firma', { chyba: 'smazani-neprovedeno' })
+  ma('… a obrazovka řekne proč', html2.includes('Do Archivu se to nepřesunulo — na tohohle člověka nemáte právo'), true)
+})
 
 console.log(chyb === 0 ? '\nVŠECHNO PROŠLO' : `\nSELHALO: ${chyb}`)
 process.exit(chyb === 0 ? 0 : 1)
