@@ -53,8 +53,9 @@
 --      už člověk jednou potvrdil (alias), a jen když tomu IČO na dokladu
 --      neodporuje (otázka 201): doklad bez IČO, IČO dodavatele, nebo
 --      IČO, pod kterým člověk ten název potvrdil — nikdy IČO firmy.
---   7. IČO se novému dodavateli zapíše jen u nesporného IČO a jen když
---      firma má platné vlastní IČO (otázka 206). Jinak dodavatel vznikne
+--   7. IČO se novému dodavateli zapíše jen u nesporného IČO, jen tam, kde
+--      člověk nevybíral mezi dodavateli skupiny, a jen když firma má
+--      platné vlastní IČO (otázka 206). Jinak dodavatel vznikne
 --      bez IČO a IČO zůstane jen v potvrzené dvojici název + IČO
 --      (sloučení). Pojistka tak nezávisí na tom, jestli je tenants.ico
 --      vyplněné: IČO firmy přečtené jako IČO dodavatele bývá sporné (víc
@@ -248,7 +249,11 @@ create policy kontakty_registr_uprava on public.kontakty for update to authentic
 --   oddeleno         člověk měl na výběr dodavatele, kteří ke skupině už
 --                    patřili, a místo nich založil nového (p_novy) — jen
 --                    záznam pro přehled Návrhů; cíl ani nabídku dodavatelů
---                    neurčuje (záleželo by na pořadí sloučení, otázka 210).
+--                    neurčuje.
+-- ROZHODNOUT (otázka 210): oddělení nic neurčuje. Kdyby určovalo (cíl ze
+-- sloučení jen bez oddělených, nebo nabídka bez oddělených), záleželo by
+-- na pořadí sloučení: omyl sloučený jako první by zůstal cílem a hlavní
+-- dodavatel založený místo něj by z nabídky vypadl (3. kolo kontroly).
 
 create table public.dodavatel_slouceni (
   id              uuid primary key default gen_random_uuid(),
