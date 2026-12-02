@@ -909,11 +909,29 @@ await zkus('10 přístup do Archivu', async () => {
   ma('vedoucí (people.manage ze zařazení) Archiv vidí',
     (await vykreslit(StrankaArchiv, 'firma')).includes(`data-archiv="${E_JANA}"`), true)
 
-  // Petr má attendance.read i shifts.read, people.manage ne.
+  /*
+    Kdo docházku VIDÍ, ale lidi nespravuje — kontrola tak chytí i dotaz
+    na špatné právo, ne jen „bez přihlášení nic". Petr samotný by na to
+    nestačil: má jen pobočku, takže na /firma nesmí NIC a odmítne ho
+    každé právo (tak to rozbití „attendance.read místo people.manage"
+    napoprvé prošlo).
+  */
+  const dbV = svet(U_VEDOUCI)
+  dbV.employees.find((e) => e.id === E_JANA).deleted_at = '2026-09-20T08:00:00Z'
+  dbV.employee_permissions.push({
+    id: crypto.randomUUID(), tenant_id: T, employee_id: E_VEDOUCI, permission_key: 'people.manage', granted: false,
+  })
+  const bezSpravy = await vykreslit(StrankaArchiv, 'firma')
+  ma('Věra (celá firma, docházku vidí, people.manage odebrané): Archiv řekne „Sem nemáte přístup"',
+    bezSpravy.includes('Sem nemáte přístup'), true)
+  ma('… a Janu neukáže', bezSpravy.includes('Jana Brigádnice'), false)
+
+  // Petr na SVÉ pobočce: attendance.read i shifts.read má, people.manage ne.
   svet(U_PETR).employees.find((e) => e.id === E_JANA).deleted_at = '2026-09-20T08:00:00Z'
-  const bezPrava = await vykreslit(StrankaArchiv, 'firma')
-  ma('Petr (bez people.manage): Archiv řekne „Sem nemáte přístup"', bezPrava.includes('Sem nemáte přístup'), true)
-  ma('… a Janu neukáže', bezPrava.includes('Jana Brigádnice'), false)
+  const naPobocce = await vykreslit(StrankaArchiv, 'centrum')
+  ma('Petr na své pobočce (bez people.manage): Archiv řekne „Sem nemáte přístup"',
+    naPobocce.includes('Sem nemáte přístup'), true)
+  ma('… a Janu neukáže ', naPobocce.includes('Jana Brigádnice'), false)
   ma('Petr obrazovku Lidé taky nevidí', (await vykreslit(StrankaLide, 'firma')).includes('data-clovek='), false)
 })
 
