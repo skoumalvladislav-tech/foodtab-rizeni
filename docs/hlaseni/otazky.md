@@ -2600,3 +2600,44 @@ stánek nebo napsat možnost“).
   „Stánek Náměstí“, „Catering Zámek“), ať se nepíšou pokaždé? To by byla
   nová tabulka a nastavení — samostatné zadání. Do Choice ani do
   příjmového API se místo konání neposílá a import ho nemění.
+
+## 321. Lidé → Archiv: rozpracované směny, otevřený příchod a Výdělky
+
+**Vzniklo:** 2. 12. 2026, větev `zamestnanci-archiv` (zadání „při
+vymazání zaměstnance z registru se člověk odebral i ze seznamu lidé,
+přesunul bych ho do archivu“). Hlášení
+`docs/hlaseni/2026-12-02-lide-archiv.md`.
+
+- **Stav:** „Smazat“ v Lidech je teď „Do archivu“. Člověk zmizí z Lidí
+  a objeví se v Nastavení → Lidé → Archiv, odkud ho jde vrátit
+  („Vrátit zpět“ — se stejným zařazením a právy). Nic se nemaže. Kdo má
+  účet, přestane do firmy vidět (členství se pozastaví jako dosud).
+- **a) Budoucí směny — zvoleno: přesun odmítnout.** Dokud má člověk
+  v Rozpisu naplánovanou směnu, která ještě nezačala, do Archivu nejde;
+  hláška řekne kolik a od kdy a poradí směny přeřadit nebo zrušit.
+  Proč: směna člověka v Archivu by v Rozpisu dál visela pod jeho jménem
+  a počítala by se do hodin i do exportu, ale uložit ani přeřadit by ji
+  nešlo (výběr „Kdo“ ho už nenabízí). **Otázka:** Má to tak zůstat, nebo
+  má program při přesunu budoucí směny sám uvolnit jako neobsazené?
+- **b) Neukončený příchod — zvoleno: přesun odmítnout.** S příchodem bez
+  odchodu (za posledních 31 dní) do Archivu nejde; nejdřív v Docházce
+  doplnit odchod, nebo příchod stornovat. Proč: „Doplnit odchod“ nabízí
+  jen lidi z Lidí, takže by příchod visel v Neukončených a ukončit by
+  nešel. **Otázka:** Nebo ho má program při přesunu ukončit sám? Tím by
+  sám určil odpracované hodiny — proto zatím ne.
+- **c) Výdělky, Docházka po dnech, náklady na lidi ve Financích —
+  zvoleno: beze změny.** Člověk v Archivu z nich zmizí i za minulé
+  měsíce. Stejně to bylo i u dosavadního „Smazat“. Záznamy docházky,
+  směn a záloh zůstávají a s vrácením se všude objeví zpátky. Obrazovky
+  to teď říkají nahlas: Archiv, potvrzení přesunu i hláška po něm.
+  **Otázka:** Mají lidé v Archivu ve Výdělcích a v Docházce zůstat za
+  měsíce, kdy pracovali? Je to změna výpočtů mezd — samostatné zadání.
+- **d) Upozornění k rezervacím.** Výběr lidí pro upozornění (akce,
+  rezervace, ranní souhrn) se při přesunu nemaže a po vrácení platí
+  zase. Člověka v Archivu upozornění přeskočí. Když byl na pobočce
+  vybraný pro souhrn jen on, chová se to jako „nikdo nevybraný“ — souhrn
+  jde všem s právem na rezervace (dosavadní chování). **Otázka:** Je to
+  tak správně, nebo má souhrn v tom případě nechodit nikomu?
+- **e) PIN na kiosku** zůstává uložený a po vrácení platí. Kiosek
+  člověka v Archivu nepřijme. Mazat PIN při přesunu by znamenalo
+  nastavovat ho po vrácení znovu.
