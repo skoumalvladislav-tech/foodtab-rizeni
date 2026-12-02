@@ -1426,17 +1426,20 @@ select pg_temp.check('obrácené pořadí: před prvním sloučením sporné, be
   pg_temp.navrh(:'firma_c', 'ico:99999994') = '3/7000/{}/sporne/cizi/-'
   and pg_temp.nabidka(:'firma_c', 'ico:99999994') = 'bez volby:');
 -- Omyl se sloučí jako první (nový dodavatel, sporné IČO = bez IČO).
-select public.potvrdit_slouceni_dodavatelu(:'firma_c', 'ico:99999994', array['krok116c omega omyl'], 'Krok116C Omega') as so1 \gset
+-- Obrazovka posílá „nový" výslovně (p_novy) i tam, kde není z čeho vybírat.
+select public.potvrdit_slouceni_dodavatelu(:'firma_c', 'ico:99999994', array['krok116c omega omyl'], 'Krok116C Omega', true) as so1 \gset
 reset role;
 select set_config('test.user_id', '', false);
 select kontakt_id as ko_omega from public.dodavatel_slouceni where id = :'so1' \gset
 set role authenticated;
 select set_config('test.user_id', :'maj', false);
-select pg_temp.check('obrácené pořadí: po sloučení omylu je jeho dodavatel v nabídce, ale nic předvybrané — naměřeno: '
-    || pg_temp.navrh(:'firma_c', 'ico:99999994') || ' / ' || pg_temp.nabidka(:'firma_c', 'ico:99999994'),
+select pg_temp.check('obrácené pořadí: po sloučení omylu je jeho dodavatel v nabídce, ale nic předvybrané; nový bez nabídky není oddělení — naměřeno: '
+    || pg_temp.navrh(:'firma_c', 'ico:99999994') || ' / ' || pg_temp.nabidka(:'firma_c', 'ico:99999994')
+    || ' / ' || (select oddeleno::text from public.dodavatel_slouceni where id = :'so1'),
   pg_temp.navrh(:'firma_c', 'ico:99999994') = '2/6000/{}/sporne/cizi/Krok116C Omega'
   and pg_temp.nabidka(:'firma_c', 'ico:99999994') = 'volba:Krok116C Omega'
-  and (select ico is null from public.kontakty where id = :'ko_omega'));
+  and (select ico is null from public.kontakty where id = :'ko_omega')
+  and not (select oddeleno from public.dodavatel_slouceni where id = :'so1'));
 select pg_temp.check('obrácené pořadí bez výběru: 23514, hlavní zápisy se k omylu samy nepřiřadí',
   pg_temp.spadne_hlaskou(format('select public.potvrdit_slouceni_dodavatelu(%L, %L, %L::text[], %L)',
     :'firma_c', 'ico:99999994', '{"krok116c hlavni praha"}', 'Krok116C Hlavní'), '23514', 'vyberte, ke kterému dodavateli')
@@ -1576,6 +1579,24 @@ select pg_temp.check('nový dodavatel tam, kde člověk vybíral: bez IČO skupi
   (select ico is null from public.kontakty where id = :'ks3')
   and (select oddeleno and kontakt_zalozen from public.dodavatel_slouceni where id = :'ss3')
   and pg_temp.dod(:'cs3') = :'ks3' || '/' || :'ss3');
+
+-- Vrácené sloučení do dodavatele, který zůstal (založila ho Finance, ne
+-- sloučení): z nabídky skupiny zmizí a jeho výběr se odmítne.
+select id as ss2 from public.dodavatel_slouceni
+ where tenant_id = :'firma_c' and skupina = 'ico:66666660' and kontakt_id = :'ksk' \gset
+set role authenticated;
+select set_config('test.user_id', :'maj', false);
+select (select v.faktur || '/' || v.dodavatel_odebran from public.vratit_slouceni_dodavatelu(:'firma_c', :'ss2') v) as vrat_ss2 \gset
+select pg_temp.check('vrácené sloučení: dodavatel, který zůstal v Kontaktech, z nabídky zmizí a jeho výběr 23514 — naměřeno: '
+    || :'vrat_ss2' || ' / ' || pg_temp.nabidka(:'firma_c', 'ico:66666660'),
+  :'vrat_ss2' = '1/false'
+  and (select deleted_at is null and je_dodavatel from public.kontakty where id = :'ksk')
+  and pg_temp.nabidka(:'firma_c', 'ico:66666660') = 'volba:Krok116C Sigma,Krok116C Sigma Nový'
+  and pg_temp.spadne_hlaskou(format('select public.potvrdit_slouceni_dodavatelu(%L, %L, %L::text[], null, false, %L)',
+    :'firma_c', 'ico:66666660', '{""}', :'ksk'), '23514', 'nepatří')
+  and pg_temp.dod(:'cs2') = '-/-');
+reset role;
+select set_config('test.user_id', '', false);
 
 
 \echo ''
