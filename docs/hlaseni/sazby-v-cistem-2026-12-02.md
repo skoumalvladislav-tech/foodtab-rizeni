@@ -49,7 +49,7 @@
   se přestavují ve vlastní větvi, sem nepatří (otázka 313). Oddíl
   v Nastavení to říká nahlas.
 - **Mzdy do AI nejdou.** Výpočet je čistá funkce na serveru stránky.
-- **Migrace `20261205100000_sazby_v_cistem.sql` čeká na „db push N“.**
+- **Migrace `20261205100000_sazby_v_cistem.sql` čeká na „db push 195“.**
   Bez ní aplikace funguje jako dnes: čte výchozí „v hrubém“
   a v Nastavení se oddíl neukáže. Nenasazený sloupec se promíjí
   (Postgres 42703), jiná chyba stránku shodí. Nesloučeno, nic
@@ -169,8 +169,8 @@ Snímky nic nového nenašly.
 
 ## Co NENÍ hotové / čeká
 
-- **Sloučení a `db push` — čeká na Šéfíkův pokyn** („sluč N“, „db push
-  N“). Na pořadí vůči jiným PR nezáleží (migrace jen přidává sloupec
+- **Sloučení a `db push` — čeká na Šéfíkův pokyn** („sluč 195“, „db
+  push 195“, PR #195). Na pořadí vůči jiným PR nezáleží (migrace jen přidává sloupec
   a funkci).
 - **Po `db push` ověřit čtením** (jen počty): kolik firem má `cista`
   (čeká se 1 — Šéfíkova) a že žádný řádek nemá jinou hodnotu. Pak pod
