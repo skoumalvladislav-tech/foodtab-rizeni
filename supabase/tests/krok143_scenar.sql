@@ -131,13 +131,19 @@ select pg_temp.check('příprava: naše firma řádek nastavení má, cizí ne',
 -- PRVNÍ schválně (poučení z krok141): přepnutí na invoker by jinak
 -- shodilo dřívější kontrolu chování a tahle by se nedočkala.
 
+-- Podle přesné signatury, ne podle jména: s druhou funkcí stejného jména
+-- by poddotaz vrátil dva řádky a scénář by spadl TADY, místo na kontrole
+-- „je jen jedna“ (rozbití 2. 12.).
 select pg_temp.check('nastavit_sazby_jsou je security definer s prázdnou search_path',
   (select p.prosecdef and p.proconfig @> array['search_path=""']
-     from pg_proc p join pg_namespace n on n.oid = p.pronamespace
-    where n.nspname = 'public' and p.proname = 'nastavit_sazby_jsou'));
+     from pg_proc p where p.oid = 'public.nastavit_sazby_jsou(uuid, text)'::regprocedure));
 select pg_temp.check('nastavit_sazby_jsou je jen jedna (PostgREST nemá dva kandidáty)',
   (select count(*) from pg_proc p join pg_namespace n on n.oid = p.pronamespace
     where n.nspname = 'public' and p.proname = 'nastavit_sazby_jsou') = 1);
+-- „anon ne“ tu drží i bez `revoke … from anon`: PGlite ani CI nemají
+-- výchozí práva projektu Supabase, která dávají nové funkci EXECUTE pro
+-- anon. Že migrace anon bere výslovně, hlídá text migrace
+-- v scripts/sazby-mzdy.test.mjs (rozbití 2. 12.).
 select pg_temp.check('funkce: authenticated ano, anon ne, PUBLIC ne',
   has_function_privilege('authenticated', 'public.nastavit_sazby_jsou(uuid, text)', 'execute')
   and not has_function_privilege('anon', 'public.nastavit_sazby_jsou(uuid, text)', 'execute')
