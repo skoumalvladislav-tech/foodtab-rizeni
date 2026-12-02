@@ -1522,6 +1522,10 @@ insert into public.platebni_ucty (tenant_id, branch_id, nazev, typ)
 values (:'firma', :'pa', 'Krok114 12h PA KB odpojené', 'banka') returning id as u_h_pa_kbodp \gset
 insert into public.platebni_ucty (tenant_id, branch_id, nazev, typ)
 values (:'firma', :'pa', 'Krok114 12h PA obdoba', 'banka') returning id as u_h_pa_dup \gset
+insert into public.platebni_ucty (tenant_id, branch_id, nazev, typ)
+values (:'firma', :'pa', 'Krok114 12h PA KB Pavla', 'banka') returning id as u_h_pa_pavel \gset
+insert into public.platebni_ucty (tenant_id, branch_id, nazev, typ)
+values (:'firma', :'pa', 'Krok114 12h PA KB cizí souhlas', 'banka') returning id as u_h_pa_cizi \gset
 -- KB: souhlas jednoho klienta KB pokrývá firemní účet i účet PA.
 insert into public.integrace_pripojeni (tenant_id, oblast, poskytovatel, rezim, nazev, stav, platebni_ucet_id, externi_ucet)
 values (:'firma', 'banka', 'kb_adaa', 'zakaznicky', 'Krok114 12h KB firma', 'pripojeno', :'u_h_firma',
@@ -1556,6 +1560,16 @@ insert into public.integrace_pripojeni (tenant_id, oblast, poskytovatel, rezim, 
 values (:'firma', 'banka', 'kb_adaa', 'zakaznicky', 'Krok114 12h KB PA odpojené', 'odpojeno', now(), :'u_h_pa_kbodp',
   jsonb_build_object('souhlas_dal', :'bara', 'ucty', '[{"account_id": "K114-KB-PA7", "iban": "CZ0001140000000000000007"}]'::jsonb))
 returning id as c_h_kb_odp \gset
+-- KB účtu PA, souhlas dal Pavel sám (schvaluje jen na PA) — a souhlas
+-- někoho, kdo do firmy nepatří (třeba odešel a integrace.manage nemá).
+insert into public.integrace_pripojeni (tenant_id, oblast, poskytovatel, rezim, nazev, stav, platebni_ucet_id, externi_ucet)
+values (:'firma', 'banka', 'kb_adaa', 'zakaznicky', 'Krok114 12h KB PA Pavel', 'vyzaduje_pozornost', :'u_h_pa_pavel',
+  jsonb_build_object('souhlas_dal', :'pavel', 'ucty', '[{"account_id": "K114-KB-PA8", "iban": "CZ0001140000000000000008"}]'::jsonb))
+returning id as c_h_pavel \gset
+insert into public.integrace_pripojeni (tenant_id, oblast, poskytovatel, rezim, nazev, stav, platebni_ucet_id, externi_ucet)
+values (:'firma', 'banka', 'kb_adaa', 'zakaznicky', 'Krok114 12h KB PA cizí souhlas', 'vyzaduje_pozornost', :'u_h_pa_cizi',
+  jsonb_build_object('souhlas_dal', :'cizi', 'ucty', '[{"account_id": "K114-KB-PA9", "iban": "CZ0001140000000000000009"}]'::jsonb))
+returning id as c_h_cizi \gset
 insert into public.integrace_pripojeni (tenant_id, oblast, poskytovatel, rezim, nazev, stav, platebni_ucet_id, externi_ucet)
 values (:'firma', 'banka', 'enablebanking', 'zakaznicky', 'Krok114 12h EB PA', 'pripojeno', :'u_h_pa_eb',
   '{"aspsp": "Krok114 banka", "account_uid": "K114-EB-PA"}'::jsonb)
@@ -1771,7 +1785,8 @@ select pg_temp.check('Salt Edge: účet po spojení Bára nevybere přímým zá
   and (select externi_ucet ->> 'account_id' from public.integrace_pripojeni where id = :'c_h_se_pa') = 'K114-SE-PA');
 
 -- Výběr funkcí odmítne (14e; kontrola 2. 12., nález 2): souhlas v bance
--- dal někdo jiný, kdo schvaluje jen na pobočkách, cizí firma, odpojené.
+-- dal někdo jiný; kdo schvaluje jen na pobočkách, ani ze svého souhlasu;
+-- kdo do firmy nepatří, ani se svým souhlasem; odpojené připojení.
 set role authenticated;
 select set_config('test.user_id', :'bara', false);
 select pg_temp.spadne_hlaskou(format('select public.vybrat_bankovni_ucet(%L, %L, %L)', :'firma', :'c_h_ceka', 'K114-KB-FIRMA'),
@@ -1781,20 +1796,20 @@ select pg_temp.spadne_hlaskou(format('select public.vybrat_bankovni_ucet(%L, %L,
 select pg_temp.spadne_hlaskou(format('select public.vybrat_bankovni_ucet(%L, %L, %L)', :'firma', :'c_h_kb_odp', 'K114-KB-PA7'),
                               '23514', 'Připojení je odpojené') as v3 \gset
 select set_config('test.user_id', :'pavel', false);
-select pg_temp.spadne_hlaskou(format('select public.vybrat_bankovni_ucet(%L, %L, %L)', :'firma', :'c_h_ceka', 'K114-KB-PA2'),
+select pg_temp.spadne_hlaskou(format('select public.vybrat_bankovni_ucet(%L, %L, %L)', :'firma', :'c_h_pavel', 'K114-KB-PA8'),
                               '42501', 'banku k platebnímu účtu nepřipojuje') as v4 \gset
 select set_config('test.user_id', :'cizi', false);
-select pg_temp.spadne_hlaskou(format('select public.vybrat_bankovni_ucet(%L, %L, %L)', :'firma', :'c_h_ceka2', 'K114-KB-PA3'),
+select pg_temp.spadne_hlaskou(format('select public.vybrat_bankovni_ucet(%L, %L, %L)', :'firma', :'c_h_cizi', 'K114-KB-PA9'),
                               '42501', 'Nemáte oprávnění spravovat') as v5 \gset
 select pg_temp.spadne_hlaskou(format('select public.vybrat_bankovni_ucet(%L, %L, %L)', :'firma_b', :'c_h_ceka2', 'K114-KB-PA3'),
                               '42501', 'Nemáte oprávnění spravovat') as v6 \gset
 reset role;
 select set_config('test.user_id', '', false);
-select pg_temp.check('výběr funkcí: Bára ze souhlasu Lukáše ne, Pavel jen na PA ne, cizí firma ne — 42501; odpojené ne — 23514 — naměřeno: '
+select pg_temp.check('výběr funkcí: Bára ze souhlasu Lukáše ne, Pavel jen na PA ne ani ze svého, kdo do firmy nepatří ne ani se svým — 42501; odpojené ne — 23514 — naměřeno: '
     || :'v' || ' / ' || :'v2' || ' / ' || :'v3' || ' / ' || :'v4' || ' / ' || :'v5' || ' / ' || :'v6',
   :'v'::boolean and :'v2'::boolean and :'v3'::boolean and :'v4'::boolean and :'v5'::boolean and :'v6'::boolean
   and (select count(*) from public.integrace_pripojeni
-        where id in (:'c_h_ceka', :'c_h_ceka2', :'c_h_kb_odp') and externi_ucet ->> 'account_id' is not null) = 0);
+        where id in (:'c_h_ceka', :'c_h_ceka2', :'c_h_kb_odp', :'c_h_pavel', :'c_h_cizi') and externi_ucet ->> 'account_id' is not null) = 0);
 
 set role authenticated;
 select set_config('test.user_id', :'luk', false);
