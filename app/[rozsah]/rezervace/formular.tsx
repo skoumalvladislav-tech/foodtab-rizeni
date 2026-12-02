@@ -256,7 +256,7 @@ export default function FormularRezervace({
               defaultValue={hodnoty.misto_konani_text}
               maxLength={MAX_MISTO_KONANI_TEXT}
               required={misto === 'jine'}
-              placeholder={misto === 'catering' ? 'Firma, adresa…' : misto === 'stanek' ? 'Trh, festival…' : 'Zámecký sál, zahrada u klienta…'}
+              placeholder={misto === 'catering' ? 'Firma, adresa…' : misto === 'stanek' ? 'Trh, festival…' : 'Sál, zahrada, adresa…'}
             />
           </label>
         ) : jeAkce ? (
