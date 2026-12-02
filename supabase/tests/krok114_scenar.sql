@@ -396,9 +396,10 @@ select set_config('test.user_id', :'luk', false);
 select pg_temp.smi(:'firma', 999999, 'CZK', null) || pg_temp.smi(:'firma', 1000000, 'CZK', null)
     || pg_temp.smi(:'firma', 1000001, 'CZK', null) || pg_temp.smi(:'firma', 100, 'EUR', null)
     || pg_temp.smi(:'firma', null, 'CZK', null) || pg_temp.smi(:'firma', 100, null, null)
-    || pg_temp.smi(:'firma', 500, '', null) || pg_temp.smi(:'firma', -999999, 'czk', :'pb') as v \gset
-select pg_temp.check('Lukáš s limitem 10 000 Kč: pod a na limitu ano, nad ne, EUR ne, neznámá částka i měna ne, prázdná měna = Kč, dobropis v absolutní hodnotě — naměřeno: ' || :'v',
-  :'v' = 'ttfffftt');
+    || pg_temp.smi(:'firma', 500, '', null) || pg_temp.smi(:'firma', -999999, 'czk', :'pb')
+    || pg_temp.smi(:'firma', -1000001, 'CZK', null) as v \gset
+select pg_temp.check('Lukáš s limitem 10 000 Kč: pod a na limitu ano, nad ne, EUR ne, neznámá částka i měna ne, prázdná měna = Kč, dobropis v absolutní hodnotě (pod limitem ano, nad limitem ne) — naměřeno: ' || :'v',
+  :'v' = 'ttffffttf');
 
 select set_config('test.user_id', :'pavel', false);
 select pg_temp.smi(:'firma', 100000000, 'CZK', :'pa') || pg_temp.smi(:'firma', 100, 'CZK', :'pb')
