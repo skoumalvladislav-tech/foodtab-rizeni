@@ -41,7 +41,7 @@
 --      cílem zůstane první dodavatel; dva dodavatelé ze sloučení bez
 --      oddělení = cíl není;
 --  9d. návrat sloučení nesmaže kontakt, který Finance mezitím vede i jako
---      odběratele nebo partnera;
+--      odběratele nebo partnera, ani kontakt, kterému vzala roli dodavatele;
 --  9e. kontaktní osoba nejde přesunout do jiné firmy ani jí změnit id;
 --  10. zkouška 11 a katalog: RLS, granty, spouště, nové sloupce
 --      a omezení nic nevynucují nad existujícími daty.
@@ -1269,15 +1269,18 @@ select set_config('test.user_id', '', false);
 \echo '== 9d. Návrat sloučení nesmaže kontakt, který Finance vede i jinak ========'
 
 -- Správa Faktur sloučí doklady bez IČO do nových dodavatelů. Finance pak
--- z prvního udělá i odběratele, z druhého jen odběratele a z třetího
--- i partnera; čtvrtý zůstane čistý dodavatel. Návrat sloučení všechny
--- faktury vrátí, kontakty s jinou rolí ale v Kontaktech zůstanou —
--- Zakázky a Jiné platby by o ně přišly. Čistý dodavatel se odebere.
+-- z prvního udělá i odběratele, z druhého jen odběratele, z třetího
+-- i partnera a pátému vezme roli dodavatele (bez jiné role); čtvrtý
+-- zůstane čistý dodavatel. Návrat sloučení všechny faktury vrátí,
+-- kontakty, které nejsou čistý dodavatel, ale v Kontaktech zůstanou —
+-- Zakázky a Jiné platby by o ně přišly a správa Faktur je přímo měnit
+-- nesmí (politiky kontakty_registr_*). Čistý dodavatel se odebere.
 set role service_role;
 select pg_temp.faktura(:'firma', 'Krok116 Návrat Smíšený', null, 'K116-NS1', 1000) as ns1 \gset
 select pg_temp.faktura(:'firma', 'Krok116 Návrat Odběratel', null, 'K116-NO1', 2000) as no1 \gset
 select pg_temp.faktura(:'firma', 'Krok116 Návrat Partner', null, 'K116-NP1', 3000) as np1 \gset
 select pg_temp.faktura(:'firma', 'Krok116 Návrat Čistý', null, 'K116-NC1', 4000) as nc1 \gset
+select pg_temp.faktura(:'firma', 'Krok116 Návrat Bez role', null, 'K116-NB1', 5000) as nb1 \gset
 reset role;
 set role authenticated;
 select set_config('test.user_id', :'spr_fak', false);
@@ -1285,23 +1288,27 @@ select public.potvrdit_slouceni_dodavatelu(:'firma', 'nazev:krok116 navrat smise
 select public.potvrdit_slouceni_dodavatelu(:'firma', 'nazev:krok116 navrat odberatel', null, 'Krok116 Návrat Odběratel') as s_no \gset
 select public.potvrdit_slouceni_dodavatelu(:'firma', 'nazev:krok116 navrat partner', null, 'Krok116 Návrat Partner') as s_np \gset
 select public.potvrdit_slouceni_dodavatelu(:'firma', 'nazev:krok116 navrat cisty', null, 'Krok116 Návrat Čistý') as s_nc \gset
+select public.potvrdit_slouceni_dodavatelu(:'firma', 'nazev:krok116 navrat bez role', null, 'Krok116 Návrat Bez role') as s_nb \gset
 reset role;
 select set_config('test.user_id', '', false);
 select kontakt_id as k_ns from public.dodavatel_slouceni where id = :'s_ns' \gset
 select kontakt_id as k_no from public.dodavatel_slouceni where id = :'s_no' \gset
 select kontakt_id as k_np from public.dodavatel_slouceni where id = :'s_np' \gset
 select kontakt_id as k_nc from public.dodavatel_slouceni where id = :'s_nc' \gset
+select kontakt_id as k_nb from public.dodavatel_slouceni where id = :'s_nb' \gset
 set role authenticated;
 select set_config('test.user_id', :'spr_fin', false);
-select pg_temp.check('Finance udělá ze sloučením založených dodavatelů i odběratele, jen odběratele a i partnera',
+select pg_temp.check('Finance udělá ze sloučením založených dodavatelů i odběratele, jen odběratele, i partnera a kontakt bez role',
   pg_temp.zmeneno(format('update public.kontakty set je_odberatel = true where id = %L', :'k_ns')) = 1
   and pg_temp.zmeneno(format('update public.kontakty set je_dodavatel = false, je_odberatel = true where id = %L', :'k_no')) = 1
-  and pg_temp.zmeneno(format('update public.kontakty set je_partner = true where id = %L', :'k_np')) = 1);
+  and pg_temp.zmeneno(format('update public.kontakty set je_partner = true where id = %L', :'k_np')) = 1
+  and pg_temp.zmeneno(format('update public.kontakty set je_dodavatel = false where id = %L', :'k_nb')) = 1);
 select set_config('test.user_id', :'spr_fak', false);
 select (select v.faktur || '/' || v.dodavatel_odebran from public.vratit_slouceni_dodavatelu(:'firma', :'s_ns') v) as vrat_ns \gset
 select (select v.faktur || '/' || v.dodavatel_odebran from public.vratit_slouceni_dodavatelu(:'firma', :'s_no') v) as vrat_no \gset
 select (select v.faktur || '/' || v.dodavatel_odebran from public.vratit_slouceni_dodavatelu(:'firma', :'s_np') v) as vrat_np \gset
 select (select v.faktur || '/' || v.dodavatel_odebran from public.vratit_slouceni_dodavatelu(:'firma', :'s_nc') v) as vrat_nc \gset
+select (select v.faktur || '/' || v.dodavatel_odebran from public.vratit_slouceni_dodavatelu(:'firma', :'s_nb') v) as vrat_nb \gset
 reset role;
 select set_config('test.user_id', '', false);
 select pg_temp.check('návrat správou Faktur: kontakt, který je i odběratel, jen odběratel nebo i partner, v Kontaktech zůstane — naměřeno: '
@@ -1313,6 +1320,10 @@ select pg_temp.check('návrat správou Faktur: čistý dodavatel bez odkazů se 
   :'vrat_nc' = '1/true'
   and (select deleted_at is not null from public.kontakty where id = :'k_nc')
   and pg_temp.dod(:'nc1') = '-/-');
+select pg_temp.check('návrat správou Faktur: kontakt, kterému Finance vzala roli dodavatele, v Kontaktech zůstane — naměřeno: ' || :'vrat_nb',
+  :'vrat_nb' = '1/false'
+  and (select deleted_at is null and not je_dodavatel from public.kontakty where id = :'k_nb')
+  and pg_temp.dod(:'nb1') = '-/-');
 
 
 \echo ''

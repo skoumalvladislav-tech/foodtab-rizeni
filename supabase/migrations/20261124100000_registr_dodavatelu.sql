@@ -883,7 +883,8 @@ $$;
 -- neplatí), takže hranici politik kontakty_registr_* drží sama: kontakt,
 -- ze kterého Finance mezitím udělala i odběratele nebo partnera (nebo už
 -- jen odběratele), zůstane — Zakázky a Jiné platby by o něj přišly
--- a Kontakty smazaný kontakt obnovit neumí.
+-- a Kontakty smazaný kontakt obnovit neumí. Zůstane i kontakt, kterému
+-- Finance vzala roli dodavatele (správa Faktur ho nevidí ani nemění).
 -- ROZHODNOUT (otázka 208): čistého dodavatele, kterému Finance mezitím
 -- jen změnila název nebo poznámku, návrat dál odebere — Kontakty nemají
 -- spolehlivý čas poslední úpravy (updated_at nehlídá žádná spoušť). Kdyby

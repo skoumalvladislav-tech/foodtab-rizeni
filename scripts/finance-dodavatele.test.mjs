@@ -466,8 +466,8 @@ console.log('\n== Obrazovky: přístup prvním řádkem, zápis jen RPC, seskupe
     akce.includes("const mistoNavrzeneho = formData.get('novy') === '1'") && akce.includes('p_novy: mistoNavrzeneho,')
     && akce.includes("if (mistoNavrzeneho && novy === '') chyba("))
   ok('Návrhy: u sporného IČO s navrženým cílem jde založit nového dodavatele (tlačítko novy=1 s názvem)',
-    navrhy.includes('{n.kontaktId && n.icoSporne ? (') && navrhy.includes('<button type="submit" name="novy" value="1"')
-    && /n\.kontaktId && n\.icoSporne \? \([\s\S]*?name="nazev_noveho"[\s\S]*?name="novy" value="1"/.test(navrhy))
+    /\{n\.kontaktId && n\.icoSporne \? \(\s*<details>/.test(navrhy) && navrhy.includes('<button type="submit" name="novy" value="1"')
+    && /n\.kontaktId && n\.icoSporne \? \(\s*<details>[\s\S]*?name="nazev_noveho"[\s\S]*?name="novy" value="1"/.test(navrhy))
   // Enter v poli nového dodavatele odešle formulář prvním odesílacím
   // tlačítkem (HTML) — u sporného IČO s navrženým cílem to musí být
   // zakázané skryté tlačítko, ne „Přiřadit k navrženému".
@@ -488,7 +488,8 @@ console.log('\n== Obrazovky: přístup prvním řádkem, zápis jen RPC, seskupe
     && navrhy.includes('hlaskaPotvrzeniSlouceni(potvrzene ? dodavatele.get(potvrzene.kontakt_id)?.nazev ?? null : null')
     && navrhy.includes('VZOR_UUID.test(sp.potvrzeno)'))
   ok('Návrhy: upozornění na dodavatele s IČO vaší firmy (dodavateleSIcemFirmy)',
-    navrhy.includes('upozorneniDodavateluSIcemFirmy(') && navrhy.includes('dodavateleSIcemFirmy(') && navrhy.includes('{upozorneniSIcem}'))
+    navrhy.includes('upozorneniDodavateluSIcemFirmy(') && navrhy.includes('dodavateleSIcemFirmy(')
+    && /\{upozorneniSIcem \? \([\s\S]{0,200}?\{upozorneniSIcem\}/.test(navrhy))
   ok('Návrhy: platná sloučení VŠECHNA po stránkách, vrácená zvlášť a jen posledních pár — žádné posledních 100 všech',
     navrhy.includes(".is('vraceno_kdy', null)") && navrhy.includes('.range(od, od + STRANKA - 1)') && navrhy.includes('platnaSlouceni(p),')
     && navrhy.includes(".not('vraceno_kdy', 'is', null)") && navrhy.includes('.limit(VRACENYCH)') && !/\.limit\(100\)/.test(navrhy)
@@ -513,7 +514,7 @@ console.log('\n== Obrazovky: přístup prvním řádkem, zápis jen RPC, seskupe
     ok('Kontakty: bez platného IČO firmy upozorní u formuláře nového kontaktu, s ním vyjmenuje dodavatele s IČO firmy — až po ověření přístupu',
       stranka.includes('upozorneniKontaktuNaIcoFirmy(icoFirmy)') && stranka.includes('upozorneniDodavateluSIcemFirmy(')
       && stranka.includes('dodavateleSIcemFirmy(') && /<form action=\{zalozitKontakt\}[\s\S]*?\{upozorneniIco \?/.test(stranka)
-      && stranka.includes('{upozorneniSIcem}') && iPristup > 0 && iTenants > iPristup)
+      && /\{upozorneniSIcem \? \([\s\S]{0,200}?\{upozorneniSIcem\}/.test(stranka) && iPristup > 0 && iTenants > iPristup)
   }
 
   // Práva se v textech pro uživatele jmenují jako v katalogu.
