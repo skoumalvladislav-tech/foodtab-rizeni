@@ -6,7 +6,7 @@ import { redirect } from 'next/navigation'
 import { TENANT_SCOPE_SEGMENT } from '@/lib/authz'
 import { getCurrentTenantId, zkusPristup } from '@/lib/firma'
 import { pristupKFakturam } from '@/lib/faktury-pristup'
-import { DELKA_NAZVU_DODAVATELE, jePlatnaSkupina, vybraneNazvy } from '@/lib/dodavatel-registr'
+import { jePlatnaSkupina, volbaDodavatele, vybraneNazvy } from '@/lib/dodavatel-registr'
 
 /**
  * Registr dodavatelů ve Fakturách (Finance Fáze 0, krok 6) — serverové akce
@@ -56,11 +56,12 @@ const faktur = (n: number) => `${n} ${n === 1 ? 'faktura' : n >= 2 && n <= 4 ? '
 
 /**
  * Potvrzení návrhu: faktury skupiny s vybranými názvy se přiřadí dodavateli
- * v registru (cíl skupiny, jinak nový dodavatel s vyplněným názvem). Text
- * faktur se nemění; vrátit jde tlačítkem u sloučení.
- *
- * Tlačítko s `novy=1` navržený cíl odmítne a založí nového dodavatele
- * (p_novy) — databáze to pustí jen u sporného IČO (otázka 207).
+ * v registru — tomu, kterého formulář poslal v poli `komu` (dodavatel
+ * z Kontaktů → p_kontakt, „novy" → nový dodavatel s vyplněným názvem,
+ * p_novy). Formulář `komu` posílá vždy, i u jistého cíle: databáze pak
+ * přiřadí přesně tam, kam stránka ukazovala, nebo zastaralou stránku
+ * odmítne. Kde rozhoduje člověk (sporné IČO, víc dodavatelů), nic není
+ * předvybrané. Text faktur se nemění; vrátit jde tlačítkem u sloučení.
  */
 export async function potvrditSlouceni(formData: FormData): Promise<void> {
   const p = await pripravit()
@@ -73,17 +74,17 @@ export async function potvrditSlouceni(formData: FormData): Promise<void> {
   const nazvy = podleIco ? vybraneNazvy(formData.getAll('nazev')) : []
   if (nazvy === null) chyba('Neplatný výběr názvů.')
   if (podleIco && nazvy!.length === 0) chyba('Vyberte aspoň jeden název.')
-  const novy = String(formData.get('nazev_noveho') ?? '').trim()
-  if (novy.length > DELKA_NAZVU_DODAVATELE) chyba(`Název nového dodavatele může mít nejvýš ${DELKA_NAZVU_DODAVATELE} znaků.`)
-  const mistoNavrzeneho = formData.get('novy') === '1'
-  if (mistoNavrzeneho && novy === '') chyba('Vyplňte název nového dodavatele.')
+  const volba = volbaDodavatele(formData.get('komu'), formData.get('nazev_noveho'))
+  if ('chyba' in volba) chyba(volba.chyba)
+  const { kontakt, novy } = volba as Exclude<typeof volba, { chyba: string }>
 
   const { data, error } = await p.supabase.rpc('potvrdit_slouceni_dodavatelu', {
     p_tenant: p.tenantId,
     p_skupina: skupina,
     p_nazvy: nazvy,
-    p_nazev: novy === '' ? null : novy,
-    p_novy: mistoNavrzeneho,
+    p_nazev: novy,
+    p_novy: novy !== null,
+    p_kontakt: kontakt,
   })
   if (error) chyba(hlaska(error, 'Sloučení se nepodařilo uložit — zkuste to znovu.'))
 

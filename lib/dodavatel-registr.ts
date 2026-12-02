@@ -295,9 +295,13 @@ export type NazevNavrhu = {
   jinyDodavatel: string | null
 }
 
+/** Dodavatel, který ke skupině patří (app.registr_kandidati_skupiny). */
+export type KandidatNavrhu = { id: string; nazev: string }
+
 export type NavrhSlouceni = {
   skupina: string | null
   ico: string | null
+  /** Jistý cíl skupiny (app.registr_cil_skupiny); null = jistý cíl není. */
   kontaktId: string | null
   kontaktNazev: string | null
   pocet: number
@@ -306,7 +310,17 @@ export type NavrhSlouceni = {
   icoSporne: boolean
   icoVlastni: boolean
   nazvy: NazevNavrhu[]
+  /** Dodavatelé, kteří ke skupině patří — nabídka, když rozhoduje člověk. */
+  kandidati: KandidatNavrhu[]
+  /**
+   * Rozhoduje člověk (app.registr_rozhoduje_clovek): sporné IČO, nebo víc
+   * dodavatelů bez jistého cíle. Obrazovka nic nepředvybere a potvrzení
+   * bez výběru databáze odmítne.
+   */
+  volba: boolean
 }
+
+const VZOR_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 function cislo(v: unknown): number {
   const n = typeof v === 'number' ? v : typeof v === 'string' ? Number(v) : NaN
@@ -325,6 +339,7 @@ export function naNavrhy(radky: readonly unknown[] | null | undefined): NavrhSlo
     const o = r as Record<string, unknown>
     const meny = o.jine_meny && typeof o.jine_meny === 'object' ? (o.jine_meny as Record<string, unknown>) : {}
     const nazvy = Array.isArray(o.nazvy) ? o.nazvy : []
+    const kandidati = Array.isArray(o.kandidati) ? o.kandidati : []
     vysledek.push({
       skupina: text(o.skupina),
       ico: text(o.ico),
@@ -345,9 +360,62 @@ export function naNavrhy(radky: readonly unknown[] | null | undefined): NavrhSlo
           znamy: n.znamy === true,
           jinyDodavatel: text(n.jiny_dodavatel),
         })),
+      kandidati: kandidati
+        .filter((k): k is Record<string, unknown> => !!k && typeof k === 'object')
+        .map((k) => ({ id: text(k.id) ?? '', nazev: text(k.nazev) ?? '' }))
+        .filter((k) => VZOR_UUID.test(k.id)),
+      volba: o.volba === true,
     })
   }
   return vysledek
+}
+
+/** Hodnota volby „nový dodavatel" ve formuláři návrhu (pole komu). */
+export const KOMU_NOVY = 'novy'
+
+/**
+ * Co člověk ve formuláři návrhu vybral (pole `komu`): dodavatele
+ * z Kontaktů (id → p_kontakt), nebo nového dodavatele (p_novy s názvem).
+ * Formulář posílá `komu` VŽDY — i jistý cíl a i „založit nového", kde
+ * jiná možnost není — ať databáze přiřadí přesně tam, kam stránka
+ * ukazovala, a zastaralou stránku odmítne.
+ */
+export function volbaDodavatele(
+  komu: unknown,
+  nazevNoveho: unknown,
+): { kontakt: string; novy: null } | { kontakt: null; novy: string } | { chyba: string } {
+  if (typeof komu !== 'string' || komu === '') {
+    return { chyba: 'Vyberte, ke kterému dodavateli faktury patří, nebo založte nového.' }
+  }
+  if (komu === KOMU_NOVY) {
+    const nazev = typeof nazevNoveho === 'string' ? nazevNoveho.trim() : ''
+    if (nazev === '') return { chyba: 'Vyplňte název nového dodavatele.' }
+    if (nazev.length > DELKA_NAZVU_DODAVATELE) {
+      return { chyba: `Název nového dodavatele může mít nejvýš ${DELKA_NAZVU_DODAVATELE} znaků.` }
+    }
+    return { kontakt: null, novy: nazev }
+  }
+  if (!VZOR_UUID.test(komu)) return { chyba: 'Neplatný výběr dodavatele.' }
+  return { kontakt: komu.toLowerCase(), novy: null }
+}
+
+/**
+ * Nadpis karty návrhu. Kde rozhoduje člověk, NE jméno dodavatele (to by
+ * ho předvybíralo) — nejčastější zápis z dokladů.
+ */
+export function jmenoNavrhu(navrh: Pick<NavrhSlouceni, 'volba' | 'kontaktNazev' | 'nazvy'>): string {
+  const zDokladu = navrhJmena(navrh) || 'Doklady bez čitelného názvu'
+  return navrh.volba ? zDokladu : navrh.kontaktNazev ?? zDokladu
+}
+
+/** Řádek pod nadpisem karty: kam se faktury přiřadí, nebo že vybírá člověk. */
+export function popisCileNavrhu(navrh: Pick<NavrhSlouceni, 'volba' | 'kontaktId' | 'kontaktNazev' | 'kandidati'>): string {
+  if (navrh.volba) {
+    const jmena = navrh.kandidati.map((k) => `„${k.nazev}“`).join(', ')
+    return `Na výběr: ${jmena ? `${jmena}, nebo nový dodavatel` : 'nový dodavatel'}. Nic není předvybrané — vyberte, ke kterému dodavateli faktury patří.`
+  }
+  if (navrh.kontaktId) return `Přiřadí se k dodavateli „${navrh.kontaktNazev ?? ''}“, který už v Kontaktech je.`
+  return 'V Kontaktech vznikne nový dodavatel.'
 }
 
 /**

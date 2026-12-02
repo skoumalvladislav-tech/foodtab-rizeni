@@ -71,16 +71,21 @@
 --      různí dodavatelé. Vlastní IČO firmy nikdy neslouží jako klíč.
 --      Sporné IČO (pod ním víc různých názvů — stejná definice jako
 --      krok 5, app.dodavatel_ico_sporne) se navrhne jen s upozorněním,
---      jeho názvy nejsou předvybrané, navržený cíl jde odmítnout a založit
---      místo něj nového dodavatele (otázka 207) a do Kontaktů se nezapíše.
+--      jeho názvy nejsou předvybrané a do Kontaktů se nezapíše. U sporného
+--      IČO — a všude, kde ke skupině patří víc dodavatelů bez jistého
+--      cíle — databáze dodavatele NEVYBÍRÁ: člověk vybere jednoho
+--      z dodavatelů, kteří ke skupině patří, nebo založí nového (otázky
+--      207, 211); potvrzení bez výběru odmítne. Pořadí sloučení nic
+--      neurčuje (omyl mohl být sloučený první).
 --   * Výchozí kategorie z kroku 5 (dodavatel_kategorie) se nepřevádí —
 --      registr ji čte podle klíče (lib/dodavatel-registr.ts).
 --   * IBAN v registru zatím není (rozhodnutí 5: do audit_log nesmí; až
 --      přibude, bude to samostatná tabulka s auditem bez čísla).
---   * Ruční volba libovolného cíle z Kontaktů zatím není (otázka 203) —
---      cíl je dodavatel se stejným IČO, dodavatel, do kterého člověk tuhle
---      skupinu IČO už sloučil, nebo ten s potvrzeným názvem; jinak se
---      založí nový (u sporného IČO i místo navrženého cíle).
+--   * Ruční volba LIBOVOLNÉHO dodavatele z Kontaktů zatím není (otázka
+--      203) — vybrat jde jen mezi dodavateli, kteří ke skupině patří
+--      (stejné IČO v Kontaktech, nevrácené sloučení téže skupiny, u názvu
+--      ten, komu název patří — app.registr_kandidati_skupiny), nebo
+--      založit nového.
 --
 -- Pořadí spouští na public.faktury při vložení (podle abecedy):
 --   trg_faktury_brana              — přidělí id, hlídá stav převodu;
@@ -240,9 +245,10 @@ create policy kontakty_registr_uprava on public.kontakty for update to authentic
 --                    čitelného názvu pod tímto IČO);
 --   kontakt_zalozen  dodavatel vznikl tímhle sloučením (návrat ho označí
 --                    jako smazaný, když už na něj nic neodkazuje);
---   oddeleno         člověk navržený cíl sporného IČO odmítl a názvy
---                    oddělil do nového dodavatele (p_novy) — takové
---                    sloučení cíl skupiny neurčuje (app.registr_cil_skupiny).
+--   oddeleno         člověk měl na výběr dodavatele, kteří ke skupině už
+--                    patřili, a místo nich založil nového (p_novy) — jen
+--                    záznam pro přehled Návrhů; cíl ani nabídku dodavatelů
+--                    neurčuje (záleželo by na pořadí sloučení, otázka 210).
 
 create table public.dodavatel_slouceni (
   id              uuid primary key default gen_random_uuid(),
@@ -475,21 +481,17 @@ as $$
      and coalesce(app.has_access(p_tenant, 'faktury.manage', null), false)
 $$;
 
--- Dodavatel v registru, kam skupina patří (aktivní dodavatel firmy):
+-- Dodavatel v registru, kam skupina JISTĚ patří (aktivní dodavatel firmy):
 --   u IČO ten se stejným IČO v Kontaktech; když takový není, ten, do
---     kterého člověk tuhle skupinu IČO už sloučil (nevrácená sloučení —
---     jen když je to jediný dodavatel; dva různí = cíl není);
+--     kterého člověk tuhle skupinu IČO už sloučil — jen když je to jediný
+--     dodavatel ze VŠECH nevrácených sloučení skupiny, i těch, kde člověk
+--     založil nového místo nabízeného (oddeleno). Dva různí = cíl není:
+--     který z nich je „ten pravý", z pořadí sloučení nepoznat — omylem
+--     přečtený cizí název mohl být sloučený první a hlavní dodavatel až
+--     po něm (3. kolo kontroly);
 --   u názvu ten, komu název patří.
--- U sporného IČO je cíl jen návrh: potvrzení může místo něj založit
--- nového dodavatele (p_novy). Takové sloučení je ODDĚLENÍ (oddeleno) —
--- cíl skupiny neurčuje: po oddělení omylem přečteného názvu (Bidfood pod
--- IČO MAKRO) zůstává cílem původní dodavatel a další zápisy MAKRO jdou
--- sloučit do něj. Kdyby se oddělení počítalo, měla by skupina dva
--- dodavatele, cíl by zmizel a zbytek by šel jen do třetího dodavatele
--- (stejný název odmítne unikátní název kontaktů).
--- ROZHODNOUT (otázka 210): ručně vybrat za cíl jiného dodavatele ze
--- sloučení téže skupiny (třeba oddělený Bidfood pro další zápis Bidfoodu)
--- obrazovka neumí — jde vrátit oddělení a oddělit znovu s oběma názvy.
+-- Kde cíl není, nebo je IČO sporné, rozhoduje člověk mezi dodavateli
+-- skupiny (app.registr_kandidati_skupiny, app.registr_rozhoduje_clovek).
 create function app.registr_cil_skupiny(p_tenant uuid, p_skupina text)
 returns uuid
 language sql stable security definer set search_path = ''
@@ -504,7 +506,6 @@ as $$
                   from public.dodavatel_slouceni s
                   join public.kontakty k on k.tenant_id = s.tenant_id and k.id = s.kontakt_id
                  where s.tenant_id = p_tenant and s.skupina = p_skupina and s.vraceno_kdy is null
-                   and not s.oddeleno
                    and k.je_dodavatel and k.deleted_at is null
                 having count(distinct s.kontakt_id) = 1))
            when p_skupina like 'nazev:%' then
@@ -513,6 +514,49 @@ as $$
                where a.tenant_id = p_tenant and a.alias = substr(p_skupina, 7)
                  and k.je_dodavatel and k.deleted_at is null)
          end
+$$;
+
+-- Dodavatelé, kteří ke skupině patří — nabídka, ze které člověk vybírá,
+-- a jediní, které potvrzení přijme jako vybraného (p_kontakt). Aktivní
+-- dodavatelé firmy:
+--   u IČO ten se stejným IČO v Kontaktech a každý, do koho byla skupina
+--     sloučena nevráceným sloučením — i když tam člověk založil nového
+--     místo nabízeného (pořadí sloučení nerozhoduje);
+--   u názvu ten, komu název patří.
+-- Ne libovolný kontakt z Kontaktů (otázka 203). Seřazení podle jména.
+create function app.registr_kandidati_skupiny(p_tenant uuid, p_skupina text)
+returns uuid[]
+language sql stable security definer set search_path = ''
+as $$
+  select coalesce(array_agg(k.id order by k.nazev, k.id), '{}')
+    from public.kontakty k
+   where k.tenant_id = p_tenant and k.je_dodavatel and k.deleted_at is null
+     and k.id in (select x.id from public.kontakty x
+                   where p_skupina like 'ico:%' and x.tenant_id = p_tenant
+                     and x.je_dodavatel and x.deleted_at is null
+                     and app.dodavatel_normalizovat_ico(x.ico) = substr(p_skupina, 5)
+                  union
+                  select s.kontakt_id from public.dodavatel_slouceni s
+                   where p_skupina like 'ico:%' and s.tenant_id = p_tenant
+                     and s.skupina = p_skupina and s.vraceno_kdy is null
+                  union
+                  select a.kontakt_id from public.dodavatel_aliasy a
+                   where p_skupina like 'nazev:%' and a.tenant_id = p_tenant
+                     and a.alias = substr(p_skupina, 7))
+$$;
+
+-- Rozhoduje člověk? Ano, když ke skupině patří aspoň jeden dodavatel
+-- a cíl není jistý: IČO je sporné, nebo je dodavatelů víc a žádný nemá
+-- to IČO v Kontaktech. Obrazovka pak nabídne rovnocennou volbu bez
+-- výchozí hodnoty (dodavatelé skupiny a nový dodavatel) a potvrzení bez
+-- výběru odmítne. JEDNA definice — návrhy i potvrzení.
+-- ROZHODNOUT (otázka 211): u sporného IČO nic nepředvybírat ani tam, kde
+-- ke skupině patří jediný dodavatel.
+create function app.registr_rozhoduje_clovek(p_kandidati uuid[], p_cil uuid, p_sporne boolean)
+returns boolean
+language sql immutable set search_path = ''
+as $$
+  select coalesce(cardinality(p_kandidati), 0) > 0 and (coalesce(p_sporne, false) or p_cil is null)
 $$;
 
 -- Sporné IČO skupiny — JEDNA definice (návrhy i potvrzení):
@@ -543,8 +587,12 @@ as $$
 $$;
 
 -- Návrhy sloučení: nepřiřazené faktury firmy po skupinách. Jen čtení.
---   kontakt_id   dodavatel v registru, kam skupina patří (NULL = založí
---                se nový);
+--   kontakt_id   dodavatel v registru, kam skupina jistě patří
+--                (app.registr_cil_skupiny; NULL = jistý cíl není);
+--   kandidati    dodavatelé, kteří ke skupině patří [{id, nazev}] —
+--                nabídka, když rozhoduje člověk (app.registr_kandidati_…);
+--   volba        rozhoduje člověk (app.registr_rozhoduje_clovek): obrazovka
+--                nic nepředvybere a potvrzení bez výběru odmítne;
 --   ico_sporne   u skupiny podle IČO: app.registr_ico_sporne;
 --   ico_vlastni  u skupiny podle názvu: některý doklad nese IČO firmy;
 --   nazvy        po názvech: alias ('' = bez čitelného názvu), nejčastější
@@ -559,7 +607,8 @@ $$;
 create function app.navrhy_slouceni_dodavatelu(p_tenant uuid)
 returns table (skupina text, ico text, kontakt_id uuid, kontakt_nazev text,
                pocet integer, castka_czk bigint, jine_meny jsonb,
-               ico_sporne boolean, ico_vlastni boolean, nazvy jsonb)
+               ico_sporne boolean, ico_vlastni boolean, nazvy jsonb,
+               kandidati jsonb, volba boolean)
 language plpgsql stable security definer set search_path = ''
 as $$
 declare
@@ -603,9 +652,11 @@ begin
      group by r.sk
   ),
   cile as (
-    select s.sk, c.kid
+    select s.sk, c.kid, d.kand,
+           (s.sk like 'ico:%' and app.registr_ico_sporne(p_tenant, substr(s.sk, 5), c.kid)) as sporne
       from skupiny s
       cross join lateral (select app.registr_cil_skupiny(p_tenant, s.sk) as kid) c
+      cross join lateral (select app.registr_kandidati_skupiny(p_tenant, s.sk) as kand) d
   ),
   meny as (
     select x.sk, jsonb_object_agg(x.mena, x.soucet order by x.mena) as jine
@@ -642,7 +693,7 @@ begin
          s.pocet_s,
          s.czk_s,
          coalesce(m.jine, '{}'::jsonb),
-         (s.sk like 'ico:%' and app.registr_ico_sporne(p_tenant, substr(s.sk, 5), c.kid)),
+         c.sporne,
          (s.sk like 'nazev:%' and s.vlastni_s),
          (select jsonb_agg(jsonb_build_object(
                    'alias', j.n,
@@ -653,7 +704,11 @@ begin
                    'jiny_dodavatel', case when j.vlastnik is distinct from j.kid then j.vlastnik_nazev end)
                  order by j.pocet_n desc, j.n)
             from jmena_cil j
-           where j.sk = s.sk)
+           where j.sk = s.sk),
+         (select coalesce(jsonb_agg(jsonb_build_object('id', kk.id, 'nazev', kk.nazev) order by x.poradi), '[]'::jsonb)
+            from unnest(c.kand) with ordinality as x(kid, poradi)
+            join public.kontakty kk on kk.tenant_id = p_tenant and kk.id = x.kid),
+         app.registr_rozhoduje_clovek(c.kand, c.kid, c.sporne)
     from skupiny s
     join cile c on c.sk = s.sk
     left join public.kontakty k on k.tenant_id = p_tenant and k.id = c.kid
@@ -662,7 +717,7 @@ begin
   select null::text, null::text, null::uuid, null::text,
          count(*)::integer,
          coalesce(sum(r.castka) filter (where r.mena = 'CZK'), 0)::bigint,
-         '{}'::jsonb, false, false, '[]'::jsonb
+         '{}'::jsonb, false, false, '[]'::jsonb, '[]'::jsonb, false
     from radky r
    where r.sk is null
   having count(*) > 0
@@ -671,58 +726,70 @@ end
 $$;
 
 -- Potvrzení návrhu: faktury skupiny s vybranými názvy se přiřadí
--- dodavateli v registru (cíl skupiny, jinak nový dodavatel p_nazev),
--- nové názvy se zapíšou jako aliasy. Text faktur se nemění.
+-- dodavateli v registru (vybranému, jistému cíli skupiny, nebo novému
+-- p_nazev), nové názvy se zapíšou jako aliasy. Text faktur se nemění.
 --   p_skupina  'ico:…' nebo 'nazev:…' (jako v návrzích);
 --   p_nazvy    u skupiny podle IČO vybrané normalizované názvy ('' =
 --              doklady bez čitelného názvu); u skupiny podle názvu se
 --              nečte (je to ten jeden název);
---   p_nazev    název nového dodavatele, když skupina cíl nemá (nebo když
---              člověk navržený cíl odmítne);
---   p_novy     true = navržený cíl odmítnout a založit nového dodavatele
---              — jen u sporného IČO (pod IČO jsou různí dodavatelé, třeba
---              IČO firmy přečtené z dokladů různých dodavatelů); jinde je
---              cíl jistý (stejné IČO v Kontaktech nebo potvrzený název).
---              Zapíše se jako oddělení (oddeleno): cílem skupiny zůstává
---              navržený dodavatel.
+--   p_nazev    název nového dodavatele;
+--   p_kontakt  dodavatel, kterého člověk vybral — jen z dodavatelů
+--              skupiny (app.registr_kandidati_skupiny); kde cíl určuje IČO
+--              nebo potvrzený název (člověk nerozhoduje), jen ten cíl —
+--              obrazovka ho posílá, ať zastaralá stránka nepřiřadí jinam,
+--              než co člověk viděl;
+--   p_novy     true = založit nového dodavatele p_nazev — kde rozhoduje
+--              člověk (sporné IČO, víc dodavatelů bez jistého cíle), nebo
+--              kde ke skupině nepatří nikdo; kde cíl určuje IČO nebo
+--              potvrzený název, odmítne (otázka 207). Když člověk měl na
+--              výběr, zapíše se sloučení jako oddělení (oddeleno — jen
+--              záznam, nic neurčuje).
+-- Kde rozhoduje člověk (app.registr_rozhoduje_clovek), musí přijít
+-- p_kontakt nebo p_novy — databáze za něj nevybere (pořadí sloučení
+-- neříká, kdo je hlavní dodavatel). Kde nerozhoduje a nepřijde nic,
+-- použije se jistý cíl, jinak vznikne nový dodavatel.
 -- Přiřadí VŠECHNY dnes nepřiřazené faktury skupiny s vybranými názvy —
 -- rozhodnutí je „tenhle název pod tímhle IČO je tenhle dodavatel", ne
 -- konkrétní sada faktur. Název, který už patří JINÉMU dodavateli, se
 -- u skupiny podle IČO jen přiřadí podle IČO (alias zůstane, kde byl).
--- Nový dodavatel dostane IČO skupiny jen u nesporného IČO a jen když má
--- firma platné vlastní IČO (otázka 206) — jinak by IČO firmy přečtené na
--- dokladu (nepoznané, dokud tenants.ico neplatí) nebo cizí IČO trvale
--- obsadilo dodavatele (jedno IČO = jeden dodavatel) a stalo se cílem
--- celé skupiny. Dvojice název + IČO zůstane v záznamu sloučení a nové
--- faktury se podle ní přiřadí i bez IČO v Kontaktech.
+-- Nový dodavatel dostane IČO skupiny jen u nesporného IČO, jen když ke
+-- skupině nepatří jiný dodavatel (jinak by se nový stal jistým cílem
+-- místo těch, mezi kterými člověk volil) a jen když má firma platné
+-- vlastní IČO (otázka 206) — jinak by IČO firmy přečtené na dokladu
+-- (nepoznané, dokud tenants.ico neplatí) nebo cizí IČO trvale obsadilo
+-- dodavatele (jedno IČO = jeden dodavatel) a stalo se cílem celé
+-- skupiny. Dvojice název + IČO zůstane v záznamu sloučení a nové faktury
+-- se podle ní přiřadí i bez IČO v Kontaktech.
 -- ROZHODNOUT (otázka 206): IČO se novému dodavateli nezapíše u sporného
--- IČO ani u firmy bez platného tenants.ico. Kdyby se mělo zapsat vždy,
--- stačí v insertu níž vrátit v_ico — pak ale IČO firmy přečtené na
--- dokladu obsadí dodavatele a stane se cílem celé skupiny.
--- ROZHODNOUT (otázka 207): navržený cíl jde odmítnout (p_novy) jen
--- u sporného IČO.
+-- IČO, u skupiny s volbou ani u firmy bez platného tenants.ico. Kdyby se
+-- mělo zapsat vždy, stačí v insertu níž vrátit v_ico — pak ale IČO firmy
+-- přečtené na dokladu obsadí dodavatele a stane se cílem celé skupiny.
+-- ROZHODNOUT (otázka 207): nového dodavatele (p_novy) jde založit jen
+-- tam, kde rozhoduje člověk, nebo kde ke skupině nikdo nepatří.
 create function app.potvrdit_slouceni_dodavatelu(p_tenant uuid, p_skupina text, p_nazvy text[], p_nazev text,
-                                                 p_novy boolean default false)
+                                                 p_novy boolean default false, p_kontakt uuid default null)
 returns uuid
 language plpgsql security definer set search_path = ''
 as $$
 declare
-  v_autor    uuid := (select pr.user_id from public.profiles pr where pr.user_id = (select auth.uid()));
-  v_vlastni  text;
-  v_ico      text;
-  v_nazvy    text[];
-  v_n        text;
-  v_ids      uuid[];
-  v_hash     bigint;
-  v_kontakt  uuid;
-  v_sporne   boolean := false;
-  v_zalozen  boolean := false;
-  v_oddeleno boolean := false;
-  v_nazev    text;
-  v_slouceni uuid;
-  v_vlastnik uuid;
-  v_zmeneno  integer;
-  v_omezeni  text;
+  v_autor     uuid := (select pr.user_id from public.profiles pr where pr.user_id = (select auth.uid()));
+  v_vlastni   text;
+  v_ico       text;
+  v_nazvy     text[];
+  v_n         text;
+  v_ids       uuid[];
+  v_hash      bigint;
+  v_kontakt   uuid;
+  v_kandidati uuid[];
+  v_volba     boolean := false;
+  v_sporne    boolean := false;
+  v_zalozen   boolean := false;
+  v_oddeleno  boolean := false;
+  v_nazev     text;
+  v_slouceni  uuid;
+  v_vlastnik  uuid;
+  v_zmeneno   integer;
+  v_omezeni   text;
 begin
   if not app.smi_spravovat_dodavatele(p_tenant) then
     raise exception 'Dodavatele slučuje ten, kdo má právo „Zadávat, schvalovat a mazat faktury" za celou firmu.'
@@ -791,16 +858,36 @@ begin
   end loop;
 
   v_kontakt := app.registr_cil_skupiny(p_tenant, p_skupina);
+  v_kandidati := app.registr_kandidati_skupiny(p_tenant, p_skupina);
   if v_ico is not null then
     v_sporne := app.registr_ico_sporne(p_tenant, v_ico, v_kontakt);
   end if;
-  if coalesce(p_novy, false) and v_kontakt is not null then
-    if not v_sporne then
-      raise exception 'Nového dodavatele místo navrženého jde založit jen u sporného IČO — tady cíl určuje IČO nebo potvrzený název.'
+  v_volba := app.registr_rozhoduje_clovek(v_kandidati, v_kontakt, v_sporne);
+  if p_kontakt is not null and coalesce(p_novy, false) then
+    raise exception 'Vyberte buď dodavatele z Kontaktů, nebo nového — ne obojí.' using errcode = 'check_violation';
+  end if;
+  if p_kontakt is not null then
+    -- Vybraný dodavatel jen z dodavatelů skupiny; kde člověk nerozhoduje,
+    -- jen jistý cíl (zastaralá stránka nepřiřadí jinam, než ukázala).
+    if not (p_kontakt = any (v_kandidati)) then
+      raise exception 'Vybraný dodavatel k téhle skupině nepatří nebo se mezitím změnil — načtěte stránku znovu.'
+        using errcode = 'check_violation';
+    end if;
+    if not v_volba and p_kontakt is distinct from v_kontakt then
+      raise exception 'Jiného dodavatele než navrženého jde vybrat jen u sporného IČO — tady ho určuje IČO nebo potvrzený název. Načtěte stránku znovu.'
+        using errcode = 'check_violation';
+    end if;
+    v_kontakt := p_kontakt;
+  elsif coalesce(p_novy, false) then
+    if v_kontakt is not null and not v_volba then
+      raise exception 'Nového dodavatele místo navrženého jde založit jen u sporného IČO — tady cíl určuje IČO nebo potvrzený název. Načtěte stránku znovu.'
         using errcode = 'check_violation';
     end if;
     v_kontakt := null;
-    v_oddeleno := true;
+    v_oddeleno := v_volba;
+  elsif v_volba then
+    raise exception 'Ke skupině patří víc možných dodavatelů nebo je IČO sporné — vyberte, ke kterému dodavateli faktury patří, nebo založte nového.'
+      using errcode = 'check_violation';
   end if;
   -- Skupina podle názvu, jehož alias patří smazanému dodavateli (nebo
   -- kontaktu, který už není dodavatel): bez člověka se neví, komu název
@@ -828,7 +915,7 @@ begin
     begin
       insert into public.kontakty (tenant_id, nazev, ico, je_dodavatel, created_by)
       values (p_tenant, v_nazev,
-              case when not v_sporne and v_vlastni is not null then v_ico end,
+              case when not v_sporne and not v_volba and v_vlastni is not null then v_ico end,
               true, v_autor)
       returning id into v_kontakt;
     exception when unique_violation then
@@ -968,13 +1055,15 @@ $$;
 revoke all on function app.registr_skupina(text, text, text) from public, anon, authenticated, service_role;
 revoke all on function app.smi_spravovat_dodavatele(uuid) from public, anon, authenticated, service_role;
 revoke all on function app.registr_cil_skupiny(uuid, text) from public, anon, authenticated, service_role;
+revoke all on function app.registr_kandidati_skupiny(uuid, text) from public, anon, authenticated, service_role;
+revoke all on function app.registr_rozhoduje_clovek(uuid[], uuid, boolean) from public, anon, authenticated, service_role;
 revoke all on function app.registr_ico_sporne(uuid, text, uuid) from public, anon, authenticated, service_role;
 revoke all on function app.navrhy_slouceni_dodavatelu(uuid) from public, anon, authenticated, service_role;
-revoke all on function app.potvrdit_slouceni_dodavatelu(uuid, text, text[], text, boolean) from public, anon, authenticated, service_role;
+revoke all on function app.potvrdit_slouceni_dodavatelu(uuid, text, text[], text, boolean, uuid) from public, anon, authenticated, service_role;
 revoke all on function app.vratit_slouceni_dodavatelu(uuid, uuid) from public, anon, authenticated, service_role;
 grant execute on function app.smi_spravovat_dodavatele(uuid) to authenticated;
 grant execute on function app.navrhy_slouceni_dodavatelu(uuid) to authenticated;
-grant execute on function app.potvrdit_slouceni_dodavatelu(uuid, text, text[], text, boolean) to authenticated;
+grant execute on function app.potvrdit_slouceni_dodavatelu(uuid, text, text[], text, boolean, uuid) to authenticated;
 grant execute on function app.vratit_slouceni_dodavatelu(uuid, uuid) to authenticated;
 
 -- Veřejné obálky pro PostgREST (s právy volajícího; právo a firmu
@@ -987,15 +1076,16 @@ as $$ select app.smi_spravovat_dodavatele(p_tenant) $$;
 create function public.navrhy_slouceni_dodavatelu(p_tenant uuid)
 returns table (skupina text, ico text, kontakt_id uuid, kontakt_nazev text,
                pocet integer, castka_czk bigint, jine_meny jsonb,
-               ico_sporne boolean, ico_vlastni boolean, nazvy jsonb)
+               ico_sporne boolean, ico_vlastni boolean, nazvy jsonb,
+               kandidati jsonb, volba boolean)
 language sql stable security invoker set search_path = ''
 as $$ select * from app.navrhy_slouceni_dodavatelu(p_tenant) $$;
 
 create function public.potvrdit_slouceni_dodavatelu(p_tenant uuid, p_skupina text, p_nazvy text[], p_nazev text,
-                                                    p_novy boolean default false)
+                                                    p_novy boolean default false, p_kontakt uuid default null)
 returns uuid
 language sql volatile security invoker set search_path = ''
-as $$ select app.potvrdit_slouceni_dodavatelu(p_tenant, p_skupina, p_nazvy, p_nazev, p_novy) $$;
+as $$ select app.potvrdit_slouceni_dodavatelu(p_tenant, p_skupina, p_nazvy, p_nazev, p_novy, p_kontakt) $$;
 
 create function public.vratit_slouceni_dodavatelu(p_tenant uuid, p_slouceni uuid)
 returns table (faktur integer, dodavatel_odebran boolean)
@@ -1004,9 +1094,9 @@ as $$ select * from app.vratit_slouceni_dodavatelu(p_tenant, p_slouceni) $$;
 
 revoke all on function public.smi_spravovat_dodavatele(uuid) from public, anon, authenticated, service_role;
 revoke all on function public.navrhy_slouceni_dodavatelu(uuid) from public, anon, authenticated, service_role;
-revoke all on function public.potvrdit_slouceni_dodavatelu(uuid, text, text[], text, boolean) from public, anon, authenticated, service_role;
+revoke all on function public.potvrdit_slouceni_dodavatelu(uuid, text, text[], text, boolean, uuid) from public, anon, authenticated, service_role;
 revoke all on function public.vratit_slouceni_dodavatelu(uuid, uuid) from public, anon, authenticated, service_role;
 grant execute on function public.smi_spravovat_dodavatele(uuid) to authenticated;
 grant execute on function public.navrhy_slouceni_dodavatelu(uuid) to authenticated;
-grant execute on function public.potvrdit_slouceni_dodavatelu(uuid, text, text[], text, boolean) to authenticated;
+grant execute on function public.potvrdit_slouceni_dodavatelu(uuid, text, text[], text, boolean, uuid) to authenticated;
 grant execute on function public.vratit_slouceni_dodavatelu(uuid, uuid) to authenticated;

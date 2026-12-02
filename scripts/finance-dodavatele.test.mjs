@@ -284,6 +284,42 @@ console.log('\n== Návrhy sloučení: co se předvybere a co se řekne nahlas ==
     && JSON.stringify(R.vychoziKategorieSkupiny(navrhy[0], vychozi)) === JSON.stringify({ kategorie: null, konflikt: true })
     && JSON.stringify(R.vychoziKategorieSkupiny({ skupina: 'nazev:nic', nazvy: [] }, vychozi)) === JSON.stringify({ kategorie: null, konflikt: false }))
 
+  // Volba dodavatele (3. kolo kontroly): kde rozhoduje člověk, nic se
+  // nepředvybírá a formulář posílá komu vždy.
+  const K1 = '1b000000-0000-4000-8000-0000000000b1'
+  const K2 = '2b000000-0000-4000-8000-0000000000b2'
+  const sVolbou = R.naNavrhy([{
+    skupina: 'ico:12345679', ico: '12345679', kontakt_id: null, kontakt_nazev: null, pocet: 2, castka_czk: 1, jine_meny: {},
+    ico_sporne: true, ico_vlastni: false, nazvy: [{ alias: 'makro brno', nazev: 'Makro Brno', pocet: 2, castka_czk: 1, znamy: false, jiny_dodavatel: null }],
+    kandidati: [{ id: K1, nazev: 'Bidfood' }, { id: 'neni-uuid', nazev: 'Podvrh' }, null, { id: K2, nazev: 'Makro' }], volba: true,
+  }])[0]
+  ok(`návrhy: dodavatelé skupiny (kandidati) a volba z RPC, neplatné id přeskočené — naměřeno: ${JSON.stringify(sVolbou?.kandidati)} / ${sVolbou?.volba}`,
+    sVolbou?.volba === true && JSON.stringify(sVolbou?.kandidati) === JSON.stringify([{ id: K1, nazev: 'Bidfood' }, { id: K2, nazev: 'Makro' }]))
+  ok('návrhy: bez kandidati a volba z RPC = prázdná nabídka a volba ne (starý tvar řádku)',
+    navrhy[0].volba === false && Array.isArray(navrhy[0].kandidati) && navrhy[0].kandidati.length === 0)
+  {
+    const v = (komu, nazev) => JSON.stringify(R.volbaDodavatele(komu, nazev))
+    ok(`volbaDodavatele: dodavatel z Kontaktů (id malými), nový s názvem bez krajních mezer — naměřeno: ${v(K1.toUpperCase(), 'x')} / ${v(R.KOMU_NOVY, ' Makro ')}`,
+      v(K1.toUpperCase(), 'x') === JSON.stringify({ kontakt: K1, novy: null })
+      && v(R.KOMU_NOVY, ' Makro ') === JSON.stringify({ kontakt: null, novy: 'Makro' }))
+    const chyby = [[undefined, 'x'], ['', 'x'], [null, 'x'], [R.KOMU_NOVY, '  '], [R.KOMU_NOVY, null], [R.KOMU_NOVY, 'x'.repeat(R.DELKA_NAZVU_DODAVATELE + 1)], ['abc', 'x'], [`${K1}' or 1=1`, 'x'], ['1', 'x']]
+      .filter(([k, n]) => !('chyba' in R.volbaDodavatele(k, n))).map(([k]) => JSON.stringify(k))
+    ok(`volbaDodavatele: nic nevybráno, nový bez názvu nebo s dlouhým, podvržené id = chyba — prošly: ${chyby.join(', ') || 'žádné'}`,
+      chyby.length === 0 && R.volbaDodavatele(undefined, 'x').chyba?.startsWith('Vyberte, ke kterému dodavateli'))
+  }
+  ok(`nadpis návrhu s volbou je zápis z dokladů, ne jméno dodavatele; bez volby jméno jistého cíle — naměřeno: ${R.jmenoNavrhu({ ...sVolbou, kontaktNazev: 'Bidfood' })} / ${R.jmenoNavrhu({ volba: false, kontaktNazev: 'Makro', nazvy: [] })}`,
+    R.jmenoNavrhu({ ...sVolbou, kontaktNazev: 'Bidfood' }) === 'Makro Brno'
+    && R.jmenoNavrhu({ volba: false, kontaktNazev: 'Makro', nazvy: [{ nazev: 'X' }] }) === 'Makro'
+    && R.jmenoNavrhu({ volba: false, kontaktNazev: null, nazvy: [] }) === 'Doklady bez čitelného názvu')
+  {
+    const p = R.popisCileNavrhu(sVolbou)
+    ok(`popis cíle s volbou: všichni dodavatelé skupiny a nový, nic předvybrané — naměřeno: ${p}`,
+      p === 'Na výběr: „Bidfood“, „Makro“, nebo nový dodavatel. Nic není předvybrané — vyberte, ke kterému dodavateli faktury patří.')
+    ok('popis cíle bez volby: jistý cíl, jinak nový dodavatel',
+      R.popisCileNavrhu({ volba: false, kontaktId: K2, kontaktNazev: 'Makro', kandidati: [] }) === 'Přiřadí se k dodavateli „Makro“, který už v Kontaktech je.'
+      && R.popisCileNavrhu({ volba: false, kontaktId: null, kontaktNazev: null, kandidati: [] }) === 'V Kontaktech vznikne nový dodavatel.')
+  }
+
   // Hláška po potvrzení jmenuje dodavatele, ke kterému se faktury přiřadily.
   const hl = [R.hlaskaPotvrzeniSlouceni('Makro', false), R.hlaskaPotvrzeniSlouceni(' Bidfood ', true), R.hlaskaPotvrzeniSlouceni(null, false), R.hlaskaPotvrzeniSlouceni('  ', true)]
   ok(`hláška po potvrzení jmenuje dodavatele, u nového řekne, že ho sloučení založilo; bez jména obecná — naměřeno: ${hl.join(' | ')}`,
@@ -386,16 +422,39 @@ console.log('\n== Migrace: jen přidává, role rozhoduje invoker, zápis jen RP
   ok(`zápis Faktur do Kontaktů jen u čistého dodavatele: vložení with check, úprava using i with check — naměřeno výskytů: ${(vlozeni.match(cisty) ?? []).length} / ${(uprava.match(cisty) ?? []).length}`,
     (vlozeni.match(cisty) ?? []).length === 1 && (uprava.match(cisty) ?? []).length === 2)
 
-  // Druhé kolo kontroly oprav: oddělení, návrat a kontaktní osoby.
+  // Druhé a třetí kolo kontroly oprav: cíl skupiny nezávisí na pořadí
+  // sloučení, kde rozhoduje člověk, databáze nevybírá; návrat a kontaktní
+  // osoby.
   const cil = bezSqlKomentaru(funkce('app.registr_cil_skupiny'))
-  ok('cíl skupiny IČO: oddělení se nepočítá, dva dodavatelé ze sloučení bez oddělení = cíl není',
-    /s\.vraceno_kdy is null\s+and not s\.oddeleno\s+and k\.je_dodavatel/.test(cil) && cil.includes('having count(distinct s.kontakt_id) = 1'))
+  ok('cíl skupiny IČO: jediný dodavatel ze VŠECH platných sloučení (i oddělených), dva = cíl není — pořadí sloučení nerozhoduje',
+    /s\.vraceno_kdy is null\s+and k\.je_dodavatel and k\.deleted_at is null\s+having count\(distinct s\.kontakt_id\) = 1/.test(cil)
+    && !cil.includes('oddeleno'))
+  const kandidati = bezSqlKomentaru(funkce('app.registr_kandidati_skupiny'))
+  ok('dodavatelé skupiny (registr_kandidati_skupiny): aktivní dodavatelé firmy — IČO v Kontaktech, VŠECHNA platná sloučení skupiny, u názvu vlastník',
+    kandidati.includes('where k.tenant_id = p_tenant and k.je_dodavatel and k.deleted_at is null')
+    && /s\.skupina = p_skupina and s\.vraceno_kdy is null\)?\s+union/.test(kandidati) && !kandidati.includes('oddeleno')
+    && kandidati.includes('app.dodavatel_normalizovat_ico(x.ico) = substr(p_skupina, 5)')
+    && kandidati.includes('a.alias = substr(p_skupina, 7)'))
+  const clovek = bezSqlKomentaru(funkce('app.registr_rozhoduje_clovek'))
+  const navrhyFn = bezSqlKomentaru(funkce('app.navrhy_slouceni_dodavatelu'))
   const potvrdit = bezSqlKomentaru(funkce('app.potvrdit_slouceni_dodavatelu'))
-  ok('potvrzení: nový dodavatel místo navrženého (p_novy) se zapíše jako oddělení, jinak ne',
-    /if coalesce\(p_novy, false\) and v_kontakt is not null then[\s\S]*?v_kontakt := null;\s+v_oddeleno := true;\s+end if;/.test(potvrdit)
-    && potvrdit.includes('v_oddeleno boolean := false;')
+  ok('rozhoduje člověk: aspoň jeden dodavatel skupiny a sporné IČO nebo žádný jistý cíl — JEDNA definice pro návrhy i potvrzení',
+    clovek.includes('coalesce(cardinality(p_kandidati), 0) > 0 and (coalesce(p_sporne, false) or p_cil is null)')
+    && navrhyFn.includes('app.registr_rozhoduje_clovek(c.kand, c.kid, c.sporne)')
+    && potvrdit.includes('v_volba := app.registr_rozhoduje_clovek(v_kandidati, v_kontakt, v_sporne);'))
+  ok('potvrzení: vybraný dodavatel (p_kontakt) jen z dodavatelů skupiny, a kde člověk nerozhoduje, jen jistý cíl',
+    /if not \(p_kontakt = any \(v_kandidati\)\) then\s+raise exception 'Vybraný dodavatel k téhle skupině nepatří/.test(potvrdit)
+    && /if not v_volba and p_kontakt is distinct from v_kontakt then\s+raise exception/.test(potvrdit)
+    && potvrdit.includes('v_kontakt := p_kontakt;'))
+  ok('potvrzení: kde rozhoduje člověk, bez výběru (p_kontakt ani p_novy) odmítne — databáze za něj nevybere',
+    /elsif v_volba then\s+raise exception 'Ke skupině patří víc možných dodavatelů/.test(potvrdit))
+  ok('potvrzení: nový dodavatel (p_novy) se zapíše jako oddělení, jen když člověk měl na výběr; kde cíl určuje IČO nebo název, odmítne',
+    /elsif coalesce\(p_novy, false\) then\s+if v_kontakt is not null and not v_volba then\s+raise exception[\s\S]*?v_kontakt := null;\s+v_oddeleno := v_volba;/.test(potvrdit)
+    && potvrdit.includes('v_oddeleno  boolean := false;')
     && /insert into public\.dodavatel_slouceni \([^)]*\boddeleno\b[^)]*\)\s+values \([^)]*\bv_oddeleno\b/.test(potvrdit)
-    && (potvrdit.match(/v_oddeleno := true/g) ?? []).length === 1)
+    && (potvrdit.match(/v_oddeleno :=/g) ?? []).length === 1)
+  ok('potvrzení: nový dodavatel dostane IČO jen u nesporného IČO, bez volby a s platným IČO firmy',
+    potvrdit.includes('case when not v_sporne and not v_volba and v_vlastni is not null then v_ico end'))
   const vratit = bezSqlKomentaru(funkce('app.vratit_slouceni_dodavatelu'))
   ok('návrat odebere jen čistého dodavatele: update kontaktu hlídá je_dodavatel, odběratele i partnera',
     /update public\.kontakty k\s+set deleted_at = now\(\), updated_at = now\(\)\s+where k\.tenant_id = p_tenant and k\.id = v_s\.kontakt_id and k\.deleted_at is null\s+and k\.je_dodavatel and not k\.je_odberatel and not k\.je_partner;/.test(vratit)
@@ -462,24 +521,42 @@ console.log('\n== Obrazovky: přístup prvním řádkem, zápis jen RPC, seskupe
     akce.includes('if (!jePlatnaSkupina(skupina)) chyba(') && akce.includes("vybraneNazvy(formData.getAll('nazev'))")
     && akce.includes('if (!VZOR_UUID.test(slouceni)) chyba('))
   ok('akce: česky jen hlášky databáze 42501 a 23514, jinak obecná', akce.includes("new Set(['42501', '23514'])"))
-  ok('akce: tlačítko novy=1 pošle p_novy, nový dodavatel bez názvu se odmítne už v akci',
-    akce.includes("const mistoNavrzeneho = formData.get('novy') === '1'") && akce.includes('p_novy: mistoNavrzeneho,')
-    && akce.includes("if (mistoNavrzeneho && novy === '') chyba("))
-  ok('Návrhy: u sporného IČO s navrženým cílem jde založit nového dodavatele (tlačítko novy=1 s názvem)',
-    /\{n\.kontaktId && n\.icoSporne \? \(\s*<details>/.test(navrhy) && navrhy.includes('<button type="submit" name="novy" value="1"')
-    && /n\.kontaktId && n\.icoSporne \? \(\s*<details>[\s\S]*?name="nazev_noveho"[\s\S]*?name="novy" value="1"/.test(navrhy))
+  ok('akce: výběr dodavatele jen přes volbaDodavatele (pole komu) — p_kontakt, nebo p_novy s názvem; nic jiného z formuláře',
+    akce.includes("const volba = volbaDodavatele(formData.get('komu'), formData.get('nazev_noveho'))")
+    && akce.includes("if ('chyba' in volba) chyba(volba.chyba)")
+    && akce.includes('p_kontakt: kontakt,') && akce.includes('p_novy: novy !== null,') && akce.includes('p_nazev: novy,')
+    && !akce.includes("formData.get('novy')"))
+  {
+    // Kde rozhoduje člověk: rovnocenná volba bez výchozí hodnoty —
+    // přepínače komu pro každého dodavatele skupiny a pro nového, žádný
+    // zaškrtnutý, jedno tlačítko; jinak skryté komu s jistým cílem nebo
+    // s novým dodavatelem.
+    const iVolba = navrhy.search(/\{n\.volba \? \(\s*<fieldset/)
+    const volba = iVolba < 0 ? '' : navrhy.slice(iVolba, navrhy.indexOf('</fieldset>', iVolba))
+    const prepinace = [...volba.matchAll(/<input type="radio"[^>]*>/g)].map((m) => m[0])
+    ok(`Návrhy: s volbou přepínač komu pro každého dodavatele skupiny i pro nového, žádný předvybraný, jedno tlačítko — naměřeno: ${prepinace.length} přepínačů`,
+      volba !== '' && volba.includes('{n.kandidati.map((k) => (') && prepinace.length === 2
+      && prepinace.some((p) => p.includes('value={k.id}')) && prepinace.some((p) => p.includes('value={KOMU_NOVY}'))
+      && prepinace.every((p) => p.includes('name="komu"') && p.includes('required') && !/checked/i.test(p))
+      && (volba.match(/<button\b/g) ?? []).length === 1 && volba.includes('name="nazev_noveho"'))
+    const bezVolby = iVolba < 0 ? '' : navrhy.slice(navrhy.indexOf('</fieldset>', iVolba), navrhy.indexOf('</form>', iVolba))
+    ok('Návrhy: bez volby skryté komu — jistý cíl (n.kontaktId), jinak nový dodavatel s povinným názvem',
+      /\{n\.kontaktId \? \(\s*<input type="hidden" name="komu" value=\{n\.kontaktId\} \/>\s*\) : \(\s*<>\s*<input type="hidden" name="komu" value=\{KOMU_NOVY\} \/>[\s\S]*?name="nazev_noveho"[^>]*required/.test(bezVolby))
+    ok('Návrhy: nadpis a popis karty z jmenoNavrhu a popisCileNavrhu (s volbou bez jména navrženého dodavatele)',
+      navrhy.includes('const jmeno = jmenoNavrhu(n)') && navrhy.includes('{popisCileNavrhu(n)}')
+      && !navrhy.includes('`Přiřadí se k dodavateli „${n.kontaktNazev}“'))
+  }
   // Enter v poli nového dodavatele odešle formulář prvním odesílacím
-  // tlačítkem (HTML) — u sporného IČO s navrženým cílem to musí být
-  // zakázané skryté tlačítko, ne „Přiřadit k navrženému".
+  // tlačítkem (HTML) — kde rozhoduje člověk, musí to být zakázané skryté
+  // tlačítko: Enter nic neodešle, rozhoduje jen kliknutí.
   {
     const iForm = navrhy.indexOf('<form action={potvrditSlouceni}')
     const form = iForm < 0 ? '' : navrhy.slice(iForm, navrhy.indexOf('</form>', iForm))
     const tlacitka = [...form.matchAll(/<button\b[^>]*>/g)].map((m) => m[0])
-    const iNovy = tlacitka.findIndex((t) => t.includes('name="novy" value="1"'))
     const predPrvnim = form.slice(0, form.indexOf('<button'))
-    ok(`Návrhy: prvním odesílacím tlačítkem formuláře je u sporného IČO s cílem zakázané skryté — Enter nic nesloučí; naměřeno: ${tlacitka[0] ?? '-'}`,
-      tlacitka.length >= 3 && /^<button type="submit" disabled hidden\b/.test(tlacitka[0]) && iNovy > 1
-      && /\{n\.kontaktId && n\.icoSporne \? \(\s*$/.test(predPrvnim) && !/<input type="text"/.test(predPrvnim))
+    ok(`Návrhy: prvním odesílacím tlačítkem formuláře je s volbou zakázané skryté — Enter nic neodešle; naměřeno: ${tlacitka[0] ?? '-'}`,
+      tlacitka.length === 3 && /^<button type="submit" disabled hidden\b/.test(tlacitka[0])
+      && /\{n\.volba \? \(\s*$/.test(predPrvnim) && !/<input type="(text|radio)"/.test(predPrvnim))
   }
   ok('akce: po potvrzení vrací id sloučení, stránka z něj hlášku se jménem dodavatele (hlaskaPotvrzeniSlouceni)',
     akce.includes("const { data, error } = await p.supabase.rpc('potvrdit_slouceni_dodavatelu'")

@@ -11,9 +11,12 @@ import {
   denPrijeti,
   dodavateleSIcemFirmy,
   hlaskaPotvrzeniSlouceni,
+  jmenoNavrhu,
+  KOMU_NOVY,
   MENA_ZAKLADNI,
   naNavrhy,
   navrhJmena,
+  popisCileNavrhu,
   predvybranyNazev,
   upozorneniDodavateluSIcemFirmy,
   upozorneniNavrhu,
@@ -44,13 +47,19 @@ export const dynamic = 'force-dynamic'
  * Výchozí kategorie z Kategorií dodavatelů (krok 5) se nepřebírají —
  * stránka jen ukáže, co je u klíčů skupiny potvrzené.
  *
- * ROZHODNOUT (otázka 203): cíl sloučení vybírá databáze
- * (app.registr_cil_skupiny — dodavatel se stejným IČO, jinak ten, komu
- * dvojici název + IČO dřív potvrdilo sloučení, u názvu ten, komu název
- * patří); jinak vznikne nový dodavatel. U sporného IČO jde navržený cíl
- * odmítnout a založit nového dodavatele (p_novy, otázka 207). Ručně vybrat
- * jiného existujícího dodavatele z Kontaktů (třeba bez IČO) obrazovka
- * neumí — kdyby to bylo potřeba, přibude výběr a RPC dostane p_kontakt.
+ * Kam se faktury přiřadí:
+ *   * jistý cíl (dodavatel se stejným IČO v Kontaktech, jediný dodavatel
+ *     z platných sloučení skupiny, u názvu ten, komu název patří) — jedno
+ *     tlačítko;
+ *   * rozhoduje člověk (n.volba: sporné IČO, nebo víc dodavatelů bez
+ *     jistého cíle) — rovnocenná volba bez výchozí hodnoty mezi dodavateli
+ *     skupiny a novým dodavatelem, jedno tlačítko; Enter nic neodešle.
+ *     Pořadí sloučení nic neurčuje (omyl mohl být sloučený první);
+ *   * ke skupině nepatří nikdo — nový dodavatel.
+ * Formulář posílá `komu` vždy (volbaDodavatele) — zastaralou stránku
+ * databáze odmítne, místo aby přiřadila jinam.
+ * ROZHODNOUT (otázka 203): vybrat jde jen mezi dodavateli, kteří ke
+ * skupině patří (app.registr_kandidati_skupiny), ne libovolného z Kontaktů.
  *
  * Potvrzená sloučení: platná (nevrácená) se načtou VŠECHNA po stránkách
  * — kdyby se bralo posledních N včetně vrácených, starší platné sloučení
@@ -297,7 +306,7 @@ export default async function NavrhySlouceni({
               const upozorneni = upozorneniNavrhu(n)
               const vk = vychoziKategorieSkupiny(n, vychozi)
               const nazevKategorie = vk.kategorie ? kategorie.get(vk.kategorie)?.nazev ?? null : null
-              const jmeno = n.kontaktNazev ?? (navrhJmena(n) || 'Doklady bez čitelného názvu')
+              const jmeno = jmenoNavrhu(n)
               return (
                 <li key={skupina} style={{ ...karta, display: 'grid', gap: '8px', borderColor: n.icoSporne ? 'var(--mosaz)' : 'var(--line)' }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap' }}>
@@ -307,11 +316,7 @@ export default async function NavrhySlouceni({
                         {podleIco ? `IČO ${n.ico}` : 'bez IČO — podle názvu'}
                         {` · ${faktur(n.pocet)} bez dodavatele z Kontaktů`}
                       </div>
-                      <div style={tlumene}>
-                        {n.kontaktId
-                          ? `Přiřadí se k dodavateli „${n.kontaktNazev}“, který už v Kontaktech je.`
-                          : 'V Kontaktech vznikne nový dodavatel.'}
-                      </div>
+                      <div style={n.volba ? varovani : tlumene}>{popisCileNavrhu(n)}</div>
                     </div>
                     <div style={{ textAlign: 'right', fontSize: '13px', fontFamily: 'ui-monospace, monospace', overflowWrap: 'anywhere' }}>
                       {castkyNavrhu(n)}
@@ -328,10 +333,9 @@ export default async function NavrhySlouceni({
                   {smi ? (
                     <form action={potvrditSlouceni} style={{ display: 'grid', gap: '8px' }}>
                       {/* Enter v poli nového dodavatele odešle formulář PRVNÍM tlačítkem
-                          (HTML). Kdyby to bylo „Přiřadit k navrženému", sloučilo by se
-                          opačně, než člověk chtěl — zakázané skryté tlačítko jako první
-                          Enter vypne a rozhoduje jen kliknutí. */}
-                      {n.kontaktId && n.icoSporne ? (
+                          (HTML). Kde rozhoduje člověk, nemá Enter odeslat nic — zakázané
+                          skryté tlačítko jako první ho vypne a rozhoduje jen kliknutí. */}
+                      {n.volba ? (
                         <button type="submit" disabled hidden aria-hidden="true" tabIndex={-1} />
                       ) : null}
                       <input type="hidden" name="skupina" value={skupina} />
@@ -345,7 +349,7 @@ export default async function NavrhySlouceni({
                                 {x.nazev || 'Doklady bez čitelného názvu'}
                                 <span style={tlumene}>
                                   {` · ${faktur(x.pocet)}`}
-                                  {x.znamy ? ' · název už tomuto dodavateli patří' : ''}
+                                  {x.znamy ? (n.volba ? ` · název patří dodavateli „${n.kontaktNazev ?? ''}“` : ' · název už tomuto dodavateli patří') : ''}
                                   {x.jinyDodavatel ? ` · název patří dodavateli „${x.jinyDodavatel}“` : ''}
                                   {x.jinyDodavatel === '' ? ' · název patří kontaktu, který už není dodavatel' : ''}
                                 </span>
@@ -358,35 +362,50 @@ export default async function NavrhySlouceni({
                           Zápis na dokladech: {n.nazvy.map((x) => x.nazev).filter(Boolean).join(', ') || '—'}
                         </div>
                       )}
-                      <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'end' }}>
-                        {n.kontaktId ? null : (
-                          <label style={{ display: 'grid', gap: '4px', flex: '1 1 240px', maxWidth: '420px' }}>
-                            <span style={tlumene}>Název nového dodavatele v Kontaktech</span>
-                            <input type="text" name="nazev_noveho" defaultValue={navrhJmena(n)} required maxLength={200} style={pole} />
+                      {/* Kde rozhoduje člověk: rovnocenná volba bez výchozí hodnoty mezi
+                          dodavateli skupiny a novým dodavatelem. Pořadí sloučení nic
+                          neurčuje — první sloučený mohl být omyl. */}
+                      {n.volba ? (
+                        <fieldset style={{ margin: 0, padding: 0, border: 0, display: 'grid', gap: '2px' }}>
+                          <legend style={{ ...tlumene, padding: 0, marginBottom: '4px' }}>Ke kterému dodavateli vybrané faktury patří?</legend>
+                          {n.kandidati.map((k) => (
+                            <label key={k.id} style={{ display: 'flex', gap: '8px', alignItems: 'center', minHeight: '44px', fontSize: '13.5px' }}>
+                              <input type="radio" name="komu" value={k.id} required style={{ width: '18px', height: '18px', flex: 'none' }} />
+                              <span style={{ minWidth: 0, overflowWrap: 'anywhere' }}>{`K dodavateli „${k.nazev}“`}</span>
+                            </label>
+                          ))}
+                          <label style={{ display: 'flex', gap: '8px', alignItems: 'center', minHeight: '44px', fontSize: '13.5px' }}>
+                            <input type="radio" name="komu" value={KOMU_NOVY} required style={{ width: '18px', height: '18px', flex: 'none' }} />
+                            <span>K novému dodavateli</span>
                           </label>
-                        )}
-                        <button type="submit" className="ft-tl ft-tl-hlavni ft-tl-male">
-                          {podleIco
-                            ? (n.kontaktId ? `Přiřadit vybrané k „${n.kontaktNazev}“` : 'Založit dodavatele a přiřadit vybrané')
-                            : (n.kontaktId ? `Přiřadit ${faktur(n.pocet)} k „${n.kontaktNazev}“` : `Založit dodavatele a přiřadit ${faktur(n.pocet)}`)}
-                        </button>
-                      </div>
-                      {n.kontaktId && n.icoSporne ? (
-                        <details>
-                          <summary style={{ ...tlumene, cursor: 'pointer', minHeight: '44px', display: 'flex', alignItems: 'center' }}>
-                            {`Vybrané názvy nejsou „${n.kontaktNazev}“? Založit nového dodavatele`}
-                          </summary>
                           <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'end' }}>
                             <label style={{ display: 'grid', gap: '4px', flex: '1 1 240px', maxWidth: '420px' }}>
-                              <span style={tlumene}>Název nového dodavatele v Kontaktech</span>
+                              <span style={tlumene}>Název nového dodavatele v Kontaktech (jen když vyberete nového)</span>
                               <input type="text" name="nazev_noveho" defaultValue={navrhJmena({ nazvy: n.nazvy.filter((x) => !x.znamy) })} maxLength={200} style={pole} />
                             </label>
-                            <button type="submit" name="novy" value="1" className="ft-tl ft-tl-male">
-                              Založit nového dodavatele a přiřadit vybrané
-                            </button>
+                            <button type="submit" className="ft-tl ft-tl-hlavni ft-tl-male">Přiřadit vybranému dodavateli</button>
                           </div>
-                        </details>
-                      ) : null}
+                        </fieldset>
+                      ) : (
+                        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'end' }}>
+                          {n.kontaktId ? (
+                            <input type="hidden" name="komu" value={n.kontaktId} />
+                          ) : (
+                            <>
+                              <input type="hidden" name="komu" value={KOMU_NOVY} />
+                              <label style={{ display: 'grid', gap: '4px', flex: '1 1 240px', maxWidth: '420px' }}>
+                                <span style={tlumene}>Název nového dodavatele v Kontaktech</span>
+                                <input type="text" name="nazev_noveho" defaultValue={navrhJmena(n)} required maxLength={200} style={pole} />
+                              </label>
+                            </>
+                          )}
+                          <button type="submit" className="ft-tl ft-tl-hlavni ft-tl-male">
+                            {podleIco
+                              ? (n.kontaktId ? `Přiřadit vybrané k „${n.kontaktNazev}“` : 'Založit dodavatele a přiřadit vybrané')
+                              : (n.kontaktId ? `Přiřadit ${faktur(n.pocet)} k „${n.kontaktNazev}“` : `Založit dodavatele a přiřadit ${faktur(n.pocet)}`)}
+                          </button>
+                        </div>
+                      )}
                     </form>
                   ) : null}
                 </li>
@@ -416,7 +435,7 @@ export default async function NavrhySlouceni({
                     <div style={tlumene}>
                       {`${popisSkupiny(s.skupina)} · ${pocet(s.nazvy.length, 'název', 'názvy', 'názvů')} · při potvrzení ${faktur(s.faktur)} · ${denPrijeti(s.potvrzeno_kdy) ?? ''}`}
                       {s.kontakt_zalozen ? ' · dodavatele založilo sloučení' : ''}
-                      {s.oddeleno ? ' · oddělené od navrženého dodavatele' : ''}
+                      {s.oddeleno ? ' · nový dodavatel místo nabízených' : ''}
                     </div>
                   </div>
                   {smi ? (
