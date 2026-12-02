@@ -2259,6 +2259,8 @@ begin
   -- majitele a službu (otázka 172): při založení, oživení a změně toho,
   -- co účet určuje (poskytovatel, klíč účtu, IBAN i odvozený z čísla
   -- účtu, měna). Běžná synchronizace (postup stahování, stav) se neptá.
+  -- ROZHODNOUT (otázka 177): dvojice z doby před migrací spoušť nemění
+  -- ani neodpojí; před db push je vypíše docs/finance-faze0-k4-pred-nasazenim.sql.
   if v_banka and new.oblast = 'banka'
      and (tg_op = 'INSERT' or v_ozilo or v_ucet)
      and app.bankovni_ucet_cte_jine_pripojeni(new.tenant_id, new.id, new.poskytovatel,
