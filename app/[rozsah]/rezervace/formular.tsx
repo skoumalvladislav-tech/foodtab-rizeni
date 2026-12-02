@@ -3,6 +3,7 @@
 import { startTransition, useActionState, useRef, useState } from 'react'
 
 import { noveId } from '@/lib/obrazky'
+import { MAX_MISTO_KONANI_TEXT, MISTA_KONANI, NAZVY_MIST_KONANI, mistoKonaniZ, type MistoKonani } from '@/lib/rezervace-misto-konani'
 import {
   KBELIK_REZERVACI,
   MAX_PRILOH_REZERVACE,
@@ -43,6 +44,9 @@ export type HodnotyFormulare = {
   do: string
   pocet_osob: string
   prostor: string
+  /** Kde se akce koná: pobocka, catering, stanek, jine (lib/rezervace-misto-konani.ts). */
+  misto_konani: string
+  misto_konani_text: string
   menu: string
   zaloha: string
   zaloha_hosta_stav: string
@@ -98,6 +102,9 @@ export default function FormularRezervace({
   tenantId?: string
 }) {
   const [druh, setDruh] = useState<DruhRezervace>(hodnoty.druh)
+  // Místo konání akce (Šéfík 2. 12. 2026: „pobočku, catering, stánek nebo
+  // napsat možnost“). Akce dál patří pobočce — ta ji u cateringu zajišťuje.
+  const [misto, setMisto] = useState<MistoKonani>(mistoKonaniZ(hodnoty.misto_konani))
   const [stav, akce, ceka] = useActionState<StavFormulare, FormData>(ulozitRezervaci, { stav: 'klid' })
   const [dokumenty, setDokumenty] = useState<Dokument[]>([])
   const [chybyDokumentu, setChybyDokumentu] = useState<string[]>([])
@@ -106,6 +113,9 @@ export default function FormularRezervace({
   const dokumentyRef = useRef<Dokument[]>([])
 
   const jeAkce = druh === 'akce'
+  const mimoPobocku = jeAkce && misto !== 'pobocka'
+  // Akce mimo pobočku, ze které se při úpravě dělá rezervace: místo se uložením zruší.
+  const mistoSeZrusi = !jeAkce && id !== null && mistoKonaniZ(hodnoty.misto_konani) !== 'pobocka'
   const sDokumenty = !id && tenantId !== ''
 
   function nastavDokumenty(nove: Dokument[]) {
@@ -215,9 +225,47 @@ export default function FormularRezervace({
             ))}
           </select>
         </label>
+        {jeAkce ? (
+          <label className="ds-field">
+            <span className="ds-field-label">Místo konání</span>
+            <select className="ds-input" name="misto_konani" value={misto} onChange={(e) => setMisto(mistoKonaniZ(e.target.value))}>
+              {MISTA_KONANI.map((m) => (
+                <option key={m} value={m}>
+                  {NAZVY_MIST_KONANI[m]}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : (
+          <>
+            <input type="hidden" name="misto_konani" value="pobocka" />
+            <input type="hidden" name="misto_konani_text" value="" />
+            {mistoSeZrusi ? (
+              <p className="ds-field-hint" role="status" style={{ alignSelf: 'end', margin: 0 }}>
+                Rezervace je vždycky na pobočce — místo konání akce se uložením zruší.
+              </p>
+            ) : null}
+          </>
+        )}
+        {mimoPobocku ? (
+          <label className="ds-field">
+            <span className="ds-field-label">{misto === 'jine' ? 'Kde se akce koná' : 'Kde (nepovinné)'}</span>
+            <input
+              className="ds-input"
+              name="misto_konani_text"
+              defaultValue={hodnoty.misto_konani_text}
+              maxLength={MAX_MISTO_KONANI_TEXT}
+              required={misto === 'jine'}
+              placeholder={misto === 'catering' ? 'Firma, adresa…' : misto === 'stanek' ? 'Trh, festival…' : 'Zámecký sál, zahrada u klienta…'}
+            />
+          </label>
+        ) : jeAkce ? (
+          <input type="hidden" name="misto_konani_text" value="" />
+        ) : null}
         {!id && pobocky.length > 1 ? (
           <label className="ds-field">
-            <span className="ds-field-label">Pobočka</span>
+            {/* Akce mimo pobočku dál patří pobočce: kdo ji vidí, komu jde upozornění, čí kuchyně ji chystá. */}
+            <span className="ds-field-label">{mimoPobocku ? 'Zajišťuje pobočka' : 'Pobočka'}</span>
             <select className="ds-input" name="pobocka" defaultValue={pobocka} required>
               {pobocky.map((p) => (
                 <option key={p.id} value={p.id}>
@@ -242,7 +290,7 @@ export default function FormularRezervace({
                 name="typ_akce"
                 defaultValue={hodnoty.typ_akce}
                 maxLength={80}
-                placeholder="Svatba, narozeniny, catering…"
+                placeholder="Svatba, narozeniny, firemní večírek…"
               />
             </label>
           </>

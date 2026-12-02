@@ -2,6 +2,7 @@ import 'server-only'
 
 import { denVPasmu } from '@/lib/cas'
 import { provozniDen } from '@/lib/provozni-den'
+import { mistoKonaniZ, type MistoKonani } from '@/lib/rezervace-misto-konani'
 import { KBELIK_REZERVACI, dokumentyRezervace, type DokumentRezervace } from '@/lib/rezervace-prilohy'
 import type { PoznamkaDneKTisku, PoznamkaKTisku, RezervaceKTisku } from '@/lib/rezervace-tisk'
 import { precistZmenu, type ZmenaVeZdroji } from '@/lib/rezervace-zmena-zdroje'
@@ -35,33 +36,61 @@ const SLOUPCE_ZDROJE = {
   detail: ', misto_zdroje, cislo_zdroje, prani_zdroje, prostor_ze_zdroje',
 } as const
 
-type RadekDb = Omit<RezervaceRadek, 'zona' | 'misto_zdroje' | 'prani_zdroje' | 'prostor_ze_zdroje'> & {
+/**
+ * Místo konání akce (migrace 20261206100000) — novější než sloupce zdroje,
+ * a stejně tak se může stát, že kód přijde dřív než db push. Pak se dotaz
+ * zopakuje bez nich a akce se ukáže jako dřív (na pobočce); stoly ze
+ * zdroje přitom zůstanou (`sloupciZdroje` ubírá od nejnovějších).
+ */
+const SLOUPCE_MISTA = ', misto_konani, misto_konani_text'
+
+type RadekDb = Omit<
+  RezervaceRadek,
+  'zona' | 'misto_zdroje' | 'prani_zdroje' | 'prostor_ze_zdroje' | 'misto_konani' | 'misto_konani_text'
+> & {
   misto_zdroje?: unknown
   prani_zdroje?: unknown
   prostor_ze_zdroje?: unknown
+  misto_konani?: unknown
+  misto_konani_text?: unknown
 }
 
 function sZonou<T extends RadekDb>(
   radky: T[],
   pobocky: PobockaRezervaci[],
-): (T & { zona: string; misto_zdroje: string; prani_zdroje: string; prostor_ze_zdroje: boolean | null })[] {
+): (T & {
+  zona: string
+  misto_zdroje: string
+  prani_zdroje: string
+  prostor_ze_zdroje: boolean | null
+  misto_konani: MistoKonani
+  misto_konani_text: string
+})[] {
   const zony = new Map(pobocky.map((p) => [p.id, p.zona]))
   return radky.map((r) => ({
     ...r,
     misto_zdroje: typeof r.misto_zdroje === 'string' ? r.misto_zdroje : '',
     prani_zdroje: typeof r.prani_zdroje === 'string' ? r.prani_zdroje : '',
     prostor_ze_zdroje: typeof r.prostor_ze_zdroje === 'boolean' ? r.prostor_ze_zdroje : null,
+    misto_konani: mistoKonaniZ(r.misto_konani),
+    misto_konani_text: typeof r.misto_konani_text === 'string' ? r.misto_konani_text : '',
     zona: zony.get(r.branch_id) ?? 'Europe/Prague',
   }))
 }
 
-/** Dotaz se sloupci zdroje; nezná-li je databáze ještě, znovu bez nich. Jiná chyba se vrátí beze změny. */
+/**
+ * Dotaz se sloupci zdroje a místem konání; nezná-li databáze místo konání
+ * ještě, znovu bez něj, a nezná-li ani sloupce zdroje, bez nich. Jiná
+ * chyba se vrátí beze změny.
+ */
 async function sloupciZdroje<T, E extends { message: string; code?: string } | null>(
   navic: string,
   dotaz: (navic: string) => PromiseLike<{ data: T; error: E }>,
 ): Promise<{ data: T; error: E }> {
-  const prvni = await dotaz(navic)
-  return sloupecNeexistuje(prvni.error) ? dotaz('') : prvni
+  const prvni = await dotaz(`${navic}${SLOUPCE_MISTA}`)
+  if (!sloupecNeexistuje(prvni.error)) return prvni
+  const druhy = await dotaz(navic)
+  return sloupecNeexistuje(druhy.error) ? dotaz('') : druhy
 }
 
 /** Dnešní provozní den první pobočky; když ho databáze nedá, kalendářní den v jejím pásmu. */

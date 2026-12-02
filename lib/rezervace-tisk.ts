@@ -8,7 +8,8 @@
  * `zkusPristupRezervacim`, sem už přijdou hotové).
  *
  * U každé položky: datum a čas, název, počet hostů, stůl nebo prostor
- * (týmž `mistoKratce` jako kalendář a ranní souhrn), kontaktní osoba
+ * (týmž `mistoKratce` jako kalendář a ranní souhrn; u akce mimo pobočku
+ * před ním místo konání, `popisMistaKonani`), kontaktní osoba
  * a poznámka. Telefon jen tam, kde ho stránka načetla — tedy jen na
  * pobočkách s `rezervace.manage`, stejně jako detail rezervace.
  *
@@ -19,6 +20,7 @@
 import { hodinaVPasmu } from './cas.ts'
 import { denDlouze, hosteText, nazevMesice, nazevTydne, pondeli, pridatDny, souhrnDne, type Pohled, type SouhrnDne } from './rezervace-kalendar.ts'
 import { mistoKratce, type MistoRadku } from './rezervace-misto.ts'
+import { popisMistaKonani, type MistoKonaniRadku } from './rezervace-misto-konani.ts'
 import { obdobiPohledu } from './rezervace-pobocky.ts'
 import { NAZVY_DRUHU, NAZVY_STAVU, adresaPod, jePlatneDatum, pocitaSeDoHostu, type DruhRezervace, type StavRezervace } from './rezervace-typy.ts'
 import { DNU_V_ROZPISU } from './rozpis-konstanty.ts'
@@ -193,7 +195,8 @@ export type PoznamkaKTisku = { nadpis: string; obsah: string; vytvoreno_kdy: str
 export type PoznamkaDneKTisku = PoznamkaKTisku & { branch_id: string; den: string }
 
 /** Řádek rezervace tak, jak ho načte stránka tisku (app/[rozsah]/rezervace/data.ts, `nacistTisk`). */
-export type RezervaceKTisku = MistoRadku & {
+export type RezervaceKTisku = MistoRadku &
+  MistoKonaniRadku & {
   id: string
   branch_id: string
   den: string
@@ -222,7 +225,7 @@ export type PolozkaTisku = {
   popis: string
   /** Počet hostů číslem; „—“ = neuvedeno. */
   hoste: string
-  /** Stůl nebo prostor; `''` = data ho nemají. */
+  /** Místo konání akce mimo pobočku („Catering: Firma ABC“), pak stůl nebo prostor; `''` = data ho nemají. */
   misto: string
   kontakt: string
   /** `''` = neznámý, nebo ho člověk vidět nesmí (stránka ho nenačetla). */
@@ -314,7 +317,7 @@ export function polozkaTisku(r: RezervaceKTisku, telefon: string): PolozkaTisku 
     nazev,
     popis,
     hoste: r.pocet_osob === null ? '—' : String(r.pocet_osob),
-    misto: mistoKratce(r).join(' · '),
+    misto: [popisMistaKonani(r), ...mistoKratce(r)].filter(Boolean).join(' · '),
     kontakt: r.jmeno_hosta.trim(),
     telefon: telefon.trim(),
     poznamky,

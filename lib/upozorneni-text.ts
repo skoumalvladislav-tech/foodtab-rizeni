@@ -28,6 +28,7 @@
 
 import { koruny } from './mzdy.ts'
 import { mistoKratce } from './rezervace-misto.ts'
+import { popisMistaKonani } from './rezervace-misto-konani.ts'
 import { souhrnText } from './rezervace-pobocky.ts'
 import { zkratkyPobocek } from './rozpis-desktop.ts'
 import { poznamkaMesice } from './zalohy-mesic.ts'
@@ -44,6 +45,10 @@ export type AkceSouhrnu = {
   stoly?: string
   prani?: string
   prostor_ze_zdroje?: boolean
+  // Místo konání akce mimo pobočku (catering, stanek, jine) a upřesnění —
+  // migrace 20261206100000. U akce na pobočce klíč v těle není.
+  misto_konani?: string
+  misto_konani_text?: string
 }
 
 /** Jedna pobočka v ranním souhrnu — holá čísla, věta se skládá tady. */
@@ -131,6 +136,11 @@ export type TeloUpozorneni = {
   cas?: string
   osob?: number
   co_se_zmenilo?: string[]
+  // Akce mimo pobočku (20261206100000): catering, stanek, jine + upřesnění.
+  // U akce na pobočce a u rezervace klíč v těle není. Do nadpisu (push)
+  // nejde — upřesnění bývá jméno firmy objednatele; jen do věty pod ním.
+  misto_konani?: string
+  misto_konani_text?: string
   // integrace.vypadek / integrace.obnoveno (20261108100000) — id napojení,
   // oblast a poskytovatel z registru; pobocka, pobocka_slug a duvod (jen
   // u výpadku, `posledni_chyba`) sdílí pole výš.
@@ -436,6 +446,7 @@ const CO_SE_ZMENILO: Record<string, string> = {
   cas: 'čas',
   osob: 'počet osob',
   prostor: 'prostor',
+  misto: 'místo konání',
   menu: 'menu',
   nazev: 'název',
   stav: 'stav',
@@ -455,6 +466,7 @@ const ZMENA_DRUHU: Record<string, string> = {
  * klepne na detail.
  *
  *   akce               „Firemní večírek“
+ *   akce mimo pobočku  „Firemní večírek · Catering: Firma ABC“
  *   akce.zmenena       „Firemní večírek. Změna: den a počet osob.“
  *                      (ne „Změnil se …“ — „změnil se menu“ by byla chyba)
  *   rezervace.zmenena  „Změna: z rezervace je akce.“
@@ -469,9 +481,11 @@ export function popisRezervace(druh: string, telo: TeloUpozorneni): string {
   if (!druh.startsWith('akce.')) return ''
 
   const nazev = telo.nazev?.trim() ? telo.nazev.trim() : ''
-  if (druh !== 'akce.zmenena') return nazev
+  const misto = popisMistaKonani({ druh: 'akce', misto_konani: telo.misto_konani, misto_konani_text: telo.misto_konani_text })
+  const hlava = [nazev, misto].filter(Boolean).join(' · ')
+  if (druh !== 'akce.zmenena') return hlava
 
-  return [nazev ? `${nazev}.` : '', coSeZmenilo(druh, telo)].filter(Boolean).join(' ')
+  return [hlava ? `${hlava}.` : '', coSeZmenilo(druh, telo)].filter(Boolean).join(' ')
 }
 
 /** „Změna: den a počet osob.“ — neznámá změna se vynechá, nic se nevymýšlí. */
@@ -650,6 +664,12 @@ export function popisSouhrnuDne(telo: TeloUpozorneni): RadekSouhrnuDne[] {
       [
         [a.cas, a.nazev?.trim() || 'Akce'].filter(Boolean).join(' '),
         pocetZTela(a.osob) > 0 ? `${pocetZTela(a.osob)} os.` : null,
+        // Akce mimo pobočku (20261206100000) — týmž popisem jako kalendář a tisk.
+        popisMistaKonani({
+          druh: 'akce',
+          misto_konani: typeof a.misto_konani === 'string' ? a.misto_konani : null,
+          misto_konani_text: typeof a.misto_konani_text === 'string' ? a.misto_konani_text : null,
+        }) || null,
         // Stejně jako kalendář (lib/rezervace-misto.ts): u akce z Choice
         // stoly, ne přání hosta, které se do prostoru doplnilo kdysi
         // (kontrola kódu 4. 11., 4. kolo).

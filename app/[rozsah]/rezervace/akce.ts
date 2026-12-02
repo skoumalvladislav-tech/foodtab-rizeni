@@ -17,6 +17,7 @@ import { POSKYTOVATEL_PRIJMU, slozitKlicRezervaci } from '@/lib/rezervace-prijem
 import { poskytovatelSouboru, systemyKPriprave } from '@/lib/rezervace-poskytovatele'
 import { KBELIK_REZERVACI, MAX_BAJTU, MAX_PRILOH_REZERVACE, jeTypPriloh } from '@/lib/rezervace-prilohy'
 import { STAVY, bezpecnaZpatky, hlaskaZDatabaze, jePlatneDatum, precistFormular, zkontrolovatPoznamku } from '@/lib/rezervace-typy'
+import { sloupecNeexistuje } from '@/lib/supabase/dotaz'
 import { getServerSupabase } from '@/lib/supabase/server'
 
 import {
@@ -97,6 +98,19 @@ export async function ulozitRezervaci(_predchozi: StavFormulare, formData: FormD
 
   const formular = precistFormular((k) => formData.get(k) as string | null, { jenFoodtab })
   if (formular.stav === 'chyba') return { stav: 'chyba', chyby: formular.chyby }
+
+  // Místo konání mimo pobočku jen s databází, která ho zná (20261206100000).
+  // Stará `rezervace_ulozit` by neznámé klíče tiše zahodila a catering by se
+  // uložil jako akce na pobočce. Na pobočce (výchozí) se neptá — nic se neztratí.
+  if (formular.udaje.misto_konani && formular.udaje.misto_konani !== 'pobocka') {
+    const { error: chybaMista } = await supabase.from('rezervace').select('misto_konani').limit(1)
+    if (sloupecNeexistuje(chybaMista)) {
+      return {
+        stav: 'chyba',
+        chyby: ['Místo konání (catering, stánek, jinde) půjde uložit po aktualizaci databáze. Zatím zvolte „Na pobočce“ a místo napište do poznámky.'],
+      }
+    }
+  }
 
   // Dokumenty nahrané z formuláře nové rezervace (jen cesty — soubory už
   // jsou v úložišti). Nesmysl se zahodí tady; o pravdě rozhodne databáze.

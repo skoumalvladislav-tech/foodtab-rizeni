@@ -18,6 +18,7 @@ import {
   type SouhrnDne,
 } from '@/lib/rezervace-kalendar'
 import { mistoKratce, prostorZeZdroje } from '@/lib/rezervace-misto'
+import { druhMistaKratce, mistoKonaniVDetailu, popisMistaKonani } from '@/lib/rezervace-misto-konani'
 import { poPobockach, souhrnText, type PobockaKalendare } from '@/lib/rezervace-pobocky'
 import { adresaPrilohy, otevritVProhlizeci, rozdelitNazev, velikostText, jeObrazek, type DokumentRezervace } from '@/lib/rezervace-prilohy'
 import { adresaTisku, obdobiTiskuZPohledu } from '@/lib/rezervace-tisk'
@@ -75,6 +76,13 @@ export type RezervaceRadek = {
    * db push) — `prostorZeZdroje` pak rozhodne podle shody s přáním.
    */
   prostor_ze_zdroje?: boolean | null
+  /**
+   * Kde se AKCE koná (migrace 20261206100000): `pobocka`, `catering`,
+   * `stanek`, `jine`. Chybí = databáze před db push → na pobočce.
+   */
+  misto_konani?: string
+  /** Upřesnění místa konání („Zámek Bechyně“); `''` = žádné. */
+  misto_konani_text?: string
   /** Pásmo pobočky rezervace — časy se ukazují v něm (lib/cas.ts). */
   zona: string
 }
@@ -371,7 +379,8 @@ export type DenTydne = {
 }
 
 function PolozkaTydne({ rozsah, r, zpet }: { rozsah: string; r: RezervaceSDokumenty; zpet: string }) {
-  const misto = mistoKratce(r).join(' · ')
+  // Místo konání akce (catering, stánek, jinde) první, pak stůl nebo prostor.
+  const misto = [popisMistaKonani(r), ...mistoKratce(r)].filter(Boolean).join(' · ')
   return (
     <div className="ds-rez-polozka" data-druh={r.druh} data-neplati={pocitaSeDoHostu(r.stav) ? undefined : ''}>
       <Link href={`/${rozsah}/rezervace/${r.id}`} className="ds-rez-polozka-odkaz">
@@ -568,12 +577,14 @@ export function MesicKalendar({
                         key={r.id}
                         className="ds-rez-bunka-radek"
                         data-druh={r.druh}
-                        title={`${p.nazev} · ${hodinaVPasmu(r.zacatek, r.zona)} ${titulek(r)}${r.pocet_osob !== null ? ` · ${osobyText(r.pocet_osob)}` : ''}${r.dokumenty.length > 0 ? ` · ${pocet(r.dokumenty.length, 'dokument', 'dokumenty', 'dokumentů')}` : ''}`}
+                        title={`${p.nazev} · ${hodinaVPasmu(r.zacatek, r.zona)} ${titulek(r)}${popisMistaKonani(r) ? ` · ${popisMistaKonani(r)}` : ''}${r.pocet_osob !== null ? ` · ${osobyText(r.pocet_osob)}` : ''}${r.dokumenty.length > 0 ? ` · ${pocet(r.dokumenty.length, 'dokument', 'dokumenty', 'dokumentů')}` : ''}`}
                       >
                         <ZnackaPobocky pobocka={p} />
                         {r.druh === 'akce' ? <Ikona klic="praporek" /> : null}
                         <span className="ds-rez-bunka-text">
                           {hodinaVPasmu(r.zacatek, r.zona)} {titulek(r)}
+                          {/* Druh místa i v úzké buňce (celý popis je v title a v dni). */}
+                          {druhMistaKratce(r) ? ` · ${druhMistaKratce(r)}` : null}
                         </span>
                         {/* Jen značka: celá buňka je odkaz na den a odkaz v odkazu
                             HTML nedovolí. Dokument se otevře v dni nebo v týdnu. */}
@@ -637,6 +648,7 @@ export function SeznamRezervaci({
               <p className="ds-rez-meta">
                 {[
                   osobyText(r.pocet_osob),
+                  popisMistaKonani(r) || null,
                   ...mistoKratce(r),
                   r.druh === 'akce' ? r.typ_akce || 'Akce' : null,
                   r.druh === 'akce' && r.jmeno_hosta && r.nazev ? `objednal ${r.jmeno_hosta}` : null,
@@ -647,6 +659,7 @@ export function SeznamRezervaci({
             </span>
             <span className="ds-rez-stitky">
               {r.druh === 'akce' ? <Badge tone="vino">{NAZVY_DRUHU.akce}</Badge> : null}
+              {druhMistaKratce(r) ? <Badge tone="accent">{druhMistaKratce(r)}</Badge> : null}
               <StitekStavu stav={r.stav} />
               {r.zdroj !== 'rucne' ? <Badge>{r.zdroj === 'csv' ? 'ze souboru' : 'ze systému'}</Badge> : null}
             </span>
@@ -709,6 +722,8 @@ export function UdajeRezervace({
         <>
           <dt>Typ akce</dt>
           <dd>{r.typ_akce || '—'}</dd>
+          <dt>Místo konání</dt>
+          <dd>{mistoKonaniVDetailu(r, nazevPobocky)}</dd>
         </>
       ) : null}
       <dt>Stůl / prostor</dt>
@@ -725,7 +740,8 @@ export function UdajeRezervace({
           <dd>{stoly}</dd>
         </>
       ) : null}
-      <dt>Pobočka</dt>
+      {/* U akce mimo pobočku je pobočka ta, která ji zajišťuje (kuchyně, lidé, práva). */}
+      <dt>{popisMistaKonani(r) ? 'Zajišťuje pobočka' : 'Pobočka'}</dt>
       <dd>{nazevPobocky}</dd>
       <dt>Záloha od hosta</dt>
       <dd>{zalohaText}</dd>

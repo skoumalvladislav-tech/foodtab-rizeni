@@ -12,6 +12,7 @@
  */
 
 import type { StavRezervace } from './reservation-provider-contract.ts'
+import { precistMistoKonani } from './rezervace-misto-konani.ts'
 
 export type { StavRezervace }
 
@@ -75,8 +76,21 @@ export function pocitaSeDoHostu(stav: StavRezervace): boolean {
  */
 export const UDAJE_ZDROJE = ['stav', 'datum', 'od', 'do', 'pocet_osob', 'jmeno_hosta', 'telefon', 'email'] as const
 
-/** Údaje, které patří Foodtabu i u importované rezervace. */
-export const UDAJE_FOODTABU = ['druh', 'nazev', 'typ_akce', 'prostor', 'menu', 'zaloha_hosta_haleru', 'zaloha_hosta_stav'] as const
+/**
+ * Údaje, které patří Foodtabu i u importované rezervace. Místo konání akce
+ * (20261206100000) taky — z rezervace ze systému může obsluha udělat akci.
+ */
+export const UDAJE_FOODTABU = [
+  'druh',
+  'nazev',
+  'typ_akce',
+  'prostor',
+  'menu',
+  'zaloha_hosta_haleru',
+  'zaloha_hosta_stav',
+  'misto_konani',
+  'misto_konani_text',
+] as const
 
 export type KlicUdaje = (typeof UDAJE_ZDROJE)[number] | (typeof UDAJE_FOODTABU)[number]
 
@@ -145,6 +159,13 @@ export function precistFormular(
   const typAkce = text('typ_akce')
   if (typAkce.length > MAX_TYP_AKCE) chyby.push(`Typ akce je delší než ${MAX_TYP_AKCE} znaků.`)
   udaje.typ_akce = typAkce
+
+  // Místo konání: u akce z formuláře, u rezervace vždycky pobočka (pole
+  // se jí nenabízí a databáze by jinou hodnotu stejně vrátila na pobočku).
+  const misto = precistMistoKonani(druh, text('misto_konani'), text('misto_konani_text'))
+  chyby.push(...misto.chyby)
+  udaje.misto_konani = misto.misto_konani
+  udaje.misto_konani_text = misto.misto_konani_text
 
   const prostor = text('prostor')
   if (prostor.length > MAX_PROSTOR) chyby.push(`Stůl nebo prostor je delší než ${MAX_PROSTOR} znaků.`)
