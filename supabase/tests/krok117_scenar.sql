@@ -163,7 +163,8 @@ select set_config('test.user_id', '', false);
 --   Klára  — jen Faktury čtení.
 -- Firma B (cizí, Faktury otevřené): Bohdan — majitel.
 -- Firma C (Faktury otevřené, BEZ IČO firmy): Cyril — majitel.
--- Firma D (Faktury otevřené, pak vrácení převodu): Cyril — majitel.
+-- Firma D (Faktury otevřené, IČO firmy 11111119 jen v testu, pak vrácení
+--   převodu): Cyril — majitel.
 -- Platná IČO dodavatelů jen v testu: 12345679, 22222227, 33333335,
 -- 44444443, 55555551, 66666660, 77777778, 88888886, 99999994.
 -- =====================================================================
@@ -198,6 +199,7 @@ values (:'firma', 'finance'), (:'firma_b', 'finance'), (:'firma_c', 'finance'), 
 on conflict (tenant_id, module_key) do nothing;
 update public.tenants set ico = '21249946' where id = :'firma';
 update public.tenants set ico = null where id = :'firma_c';
+update public.tenants set ico = '11111119' where id = :'firma_d';
 insert into public.faktury_prevod (tenant_id, stav, zdroj, dokonceno_kdy) values
   (:'firma',   'dokonceno', 'krok117.test', now()),
   (:'firma_b', 'dokonceno', 'krok117.test', now()),
@@ -504,6 +506,13 @@ select pg_temp.check('dvě různá použitelná IČO se stejným názvem, čísl
   pg_temp.dup(:'dv2') = '-|false|-|-');
 select pg_temp.check('IČO firmy omylem na jednom dokladu, skutečné IČO na druhém, stejný název: možná duplicita — naměřeno: ' || pg_temp.dup(:'om2'),
   pg_temp.dup(:'om2') = 'mozna|true|' || :'om1' || '|udaje');
+-- Ve firmě A je IČO firmy zároveň sporné (pod ním víc názvů, 2d), takže
+-- om1 by vyřadila i pojistka sporného IČO. Firma D má pod svým IČO jediný
+-- název — tady o výsledku rozhoduje jen to, že se IČO firmy nebere.
+select pg_temp.faktura(:'firma_d', 'K117 Omega Vinotéka', '11111119', 'OD-1', 6400) as od1 \gset
+select pg_temp.faktura(:'firma_d', 'K117 Omega Vinotéka', '88888886', 'OD-1', 6400) as od2 \gset
+select pg_temp.check('IČO firmy, které sporné není, na jednom dokladu, skutečné IČO na druhém: možná duplicita — naměřeno: ' || pg_temp.dup(:'od2'),
+  pg_temp.dup(:'od2') = 'mozna|true|' || :'od1' || '|udaje');
 
 -- 2j. Souběh: vložení drží do konce transakce zámek na otisk souboru
 -- a na číslo faktury ve firmě (druhé souběžné vložení počká a originál
