@@ -562,6 +562,8 @@ export type ExterniUcetKb = {
   nazev_uctu?: string
   ucty?: { account_id: string; iban: string; mena: string; nazev: string }[]
   souhlas_do?: string
+  /** Kdo souhlas v bance dal (id uživatele) — zapisuje jen server při návratu z banky (lib/banka/strana-pripojeni.ts). */
+  souhlas_dal?: string
   historie_od?: string
   /** Náhodné id rozjetého pokusu o připojení — kontroluje se proti `state` z návratu z KB. */
   pokus?: string

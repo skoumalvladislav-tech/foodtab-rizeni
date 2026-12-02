@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from 'next/server'
 
 import { klientUlohy } from '@/lib/supabase/uloha'
 import { overitPodpisWebhookuSaltEdge } from '@/lib/integrace-saltedge'
+import { zpracovatCallbackSaltEdge, type CallbackSaltEdge, type KlientSluzby } from '@/lib/banka/strana-pripojeni'
 
 /**
  * Webhook Salt Edge Partners API — AUTORITATIVNÍ zdroj stavu připojení.
@@ -14,7 +15,12 @@ import { overitPodpisWebhookuSaltEdge } from '@/lib/integrace-saltedge'
  * webhooků").
  *
  * Běží BEZ přihlášeného uživatele (`klientUlohy`, service_role) —
- * stejný důvod jako `app/api/uloha/*`.
+ * stejný důvod jako `app/api/uloha/*`. Spoušť bankovní strany
+ * (migrace 20261122100000, 14d) službu nehlídá, proto co se zapíše,
+ * rozhoduje `zpracovatCallbackSaltEdge` (lib/banka/strana-pripojeni.ts):
+ * jen obnoví stav připojení, které spojení už zná. Čekajícímu připojení
+ * spojení nepřidělí — ani jedinému čekajícímu připojení firmy (kontrola
+ * 2. 12., otázka 169).
  *
  * `SALTEDGE_WEBHOOK_URL`/`SALTEDGE_WEBHOOK_PUBLIC_KEY` appka čte
  * z prostředí, NEHARDCODUJE ukázkový klíč z dokumentace (viz hlavička
@@ -36,93 +42,20 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     return NextResponse.json({ chyba: 'Neplatný nebo chybějící podpis.' }, { status: 401 })
   }
 
-  let telo: {
-    data?: {
-      connection_id?: string
-      customer_id?: string
-      stage?: string
-      consent_id?: string
-      error_class?: string
-      error_message?: string
-    }
-  }
+  let telo: { data?: CallbackSaltEdge }
   try {
     telo = JSON.parse(syroveTelo)
   } catch {
     return NextResponse.json({ chyba: 'Tělo webhooku není platný JSON.' }, { status: 400 })
   }
 
-  const data = telo.data
-  const connectionId = data?.connection_id
-  const tenantId = data?.customer_id
-  if (!connectionId || !tenantId) {
-    // Appka hlásí 200 (callback je PODEPSANÝ a appka mu věří — jen
-    // appku nezajímá, ne že by appka pochybovala o jeho pravosti),
-    // ať Salt Edge neopakuje stejný typ callbacku donekonečna.
-    return NextResponse.json({ zpracovano: false, duvod: 'callback appku nezajímá (chybí connection_id/customer_id)' })
-  }
-
   const supabase = klientUlohy()
   if (!supabase) return NextResponse.json({ chyba: 'service_role není nastavený.' }, { status: 503 })
 
-  // Spojení, které už čte jiné neodpojené připojení firmy, patří jemu —
-  // Salt Edge posílá callbacky i při každé obnově a opětovném připojení.
-  // Bez téhle kontroly by ho appka přidělila jakémukoli připojení, které
-  // zrovna čeká („Připojuje se…"): kdo smí banku připojit k účtu pobočky,
-  // by si takové připojení založil a bez přístupu do banky by četlo
-  // bankovní účet firmy (krok 4 — schválení plateb oklikou). Výsledek
-  // dotazu se čte: když ho nejde ověřit, nepřiděluje se nic.
-  const { data: znamaSpojeni, error: chybaZnamych } = await supabase
-    .from('integrace_pripojeni')
-    .select('id')
-    .eq('tenant_id', tenantId)
-    .eq('oblast', 'banka')
-    .eq('poskytovatel', 'saltedge')
-    .eq('externi_ucet->>connection_id', connectionId)
-    .is('odpojeno_kdy', null)
-    .limit(1)
-  if (chybaZnamych) return NextResponse.json({ chyba: 'Připojení se nepodařilo ověřit.' }, { status: 503 })
-  if ((znamaSpojeni ?? []).length > 0) {
-    return NextResponse.json({ zpracovano: false, duvod: 'spojení už čte jiné připojení této firmy' })
-  }
-
-  const { data: pripojeni } = await supabase
-    .from('integrace_pripojeni')
-    .select('id, tenant_id')
-    .eq('tenant_id', tenantId)
-    .eq('poskytovatel', 'saltedge')
-    .eq('stav', 'pripojuje_se')
-    .is('odpojeno_kdy', null)
-    .maybeSingle()
-
-  if (!pripojeni) {
-    // Pozdní/zopakovaný callback k připojení, které appka už zpracovala
-    // (nebo nikdy nezačala) — appka to nehlásí jako chybu Salt Edge.
-    return NextResponse.json({ zpracovano: false, duvod: 'žádné odpovídající rozjeté připojení' })
-  }
-
-  if (data.error_class || data.error_message) {
-    await supabase
-      .from('integrace_pripojeni')
-      .update({ stav: 'chyba', posledni_chyba: data.error_message ?? data.error_class ?? 'Salt Edge nahlásil chybu.', posledni_test_kdy: new Date().toISOString(), posledni_test_ok: false })
-      .eq('id', pripojeni.id)
-    return NextResponse.json({ zpracovano: true })
-  }
-
-  if (data.stage === 'finish') {
-    const { data: aktualni } = await supabase.from('integrace_pripojeni').select('externi_ucet').eq('id', pripojeni.id).single()
-    const puvodniExterniUcet = (aktualni?.externi_ucet ?? {}) as Record<string, unknown>
-
-    await supabase
-      .from('integrace_pripojeni')
-      .update({
-        stav: 'pripojeno',
-        externi_ucet: { ...puvodniExterniUcet, connection_id: connectionId, consent_id: data.consent_id ?? null },
-        posledni_test_kdy: new Date().toISOString(),
-        posledni_test_ok: true,
-      })
-      .eq('id', pripojeni.id)
-  }
-
-  return NextResponse.json({ zpracovano: true })
+  // Callback je PODEPSANÝ a appka mu věří — co appku nezajímá, hlásí 200,
+  // ať Salt Edge neopakuje stejný callback donekonečna. Jen porucha
+  // databáze je 503 (Salt Edge pak zkusí znovu).
+  const vysledek = await zpracovatCallbackSaltEdge(supabase as unknown as KlientSluzby, telo?.data)
+  if ('status' in vysledek) return NextResponse.json({ chyba: vysledek.chyba }, { status: vysledek.status })
+  return NextResponse.json(vysledek)
 }

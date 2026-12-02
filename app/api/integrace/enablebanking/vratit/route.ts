@@ -4,7 +4,8 @@ import { getServerSupabase } from '@/lib/supabase/server'
 import { enableBankingProvider, podepsatJwt } from '@/lib/integrace-enablebanking'
 import { ZDROJ_BANKY_API } from '@/lib/banka/konektor'
 import { hlaskaPrvnihoZustatku } from '@/lib/banka/zapis'
-import { hlaskaPripojeniBanky } from '@/lib/schvalovani'
+import { klientUlohy } from '@/lib/supabase/uloha'
+import { vybratBankovniUcet, zapsatSouhlasBanky, type KlientSluzby } from '@/lib/banka/strana-pripojeni'
 
 /**
  * Návrat z Enable Banking po souhlasu PSU (PSD2 redirect).
@@ -18,6 +19,13 @@ import { hlaskaPripojeniBanky } from '@/lib/schvalovani'
  * Appka STAV zjišťuje dotazem u poskytovatele (`dokoncitCallback`
  * → `POST /sessions`), ne z toho, co jen stojí v adrese — ta appce
  * nedokazuje, že souhlas doopravdy proběhl (zadání §2).
+ *
+ * Seznam účtů ze souhlasu a kdo souhlas dal ukládá server jako služba
+ * (`zapsatSouhlasBanky`) a bankovní účet vybere funkce
+ * `vybrat_bankovni_ucet` pod přihlášeným — přímým zápisem ho přihlášený
+ * bez práva udělovat schvalování nevybere (spoušť 14d, migrace
+ * 20261122100000; kontrola 2. 12.). Appka dál bere první účet ze
+ * souhlasu (otázka 170).
  */
 export async function GET(request: NextRequest) {
   const { searchParams } = new URL(request.url)
@@ -32,6 +40,9 @@ export async function GET(request: NextRequest) {
   }
 
   const supabase = await getServerSupabase()
+  // Kdo se z banky vrátil = kdo souhlas v bance dal (souhlas_dal).
+  const { data: prihlaseni } = await supabase.auth.getUser()
+  if (!prihlaseni.user) return cil({ chyba: 'Přihlaste se znovu a připojení dokončete.' })
 
   const { data: pripojeni } = await supabase
     .from('integrace_pripojeni')
@@ -54,29 +65,43 @@ export async function GET(request: NextRequest) {
     return cil({ chyba: vysledek.duvod })
   }
 
+  // ROZHODNOUT: (otázka 170) appka bere první účet ze souhlasu — výběr ze
+  // seznamu jako u KB by šel stejnou funkcí, Enable Banking ho zatím nemá.
   const ucet = vysledek.ucty[0]
-  const puvodniExterniUcet = (pripojeni.externi_ucet ?? {}) as Record<string, unknown>
+  const ted = new Date().toISOString()
+  let duvod: string | null = ucet ? null : 'Enable Banking nevrátil žádný účet — připojte banku znovu a účet v bance vyberte.'
+  let tenantId: string | null = null
 
-  // Zápis se čte: databáze ho může odmítnout (krok 4 — kdo schvaluje
-  // platby jen na vybraných pobočkách, bankovní účet v připojení
-  // nevybírá). Bez kontroly by appka hlásila „připojeno" u připojení,
-  // které žádný účet nemá.
-  const { error: chybaZapisu } = await supabase
-    .from('integrace_pripojeni')
-    .update({
-      stav: 'pripojeno',
-      externi_ucet: { ...puvodniExterniUcet, account_uid: ucet.providerAccountId, iban: ucet.iban },
-      posledni_test_kdy: new Date().toISOString(),
-      posledni_test_ok: true,
+  // 1. Co vrátila banka a kdo souhlas dal — jako služba; vybraný účet tím
+  //    nemění (lib/banka/strana-pripojeni.ts).
+  if (ucet) {
+    const zapis = await zapsatSouhlasBanky(supabase, klientUlohy() as unknown as KlientSluzby | null, pripojeni.id as string, prihlaseni.user.id, {
+      externiUcet: {
+        ...((pripojeni.externi_ucet ?? {}) as Record<string, unknown>),
+        ucty: vysledek.ucty.map((u) => ({ account_uid: u.providerAccountId, iban: u.iban ?? null, mena: u.mena ?? null })),
+      },
+      stav: 'pripojuje_se',
+      posledniChyba: null,
+      posledniTestKdy: ted,
     })
-    .eq('id', pripojeni.id)
-  if (chybaZapisu) {
-    const duvod = hlaskaPripojeniBanky(chybaZapisu) ?? 'Připojení se nepodařilo uložit — zkuste to znovu.'
+    if (zapis.stav === 'chyba') duvod = zapis.duvod
+    else tenantId = zapis.tenantId
+  }
+  // 2. Bankovní účet vybere funkce pod přihlášeným. Odmítnutí (kdo
+  //    schvaluje jen na pobočkách, účet čte jiné připojení) se řekne
+  //    větou a připojení skončí chybou dřív, než se zapíše zůstatek —
+  //    bez kontroly by appka hlásila „připojeno" u připojení bez účtu.
+  if (ucet && tenantId) {
+    const vyber = await vybratBankovniUcet(supabase, tenantId, pripojeni.id as string, ucet.providerAccountId)
+    if (vyber.stav === 'chyba') duvod = vyber.duvod
+  }
+  if (duvod || !ucet) {
+    const chyba = duvod ?? 'Připojení se nepodařilo uložit — zkuste to znovu.'
     await supabase
       .from('integrace_pripojeni')
-      .update({ stav: 'chyba', posledni_chyba: duvod, posledni_test_kdy: new Date().toISOString(), posledni_test_ok: false })
+      .update({ stav: 'chyba', posledni_chyba: chyba, posledni_test_kdy: ted, posledni_test_ok: false })
       .eq('id', pripojeni.id)
-    return cil({ chyba: duvod })
+    return cil({ chyba })
   }
 
   /*

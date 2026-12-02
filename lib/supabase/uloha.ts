@@ -88,6 +88,22 @@ import { funkceNeexistuje } from '@/lib/supabase/dotaz'
  *     a jen řádek firmy, kterou vrátila databáze. Dřív RPC
  *     `integrace_precti_tajemstvi`, které šifru vydalo i do prohlížeče
  *     (migrace 20261119100000).
+ *   * `lib/banka/strana-pripojeni.ts` (`zapsatSouhlasBanky`) z
+ *     `app/api/integrace/kb/vratit` a `app/api/integrace/enablebanking/vratit`
+ *     — co vrátila banka (seznam účtů ze souhlasu, platnost) a kdo souhlas
+ *     v bance dal (`souhlas_dal` = přihlášený, který se z banky vrátil).
+ *     Přihlášený bez práva udělovat schvalování údaje ze souhlasu
+ *     nezapíše (spoušť 14d, migrace 20261122100000). Až když databáze pod
+ *     účtem přihlášeného potvrdí `integrace.manage`
+ *     (`integrace_overit_spravu`), jen řádek firmy, kterou vrátila,
+ *     a NIKDY se tím nemění vybraný bankovní účet ani spojení — ty
+ *     zůstanou, jak jsou, jinak se neuloží nic. Účet pak vybere
+ *     `vybrat_bankovni_ucet` pod přihlášeným (14e).
+ *   * `app/api/integrace/saltedge/webhook` → `zpracovatCallbackSaltEdge`
+ *     (`lib/banka/strana-pripojeni.ts`) — podepsaný callback bez
+ *     přihlášeného; jen obnoví stav připojení, které spojení už zná
+ *     (právě jedno, živé, Salt Edge). Čekajícímu připojení spojení
+ *     nepřiděluje (kontrola 2. 12., otázka 169).
  *   * Jiné platby — `app/[rozsah]/finance/trzby/jine-platby/akce-pos.ts`
  *     a `akce-ai.ts` (a přes ně `lib/pokladna-relace.ts`): otevření relace
  *     pokladny (rozšifrování tokenu), výsledek dohledání v pokladně

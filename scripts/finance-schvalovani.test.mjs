@@ -346,51 +346,9 @@ ok('hlaskaPripojeniBanky: jiný kód, jiná hláška a nic → null',
     sVetou.length === 4 && (banka.match(/hlaskaZalozeniPripojeni\((chybaPripojeni|error)\)/g) ?? []).length === 4,
     `${sVetou.length}`)
 
-  // Bankovní strana připojení (14d, kontrola 1. 12.): účet se vybírá
-  // jednou, z prázdného, a odmítnutí databáze se řekne větou.
-  const se = banka.match(/export async function vybratUcetSaltEdge[\s\S]*?\n\}/)?.[0] ?? ''
-  const iKontrola = se.indexOf('if (externiUcet.account_id) {')
-  const iZapis = se.indexOf('.update({ externi_ucet: { ...externiUcet, account_id: accountId } })')
-  ok('Salt Edge: vybraný účet se znovu nevybírá a odmítnutý zápis se řekne větou',
-    iKontrola >= 0 && iZapis > iKontrola
-    && /const \{ error \} = await supabase\s+\.from\('integrace_pripojeni'\)\s+\.update\(\{ externi_ucet: \{ \.\.\.externiUcet, account_id: accountId \} \}\)/.test(se)
-    && /if \(error\) \{\s+redirect\([^\n]*hlaskaPripojeniBanky\(error\) \?\? 'Výběr účtu se nepodařilo uložit\.'/.test(se),
-    `kontrola na ${iKontrola}, zápis na ${iZapis}`)
-  const kb = banka.match(/export async function vybratUcetKb[\s\S]*?\n\}/)?.[0] ?? ''
-  ok('KB: odmítnutý výběr účtu se řekne větou o schvalování',
-    /if \(error\) redirect\(cestaBanky\(rozsah, \{ chyba: hlaskaPripojeniBanky\(error\) \?\? 'Výběr účtu se nepodařilo uložit\.' \}\)\)/.test(kb))
-}
-{
-  // Webhook Salt Edge běží jako služba (spoušť ho nehlídá): spojení, které
-  // už čte jiné neodpojené připojení firmy, nesmí přidělit čekajícímu.
-  const webhook = bezKomentaru(cist('app/api/integrace/saltedge/webhook/route.ts'))
-  const iZname = webhook.indexOf(".eq('externi_ucet->>connection_id', connectionId)")
-  const iParovani = webhook.indexOf(".eq('stav', 'pripojuje_se')")
-  ok('webhook Salt Edge: spojení, které už čte jiné neodpojené připojení firmy, nepřidělí čekajícímu',
-    iZname >= 0 && iParovani > iZname
-    && /\.eq\('tenant_id', tenantId\)\s+\.eq\('oblast', 'banka'\)\s+\.eq\('poskytovatel', 'saltedge'\)\s+\.eq\('externi_ucet->>connection_id', connectionId\)\s+\.is\('odpojeno_kdy', null\)/.test(webhook)
-    && /if \(chybaZnamych\) return NextResponse\.json\(/.test(webhook)
-    && /if \(\(znamaSpojeni \?\? \[\]\)\.length > 0\) \{\s+return NextResponse\.json\(\{ zpracovano: false/.test(webhook),
-    `ověření na ${iZname}, párování na ${iParovani}`)
-}
-{
-  // Návraty z banky zapisují pod přihlášeným (spoušť 14d je hlídá): zápis
-  // bankovního účtu se čte a odmítnutí se řekne dřív, než appka ohlásí
-  // „připojeno" nebo začne stahovat.
-  const kb = bezKomentaru(cist('app/api/integrace/kb/vratit/route.ts'))
-  const iZapisKb = kb.search(/const \{ error: chybaZapisu \} = await supabase\.from\('integrace_pripojeni'\)\.update\(\{\s+stav: vybrany \? 'pripojeno'/)
-  const iChybaKb = kb.indexOf("if (chybaZapisu) return nahlasit(hlaskaPripojeniBanky(chybaZapisu) ?? 'Připojení se nepodařilo uložit")
-  const iDalKb = Math.min(...[kb.indexOf('if (obsazeny) return cil('), kb.indexOf('await synchronizovatKbPripojeni(')].map((i) => (i < 0 ? Infinity : i)))
-  ok('KB návrat: odmítnutý zápis bankovního účtu se řekne větou dřív, než appka ohlásí připojeno',
-    iZapisKb >= 0 && iChybaKb > iZapisKb && iDalKb > iChybaKb && iDalKb !== Infinity,
-    `zápis na ${iZapisKb}, kontrola na ${iChybaKb}, pokračování na ${iDalKb}`)
-  const eb = bezKomentaru(cist('app/api/integrace/enablebanking/vratit/route.ts'))
-  const iZapisEb = eb.search(/const \{ error: chybaZapisu \} = await supabase\s+\.from\('integrace_pripojeni'\)\s+\.update\(\{\s+stav: 'pripojeno',/)
-  const iChybaEb = eb.search(/if \(chybaZapisu\) \{\s+const duvod = hlaskaPripojeniBanky\(chybaZapisu\) \?\? 'Připojení se nepodařilo uložit[^']*'\s+await supabase\s+\.from\('integrace_pripojeni'\)\s+\.update\(\{ stav: 'chyba', posledni_chyba: duvod,[^\n]*\s+\.eq\('id', pripojeni\.id\)\s+return cil\(\{ chyba: duvod \}\)/)
-  const iDalEb = eb.indexOf("from('bankovni_zustatky')")
-  ok('Enable Banking návrat: odmítnutý zápis bankovního účtu se řekne větou a připojení skončí chybou dřív, než se zapíše zůstatek',
-    iZapisEb >= 0 && iChybaEb > iZapisEb && iDalEb > iChybaEb,
-    `zápis na ${iZapisEb}, kontrola na ${iChybaEb}, zůstatek na ${iDalEb}`)
+  // Bankovní strana připojení (14d, 14e; kontroly 1. a 2. 12.): výběr
+  // účtu, návraty z banky a webhook Salt Edge zkouší
+  // scripts/finance-banka-strana.test.mjs.
 }
 
 // Formulář limitu: předvyplní platné, prázdné pole jen s „Bez limitu“.

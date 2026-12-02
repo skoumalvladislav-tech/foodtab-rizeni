@@ -17,7 +17,7 @@ import { REGISTR_BANK } from '@/lib/banka/konektory'
 import { hlaskaPrvnihoZustatku } from '@/lib/banka/zapis'
 import { precistTajemstviBanky } from '@/lib/banka/tajemstvi'
 import { enableBankingProvider } from '@/lib/integrace-enablebanking'
-import { zahajitPripojeniSaltEdge, odvolatSouhlasSaltEdge } from '@/lib/integrace-saltedge'
+import { zahajitPripojeniSaltEdge, odvolatSouhlasSaltEdge, nactiUctySaltEdge } from '@/lib/integrace-saltedge'
 import { adresaAutorizace, adresaRegistrace, konfiguraceKb, novyKlicSifrovani, type ExterniUcetKb, type TajemstviKb } from '@/lib/kb-adaa'
 import { synchronizovatKbPripojeni } from '@/lib/kb-adaa-sync'
 import { vytvoritStavKb } from '@/lib/kb-adaa-stav'
@@ -27,7 +27,10 @@ import { ucetKbJinde } from '@/lib/kb-adaa-ucty'
 import { hlaskaZalozeniPripojeni } from '@/lib/finance-ucty-pobocek'
 // 42501: kdo schvaluje platby jen na vybraných pobočkách, banku nepřipojí
 // (spoušť trg_schvalovani_cil_pripojeni, krok 4) — vlastní věta.
-import { hlaskaPripojeniBanky } from '@/lib/schvalovani'
+import { hlaskaPripojeniBanky, smiUdelitSchvalovani } from '@/lib/schvalovani'
+// Bankovní účet v připojení vybírá jen funkce vybrat_bankovni_ucet
+// (migrace 14e) — přímý zápis ho bez práva udělovat schvalování odmítne.
+import { hlaskaVyberuUctu, vybratBankovniUcet } from '@/lib/banka/strana-pripojeni'
 
 /**
  * Stejný vzor jako `zakladniAdresa` v nastaveni/lide/akce.ts (pozvánky
@@ -224,10 +227,13 @@ export async function zahajitPripojeniEnableBanking(formData: FormData): Promise
  * potvrzení `stav='pripojeno'` tady nezapisuje návrat z banky
  * (`/api/integrace/saltedge/vratit`, nepodepsaný), zapisuje ho
  * výhradně podepsaný webhook (`/api/integrace/saltedge/webhook`,
- * dokumentace: „správa připojení je asynchronní"). Appka páruje
- * webhook s tímhle připojením přes `tenant_id` (Salt Edge `customer_id`)
- * + `stav='pripojuje_se'`, ne přes id v URL — Salt Edge žádné appčino
- * id v redirectu nezaručuje.
+ * dokumentace: „správa připojení je asynchronní").
+ *
+ * Párování webhooku „`customer_id` + jediné čekající připojení" je od
+ * kontroly 2. 12. vypnuté — nepoznalo, kdo a k čemu spojení v bance
+ * potvrdil, a spojení firmy šlo přidělit připojení pobočky (otázka 169).
+ * Nové připojení Salt Edge by tak viselo „Připojuje se…" navždy, proto
+ * se nezakládá, dokud ho registr nenabízí (SALTEDGE_V1_UKONCENO).
  */
 export async function zahajitPripojeniSaltEdgeAkce(formData: FormData): Promise<void> {
   const rozsah = String(formData.get('rozsah') ?? '')
@@ -238,6 +244,11 @@ export async function zahajitPripojeniSaltEdgeAkce(formData: FormData): Promise<
   const [providerCode, nazevBanky] = String(formData.get('provider') ?? '').split('::')
 
   const { supabase, tenantId } = await pripravit(rozsah)
+
+  // Akce jde zavolat i bez formuláře na stránce — nabídku hlídá i tady.
+  if (!REGISTR_BANK.najit('saltedge')?.nabizetPripojeni()) {
+    redirect(`/${rozsah}/finance/integrace/banka?chyba=${encodeURIComponent('Salt Edge se nově nepřipojuje — připojte banku přímo (Fio, Komerční banka) nebo přes Enable Banking.')}`)
+  }
 
   if (!platebniUcetId || !providerCode) {
     redirect(`/${rozsah}/finance/integrace/banka?chyba=${encodeURIComponent('Vyberte platební účet a banku.')}`)
@@ -283,11 +294,13 @@ export async function zahajitPripojeniSaltEdgeAkce(formData: FormData): Promise<
  * výběr zdrojů"). `account_id` appka doplní do `externi_ucet`, teprve
  * od té chvíle ví synchronizační job, který konkrétní účet stahovat.
  *
- * Vybírá se jednou, z prázdného (stejně jako u KB): vybraný bankovní
- * účet změní jen majitel nebo kdo schvaluje platby bez limitu za celou
- * firmu — jinak by připojení účtu pobočky šlo přepnout na bankovní účet
- * firmy (spoušť trg_schvalovani_cil_pripojeni, krok 4). Výsledek zápisu
- * se čte, odmítnutí se řekne větou.
+ * Vybírá jen majitel nebo kdo schvaluje platby bez limitu za celou
+ * firmu (`smiUdelitSchvalovani`), jednou, z prázdného, a jen účet ze
+ * seznamu, který Salt Edge živě vrátí pro spojení připojení. Salt Edge
+ * nezaznamenává, kdo souhlas v bance dal (webhook přichází bez
+ * přihlášeného), takže výběr „za toho, kdo souhlas dal" jako u KB tu
+ * nejde (otázka 170). Přímý zápis ostatních odmítne databáze (spoušť
+ * trg_schvalovani_cil_pripojeni, krok 4); výsledek zápisu se čte.
  */
 export async function vybratUcetSaltEdge(formData: FormData): Promise<void> {
   const rozsah = String(formData.get('rozsah') ?? '')
@@ -296,12 +309,21 @@ export async function vybratUcetSaltEdge(formData: FormData): Promise<void> {
 
   const { supabase, tenantId } = await pripravit(rozsah)
 
+  // ROZHODNOUT: (otázka 170) účet Salt Edge vybírá jen ten, kdo smí
+  // udělovat schvalování — správce integrací bez něj ho nevybere.
+  if (!(await smiUdelitSchvalovani(supabase, tenantId))) {
+    redirect(`/${rozsah}/finance/integrace/banka?chyba=${encodeURIComponent('Účet ze Salt Edge vybere majitel nebo ten, kdo má právo „Schvalovat nákupy a platby" bez limitu a za celou firmu.')}`)
+  }
+
   const { data: pripojeni } = await supabase
     .from('integrace_pripojeni')
     .select('externi_ucet')
     .eq('id', id)
     .eq('tenant_id', tenantId)
+    .eq('oblast', 'banka')
+    .eq('poskytovatel', 'saltedge')
     .eq('stav', 'pripojeno')
+    .is('odpojeno_kdy', null)
     .maybeSingle()
 
   if (!pripojeni || !accountId) {
@@ -311,13 +333,23 @@ export async function vybratUcetSaltEdge(formData: FormData): Promise<void> {
   if (externiUcet.account_id) {
     redirect(`/${rozsah}/finance/integrace/banka?chyba=${encodeURIComponent('Účet ze Salt Edge už je u tohoto připojení vybraný — jiný vyberete, když připojení odpojíte a připojíte znovu.')}`)
   }
+  const connectionId = typeof externiUcet.connection_id === 'string' ? externiUcet.connection_id : ''
+  if (!connectionId) {
+    redirect(`/${rozsah}/finance/integrace/banka?chyba=${encodeURIComponent('Spojení se Salt Edge zatím nedorazilo — účet půjde vybrat potom.')}`)
+  }
+  // Jen účet, který Salt Edge pro tohle spojení opravdu vrátí.
+  const seznam = await nactiUctySaltEdge(connectionId)
+  if (seznam.stav === 'chyba') redirect(`/${rozsah}/finance/integrace/banka?chyba=${encodeURIComponent(seznam.duvod)}`)
+  if (!seznam.ucty.some((u) => u.providerAccountId === accountId)) {
+    redirect(`/${rozsah}/finance/integrace/banka?chyba=${encodeURIComponent('Vyberte účet ze seznamu, který vrátil Salt Edge.')}`)
+  }
 
   const { error } = await supabase
     .from('integrace_pripojeni')
     .update({ externi_ucet: { ...externiUcet, account_id: accountId } })
     .eq('id', id)
   if (error) {
-    redirect(`/${rozsah}/finance/integrace/banka?chyba=${encodeURIComponent(hlaskaPripojeniBanky(error) ?? 'Výběr účtu se nepodařilo uložit.')}`)
+    redirect(`/${rozsah}/finance/integrace/banka?chyba=${encodeURIComponent(hlaskaVyberuUctu(error))}`)
   }
 
   revalidatePath(`/${rozsah}/finance/integrace/banka`)
@@ -578,7 +610,14 @@ export async function obnovitSouhlasKb(formData: FormData): Promise<void> {
   redirect(adresaAutorizace(konf, { clientId: udaje.client_id, navratUri, state: vytvoritStavKb(pripojeni.id as string, rozsah, 'souhlas') }))
 }
 
-/** Klient v KB vybral víc účtů — člověk určí, který patří k platebnímu účtu připojení. */
+/**
+ * Klient v KB vybral víc účtů — člověk určí, který patří k platebnímu
+ * účtu připojení. Vybírá funkce `vybrat_bankovni_ucet` (migrace 14e):
+ * jen ten, kdo připojení sám potvrdil v bance, nebo majitel či kdo
+ * schvaluje bez limitu za celou firmu; jen účet ze seznamu banky
+ * a nečtený jiným živým připojením. Kontroly tady jsou jen pro hezčí
+ * větu — rozhoduje databáze (kontrola 2. 12., nález 2).
+ */
 export async function vybratUcetKb(formData: FormData): Promise<void> {
   const rozsah = String(formData.get('rozsah') ?? '')
   const id = String(formData.get('id') ?? '')
@@ -603,17 +642,10 @@ export async function vybratUcetKb(formData: FormData): Promise<void> {
   const obsazeny = await ucetKbJinde(supabase, tenantId, pripojeni.id as string, vybrany)
   if (obsazeny) redirect(cestaBanky(rozsah, { chyba: obsazeny }))
 
-  const { error } = await supabase
-    .from('integrace_pripojeni')
-    .update({
-      stav: 'pripojeno',
-      posledni_chyba: null,
-      externi_ucet: { ...ucet, account_id: vybrany.account_id, iban: vybrany.iban, mena: vybrany.mena, nazev_uctu: vybrany.nazev, stazeno_do: undefined } satisfies ExterniUcetKb,
-    })
-    .eq('id', pripojeni.id)
-  // Kdo schvaluje platby jen na vybraných pobočkách, bankovní účet
-  // nevybírá (spoušť trg_schvalovani_cil_pripojeni, krok 4) — vlastní věta.
-  if (error) redirect(cestaBanky(rozsah, { chyba: hlaskaPripojeniBanky(error) ?? 'Výběr účtu se nepodařilo uložit.' }))
+  // Odmítnutí databáze (souhlas dal někdo jiný, schvaluje jen na
+  // pobočkách, účet čte jiné připojení) se řekne větou.
+  const vyber = await vybratBankovniUcet(supabase, tenantId, pripojeni.id as string, vybrany.account_id)
+  if (vyber.stav === 'chyba') redirect(cestaBanky(rozsah, { chyba: vyber.duvod }))
 
   const vysledek = await synchronizovatKbPripojeni(pripojeni.id as string)
   revalidatePath(cestaBanky(rozsah))
