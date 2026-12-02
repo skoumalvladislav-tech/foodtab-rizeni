@@ -972,5 +972,26 @@ await zkus('11 odmítnutí', async () => {
   ma('… a obrazovka řekne proč', html2.includes('Do Archivu se to nepřesunulo — na tohohle člověka nemáte právo'), true)
 })
 
+await zkus('11 dvakrát odeslaný formulář', async () => {
+  // Starý formulář (zpět v prohlížeči, dvojklik): kdo už v Archivu je,
+  // tomu se datum přesunu nepřepíše, a kdo v Lidech je, toho „vrácení"
+  // nehlásí jako vráceného. Drží to filtr na deleted_at v akcích.
+  const db = svet(U_MAJITEL)
+  const jana = db.employees.find((e) => e.id === E_JANA)
+  jana.deleted_at = '2026-09-20T08:00:00Z'
+  const fdJana = new FormData()
+  fdJana.append('id', E_JANA)
+  fdJana.append('rozsah', 'firma')
+  ma('Do archivu u člověka, který už v Archivu je → „nepřesunulo se"',
+    await odeslat(akceLide.smazatZamestnance, fdJana), '/firma/nastaveni/lide?chyba=smazani-neprovedeno')
+  ma('… a datum přesunu zůstalo původní', jana.deleted_at, '2026-09-20T08:00:00Z')
+
+  const fdPetr = new FormData()
+  fdPetr.append('id', E_PETR)
+  fdPetr.append('rozsah', 'firma')
+  ma('Vrátit zpět u člověka, který v Lidech je → „nepovedlo se"',
+    await odeslat(akceLide.obnovitZamestnance, fdPetr), '/firma/nastaveni/lide/archiv?chyba=obnoveni-neprovedeno')
+})
+
 console.log(chyb === 0 ? '\nVŠECHNO PROŠLO' : `\nSELHALO: ${chyb}`)
 process.exit(chyb === 0 ? 0 : 1)
