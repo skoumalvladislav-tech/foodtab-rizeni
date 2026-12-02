@@ -194,7 +194,7 @@ export default function Detail({
                 </div>
               ) : null}
               <div>
-                <dt>Hrubá mzda (orientačně)</dt>
+                <dt>Výdělek podle sazeb (orientačně)</dt>
                 <dd>{mesic.hrubaHaleru === null ? "chybí sazba" : koruny(mesic.hrubaHaleru)}</dd>
               </div>
             </dl>

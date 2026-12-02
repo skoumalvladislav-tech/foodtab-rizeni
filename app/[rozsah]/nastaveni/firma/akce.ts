@@ -189,3 +189,42 @@ export async function ulozitPrestavku(formData: FormData): Promise<void> {
   revalidatePath(zpet)
   redirect(`${zpet}?ulozeno=prestavka`)
 }
+
+/**
+ * Nastavení firmy — hodinové sazby v čistém, nebo v hrubém
+ * (Šéfík 1. 12. 2026: „taxy u zaměstnanců jsou v čistém“).
+ *
+ * Průzor nastavit_sazby_jsou zapíše do tenant_settings a do auditu.
+ * Částky v databázi to nemění — jen jak se jmenují a co se z nich na
+ * osobní kartě dopočítá (lib/sazby-mzdy.ts).
+ */
+export async function ulozitSazby(formData: FormData): Promise<void> {
+  const rozsah = String(formData.get('rozsah') ?? '')
+  const sazby = String(formData.get('sazby_jsou') ?? '')
+  const zpet = `/${rozsah}/nastaveni/firma`
+
+  if (sazby !== 'hruba' && sazby !== 'cista') {
+    redirect(`${zpet}?chyba=${encodeURIComponent('Vyberte, jestli jsou sazby v čistém, nebo v hrubém.')}`)
+  }
+
+  const tenantId = await getCurrentTenantId()
+  if (!tenantId) redirect('/')
+
+  const pristup = await zkusPristup(tenantId, 'settings.manage', rozsah)
+  if (pristup.stav !== 'ok') redirect('/')
+
+  const supabase = await getServerSupabase()
+  const { error } = await supabase.rpc('nastavit_sazby_jsou', {
+    p_tenant: tenantId,
+    p_sazby: sazby,
+  })
+
+  if (error) {
+    redirect(`${zpet}?chyba=${encodeURIComponent(error.message)}`)
+  }
+
+  // Nápisy a karta jsou na Docházce — ať se neukazuje stará verze.
+  revalidatePath(zpet)
+  revalidatePath(`/${rozsah}/dochazka`, 'layout')
+  redirect(`${zpet}?ulozeno=sazby`)
+}

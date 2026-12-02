@@ -418,6 +418,17 @@ ma('… a „část dnů bez sazby"', text(html).includes('část dnů bez sazby
 ma('nikde „0 Kč"', nulaKorun(html), false)
 const bezPenez = vykresli({ penize: null, dny: lib.seskupitPoDnech(prevedene, null) })
 ma('bez payroll.read: žádné Kč, žádná karta Vyděláno', `${bezPenez.includes('Kč')}/${bezPenez.includes('Vyděláno')}`, 'false/false')
+ma('… ani věta o hrubé či čisté mzdě', /hrubá mzda|čistá mzda/.test(text(bezPenez)), false)
+
+console.log('\n== Sazby v čistém (volba firmy, 20261205100000) ==')
+const sHrube = text(vykresli({ sazby: 'hruba' }))
+const sCiste = text(vykresli({ sazby: 'cista' }))
+ma('v hrubém: karta Vyděláno „hrubá mzda za celý měsíc“ a vysvětlivka o hrubé',
+  `${sHrube.includes('hrubá mzda za celý měsíc, jako Výdělky')} / ${sHrube.includes('Částky jsou hrubá mzda, orientačně — před daněmi a odvody.')}`, 'true / true')
+ma('v čistém: „čistá mzda za celý měsíc“ a vysvětlivka „na ruku“, o hrubé nic',
+  `${sCiste.includes('čistá mzda za celý měsíc, jako Výdělky')} / ${sCiste.includes('Částky jsou čistá mzda podle sazeb, orientačně — na ruku; daně a odvody k ní platí firma navíc.')} / ${/hrub/i.test(sCiste)}`,
+  'true / true / false')
+ma('… částky jsou tytéž', (sCiste.match(/[\d ]+ Kč/g) ?? []).join('|') === (sHrube.match(/[\d ]+ Kč/g) ?? []).join('|') && /Kč/.test(sCiste), true)
 ma('detektor „0 Kč" umí spadnout', nulaKorun('<p>0 Kč</p>'), true)
 
 console.log('\n== Karta Odpracováno a Vyděláno: celý měsíc, nebo část ==')
@@ -565,6 +576,14 @@ const PRAVA_ZALOZEK = js(
     '}\n',
 )
 
+// Volba firmy „sazby v čistém / v hrubém“; skutečné čtení hlídá sazby-mzdy.test.mjs.
+const NACTI_SAZBY = js(
+  'export async function nactiSazbyJsou(supabase, tenant) {\n' +
+    '  globalThis.__s.volani.push(["sazby", tenant]);\n' +
+    '  return globalThis.__s.sazby;\n' +
+    '}\n',
+)
+
 const Stranka = await nactiKomponentu('app/[rozsah]/dochazka/clovek/[id]/page.tsx', [
   ...ZAKLAD,
   ['next/navigation', NAVIGACE],
@@ -574,6 +593,7 @@ const Stranka = await nactiKomponentu('app/[rozsah]/dochazka/clovek/[id]/page.ts
   ['@/lib/supabase/dotaz', DOTAZ],
   ['@/lib/supabase/server', SERVER],
   ['../../zalozky-prava', PRAVA_ZALOZEK],
+  ['../../nacti-sazby', NACTI_SAZBY],
 ])
 
 const ID = '11111111-2222-4333-8444-555555555555'
@@ -605,11 +625,13 @@ async function stranka({
   clovek = [{ full_name: 'Karel Novák', branch_id: 'B1', je_sam: false }],
   karta = { data: KARTA, error: null },
   odpoved = null,
+  sazby = 'hruba',
 } = {}) {
   globalThis.__s = {
     pristup,
     pravo,
     den,
+    sazby,
     volani: [],
     odpoved:
       odpoved ??
@@ -672,6 +694,7 @@ ma('jeden h1 = jméno člověka', (ok.html.match(/<h1>/g) ?? []).length === 1 &&
 ma('provozní den z pobočky z adresy', JSON.stringify(ok.volani.find((v) => v[0] === 'provozniDen')), '["provozniDen","B1"]')
 ma('peníze: payroll.read na DOMOVSKÉ pobočce člověka', JSON.stringify(ok.prava.find((p) => p[1] === 'payroll.read')), '["hasAccess","payroll.read","B1"]')
 ma('bez payroll.read se na peníze neptá', ok.rpc.some((r) => r[1] === 'vydelek_cloveka_po_dnech'), false)
+ma('… ani na volbu sazeb', ok.volani.some((v) => v[0] === 'sazby'), false)
 ma('… ani na osobní kartu (a karta tam není)',
   `${ok.rpc.some((r) => r[1] === 'mzdova_karta')} / ${ok.html.includes('data-karta="mesic-v-cislech"')}`, 'false / false')
 ma('… a Kč na stránce nejsou', ok.html.includes('Kč'), false)
@@ -687,6 +710,18 @@ ma('s payroll.read: peníze po dnech se stejnými parametry', JSON.stringify(maj
 // Jen nadpis karty Vyděláno (h2): slovo „Vyděláno“ má i osobní karta
 // (řádek v dl), s ním by kontrola prošla i bez karty Vyděláno.
 ma('… a karta „Vyděláno" se ukáže', /Vyděláno<\/h2>/.test(majitel.html), true)
+ma('s payroll.read: volbu sazeb čte pro TUHLE firmu',
+  JSON.stringify(majitel.volani.filter((v) => v[0] === 'sazby')), '[["sazby","t1"]]')
+const majitelCiste = await stranka({
+  clovek: [{ full_name: 'Majitel', branch_id: null, je_sam: false }],
+  pravo: () => true,
+  sazby: 'cista',
+})
+ma('sazby v čistém: dny i osobní karta to vědí',
+  `${text(majitelCiste.html).includes('čistá mzda za celý měsíc')} / ${/data-sazby="cista"/.test(majitelCiste.html)} / ${text(majitelCiste.html).includes('dopočítaná z čisté')}`,
+  'true / true / true')
+ma('… v hrubém (výchozí) karta nic nedopočítává z čisté',
+  `${/data-sazby="hruba"/.test(majitel.html)} / ${text(majitel.html).includes('dopočítaná z čisté')}`, 'true / false')
 ma('s payroll.read: osobní karta s firmou, měsícem a TÍMHLE člověkem',
   JSON.stringify(majitel.rpc.find((r) => r[1] === 'mzdova_karta')?.[2]), JSON.stringify({ p_tenant: 't1', p_mesic: '2026-09-01', p_employee: ID }))
 ma('… a karta „Září 2026 v číslech“ je na stránce s čísly z databáze (předpoklad 3 560 Kč)',

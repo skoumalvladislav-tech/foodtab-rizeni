@@ -16,7 +16,9 @@
  *   4. vykreslená karta: názvy čísel, „orientačně“, ne páska, zálohy
  *      podle volby firmy, uzavřený měsíc, úvazek, který se nepočítá,
  *   5. stránky volají kartu správně (svoje bez parametru, cizí jen
- *      s penězi) a kontrakt sloupců s migrací.
+ *      s penězi) a kontrakt sloupců s migrací,
+ *   6. sazby v čistém (volba firmy, 20261205100000): hrubá zpětně
+ *      z čisté — nejmenší, která čistou dá — a karta s ní.
  *
  *   node scripts/mzdova-karta.test.mjs
  *
@@ -32,7 +34,7 @@ import fs from 'node:fs'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 
-import { SAZBY, orientacniMzda, rozpocitej, sazbyProRok } from '../lib/mzda-orientacne.ts'
+import { SAZBY, hrubaZCiste, orientacniMzda, rozpocitej, sazbyProRok } from '../lib/mzda-orientacne.ts'
 import { nactiModul } from './vykreslit.mjs'
 
 let chyb = 0
@@ -208,6 +210,79 @@ zkus('hrubá 0: nepočítá (HPP by jinak vyšlo s doplatkem do minusu)',
   () => orientacniMzda({ uvazek: 'hpp', hrubaHaleru: 0, rok: 2026 }).duvod, 'nic')
 
 /* ======================================================================
+   3b. SAZBY V ČISTÉM: HRUBÁ ZPĚTNĚ Z ČISTÉ
+   Opatrně = bez prohlášení, s doplatkem: z čisté nejvyšší hrubá i náklady.
+   ====================================================================== */
+console.log('\n== 3b. Hrubá z čisté ==')
+
+/** Hrubá a náklady k čisté (Kč), opatrně. */
+const zCiste = (uvazek, cista, volby = BEZ_PROHL) => {
+  const r = hrubaZCiste(S, uvazek, cista, volby)
+  return r ? `${r.hruba} ${r.cista} ${r.naklady}` : null
+}
+// DPP pod limitem, srážková 15 % dolů: 3 529 × 0,15 = 529,35 → 529 → 3 000
+// (3 528 → 529,2 → 529 → 2 999 nestačí). Bez pojištění: náklady = hrubá.
+zkus('DPP čistá 3 000 → hrubá 3 529 (srážková 529), náklady 3 529', () => zCiste('dpp', 3000), '3529 3000 3529')
+// Nejvyšší čistá pod limitem: 11 999 − 1 799 = 10 200.
+zkus('DPP čistá 10 200 → hrubá 11 999 (poslední pod limitem)', () => zCiste('dpp', 10200), '11999 10200 11999')
+// O korunu víc už pod limitem nejde: nad 12 000 pojištění a doplatek —
+// hrubá skočí na 15 344 (SP 1 090, ZP 691, doplatek 950, záloha 2 313).
+zkus('DPP čistá 10 300 → skok přes limit: hrubá 15 344, náklady 20 531', () => zCiste('dpp', 10300), '15344 10300 20531')
+zkus('… s prohlášením zůstane pod limitem: hrubá = čistá 10 300', () => zCiste('dpp', 10300, S_PROHL), '10300 10300 10300')
+zkus('HPP čistá 25 000 → hrubá 34 068, náklady 45 583', () => zCiste('hpp', 25000), '34068 25000 45583')
+// Zaokrouhlení daně: 15 011 se trefit nedá — 20 762 dá 15 010, 20 763 dá 15 012.
+zkus('HPP čistá 15 011 → hrubá 20 763, čistá vyjde o korunu víc (15 012)', () => zCiste('hpp', 15011), '20763 15012 27782')
+zkus('… o korunu nižší hrubá (20 762) čistou 15 011 nedá',
+  () => rozpocitej(S, 'hpp', 20762, BEZ_PROHL).cista < 15011, true)
+zkus('čistá 0 → hrubá 0', () => hrubaZCiste(S, 'dpp', 0, BEZ_PROHL)?.hruba, 0)
+/*
+  Vlastnost nad hromadou čísel: výsledek čistou dá a ŽÁDNÁ menší hrubá
+  ne. Čistá z hrubé není monotónní (stokoruny daně, skok na limitu DPP
+  a DPČ), takže půlení by tu mohlo přeskočit nejmenší řešení — tahle
+  kontrola ho chytí i tam, kde konkrétní čísla výš ne.
+*/
+zkus('nejmenší hrubá, která čistou dá (DPP, DPČ, HPP; s prohlášením i bez)', () => {
+  const spatne = []
+  const pripady = [
+    ['dpp', [1, 99, 850, 3000, 8500, 10199, 10200, 10201, 10300, 12000, 15000]],
+    ['dpc', [1, 3824, 3825, 3826, 4499, 5000, 12000]],
+    ['hpp', [1, 5000, 15011, 22400, 25000, 60000, 130000]],
+  ]
+  for (const [uvazek, cisle] of pripady) {
+    for (const volby of [BEZ_PROHL, S_PROHL, { prohlaseni: false, doplatekZp: false }]) {
+      for (const c of cisle) {
+        const r = hrubaZCiste(S, uvazek, c, volby)
+        if (!r || r.cista < c) { spatne.push(`${uvazek} ${c}: nedá`); continue }
+        for (let g = 0; g < r.hruba; g++) {
+          if (rozpocitej(S, uvazek, g, volby).cista >= c) { spatne.push(`${uvazek} ${c}: ${g} < ${r.hruba}`); break }
+        }
+      }
+    }
+  }
+  return spatne.join(', ')
+}, '')
+
+const dppC = orientacniMzda({ uvazek: 'dpp', hrubaHaleru: 1_000_000, rok: 2026, sazby: 'cista' })
+zkus('orientacniMzda v čistém: DPP čistá 10 000 → hrubá 11 764, náklady 11 764, směr z čisté',
+  () => `${dppC.smer} ${dppC.rozpis.hruba} ${dppC.rozpis.cista} ${dppC.rozpis.naklady}`, 'z_ciste 11764 10000 11764')
+zkus('… s prohlášením by firmu stál o 1 764 méně (rozdíl nákladů, ne čisté)', () => dppC.navicSProhlasenim, 1764)
+zkus('… „počítáno jako“ řekne, že sazby jsou v čistém a hrubá je dopočítaná',
+  () => mezery(dppC.predpoklady.join(' | ')),
+  'Dohoda o provedení práce (DPP). | ' +
+    'Sazby jsou v čistém (nastavení firmy): hrubá je dopočítaná tak, aby po pojištění a dani zbyla čistá podle sazeb. | ' +
+    'Pod 12 000 Kč za měsíc se z DPP pojištění neplatí. | ' +
+    'Bez podepsaného prohlášení poplatníka: srážková daň 15 %. S prohlášením by firmu stál o 1 764 Kč méně. | ' +
+    'Sazby roku 2026.')
+const hppC = orientacniMzda({ uvazek: 'hpp', hrubaHaleru: 1_500_000, rok: 2026, sazby: 'cista' })
+zkus('HPP čistá 15 000 → hrubá 20 751, náklady 27 766; s prohlášením o 3 966 méně, bez doplatku o 406',
+  () => `${hppC.rozpis.hruba} ${hppC.rozpis.naklady} ${hppC.navicSProhlasenim} ${hppC.navicBezDoplatku}`, '20751 27766 3966 406')
+zkus('… věta o doplatku: z hrubé, a o kolik by firmu stál méně',
+  () => hppC.predpoklady.map(mezery).some((p) => p.includes('(223 Kč jde z hrubé)') && p.includes('firmu by pak stál o 406 Kč méně.')), true)
+zkus('výchozí (bez volby) = z hrubé, jako dosud',
+  () => `${orientacniMzda({ uvazek: 'dpp', hrubaHaleru: 1_000_000, rok: 2026 }).smer} ${orientacniMzda({ uvazek: 'dpp', hrubaHaleru: 1_000_000, rok: 2026 }).rozpis.cista}`,
+  'z_hrube 8500')
+
+/* ======================================================================
    4. VYKRESLENÁ KARTA
    ====================================================================== */
 console.log('\n== 4. Karta ==')
@@ -229,8 +304,8 @@ const RADEK = {
   zalohy_haleru: 200_000, // 2 000 Kč
   zobrazeni: 'odecitat',
 }
-const vykresli = (radek, obdobi = 'tento', mesic = '2026-11-01') =>
-  renderToStaticMarkup(createElement(Karta.default, { radek: naRadekKarty(radek), mesic, obdobi }))
+const vykresli = (radek, obdobi = 'tento', mesic = '2026-11-01', sazby = 'hruba') =>
+  renderToStaticMarkup(createElement(Karta.default, { radek: naRadekKarty(radek), mesic, obdobi, sazby }))
 /** Řádky karty jako mapa „název → hodnota“ v jednom bloku. */
 const blok = (html, klic) => {
   const m = html.match(new RegExp(`data-blok="${klic}"[\\s\\S]*?</dl>|data-blok="${klic}"[\\s\\S]*?</p>`))
@@ -244,14 +319,16 @@ const blok = (html, klic) => {
 
 const h = vykresli(RADEK)
 ma('vyřezání bloků uspělo (jinak by prázdné bloky „prošly“)',
-  [blok(h, 'hodiny'), blok(h, 'hruba'), blok(h, 'orientacne')].every((b) => b && Object.keys(b).length >= 3), true)
+  [blok(h, 'hodiny'), blok(h, 'mzda'), blok(h, 'orientacne')].every((b) => b && Object.keys(b).length >= 3), true)
 ma('nadpis s měsícem: „Listopad 2026 v číslech“', /<h2>Listopad 2026 v číslech<\/h2>/.test(h), true)
+ma('v hrubém (výchozí): blok „Hrubá mzda“, nic dopočítaného z čisté',
+  `${/data-blok="mzda" data-sazby="hruba"><h3>Hrubá mzda<\/h3>/.test(h)} ${text(h).includes('dopočítaná z čisté')}`, 'true false')
 ma('Hodiny: Odpracováno 30 h, Ještě v Rozpisu 20 h, Předpoklad za měsíc 50 h',
   JSON.stringify(blok(h, 'hodiny')),
   JSON.stringify({ 'Odpracováno': '30 h 0 min', 'Ještě v Rozpisu': '20 h 0 min', 'Předpoklad za měsíc': '50 h 0 min' }))
 ma('… pod plánem „3 směny do konce měsíce“', h.includes('3 směny do konce měsíce'), true)
 ma('Hrubá: Vyděláno 6 000, Podle Rozpisu ještě 4 000, Předpoklad 10 000',
-  JSON.stringify(blok(h, 'hruba')),
+  JSON.stringify(blok(h, 'mzda')),
   JSON.stringify({ 'Vyděláno': '6 000 Kč', 'Podle Rozpisu ještě': '4 000 Kč', 'Předpoklad za měsíc': '10 000 Kč' }))
 // DPP 10 000 bez prohlášení → čistá 8 500; zálohy 2 000 → po zálohách 6 500; náklady = hrubá.
 ma('Orientačně z předpokladu: čistá 8 500, zálohy − 2 000, po zálohách 6 500, náklady 10 000',
@@ -286,7 +363,7 @@ ma('zálohy nad čistou: po zálohách 0 Kč a věta, o kolik',
 
 const hMin = vykresli({ ...RADEK, plan_minut: 0, plan_haleru: 0, plan_smen: 0 }, 'minuly', '2026-10-01')
 ma('uzavřený měsíc: jen „za měsíc“, žádný plán ani předpoklad',
-  `${Object.keys(blok(hMin, 'hodiny')).join(' | ')} / ${Object.keys(blok(hMin, 'hruba')).join(' | ')} / ${/Rozpis|Předpoklad/.test(text(hMin))}`,
+  `${Object.keys(blok(hMin, 'hodiny')).join(' | ')} / ${Object.keys(blok(hMin, 'mzda')).join(' | ')} / ${/Rozpis|Předpoklad/.test(text(hMin))}`,
   'Odpracováno za měsíc / Vyděláno za měsíc / false')
 ma('… uzavřený měsíc: plán se nepřičte, ani kdyby přišel (čistá z 6 000 → 5 100)',
   blok(vykresli(RADEK, 'minuly', '2026-10-01'), 'orientacne')['Čistá mzda'], '5 100 Kč')
@@ -298,23 +375,56 @@ ma('OSVČ: hodiny a hrubá ano, místo čisté věta, žádný rozpis ani „po�
 const hBez = vykresli({ ...RADEK, plan_sazba_chybi: true })
 ma('směna bez sazby: varování „v součtech chybí“', text(hBez).includes('bez sazby — v součtech chybí'), true)
 ma('… část bez sazby: předpoklad dál v Kč (součet toho, co sazbu má)',
-  blok(hBez, 'hruba')['Předpoklad za měsíc'], '10 000 Kč')
+  blok(hBez, 'mzda')['Předpoklad za měsíc'], '10 000 Kč')
 ma('bez varování, když sazby jsou', /v součtech chybí/.test(text(h)), false)
 ma('vše bez sazby: Vyděláno „bez sazby“, ne 0 Kč',
-  blok(vykresli({ ...RADEK, sazba_chybi: true, vydelano_haleru: 0 }), 'hruba')['Vyděláno'], 'bez sazby')
+  blok(vykresli({ ...RADEK, sazba_chybi: true, vydelano_haleru: 0 }), 'mzda')['Vyděláno'], 'bez sazby')
 // Snímek 1. 12.: hodiny byly, sazba žádná — karta psala „nic odpracovaného“
 // a předpoklad „0 Kč“.
 const hNicSazby = vykresli({ ...RADEK, sazba_chybi: true, vydelano_haleru: 0, plan_sazba_chybi: true, plan_haleru: 0 })
 ma('jen bez sazby: Předpoklad „bez sazby“, místo čisté důvod sazba, ne „nic odpracovaného“',
-  `${blok(hNicSazby, 'hruba')['Předpoklad za měsíc']} ${text(hNicSazby).includes('Bez hodinové sazby se hrubá ani čistá spočítat nedá')} ${/nic odpracovaného/.test(text(hNicSazby))}`,
+  `${blok(hNicSazby, 'mzda')['Předpoklad za měsíc']} ${text(hNicSazby).includes('Bez hodinové sazby se hrubá ani čistá spočítat nedá')} ${/nic odpracovaného/.test(text(hNicSazby))}`,
   'bez sazby true false')
 ma('jen bez sazby: bez varování „Část dnů…“ (není to část, je to všechno)',
   /Část dnů nebo směn je bez sazby/.test(text(hNicSazby)), false)
 const hPrazdny = vykresli({ ...RADEK, odpracovano_minut: 0, vydelano_haleru: 0, plan_minut: 0, plan_haleru: 0, plan_smen: 0 })
 ma('prázdný měsíc (bez hodin): „Zatím není z čeho počítat“, předpoklad 0 Kč',
-  `${blok(hPrazdny, 'hruba')['Předpoklad za měsíc']} ${text(hPrazdny).includes('Zatím není z čeho počítat')}`, '0 Kč true')
+  `${blok(hPrazdny, 'mzda')['Předpoklad za měsíc']} ${text(hPrazdny).includes('Zatím není z čeho počítat')}`, '0 Kč true')
 ma('rozpis má nadpisy Zaměstnanec a Firma (na telefonu jsou sloupce pod sebou)',
   /<details class="ds-mk-rozpis">[\s\S]*<h4>Zaměstnanec<\/h4>[\s\S]*<h4>Firma<\/h4>[\s\S]*<\/details>/.test(h), true)
+
+console.log('\n== 6. Karta, sazby v čistém ==')
+const hC = vykresli(RADEK, 'tento', '2026-11-01', 'cista')
+ma('blok „Čistá mzda“ (volba v data-sazby)', /data-blok="mzda" data-sazby="cista"><h3>Čistá mzda<\/h3>/.test(hC), true)
+ma('… částky z databáze tytéž jako v hrubém: 6 000 + 4 000 = 10 000',
+  JSON.stringify(blok(hC, 'mzda')), JSON.stringify(blok(h, 'mzda')))
+ma('… vyděláno „na ruku“', text(hC).includes('z odpracovaných hodin, na ruku'), true)
+// DPP čistá 10 000 → hrubá 11 764 (bez pojištění, náklady = hrubá);
+// po zálohách 10 000 − 2 000 = 8 000 z ČISTÉ Z DATABÁZE, ne z dopočtu.
+ma('Orientačně: hrubá dopočítaná 11 764, zálohy − 2 000, po zálohách 8 000, náklady 11 764',
+  JSON.stringify(blok(hC, 'orientacne')),
+  JSON.stringify({
+    'Hrubá mzda': '11 764 Kč', 'Zálohy za měsíc': '− 2 000 Kč', 'Na výplatu po zálohách': '8 000 Kč', 'Náklady zaměstnavatele': '11 764 Kč',
+  }))
+ma('… pod hrubou „dopočítaná z čisté“', /Hrubá mzda\s*dopočítaná z čisté/.test(text(hC)), true)
+ma('úvod: hodiny a čistá z docházky, hrubá a odvody orientačně',
+  text(hC).includes('Hodiny a čistá z uzavřené docházky a z Rozpisu do konce měsíce; hrubá a odvody z toho orientačně.'), true)
+ma('„Počítáno jako“: sazby v čistém a „firmu by stál o 1 764 Kč méně“',
+  `${text(hC).includes('Sazby jsou v čistém (nastavení firmy)')} ${text(hC).includes('S prohlášením by firmu stál o 1 764 Kč méně.')}`, 'true true')
+ma('rozpis: čistá vyšla přesně (bez věty o zaokrouhlení)', /víc než podle sazeb/.test(text(hC)), false)
+// HPP čistá 15 011 → hrubá 20 763, rozpis dá 15 012: věta o koruně navíc,
+// ale „po zálohách“ zůstane z čisté podle sazeb (15 011 − 2 000).
+const hCHpp = vykresli({ ...RADEK, uvazek: 'hpp', vydelano_haleru: 1_501_100, plan_minut: 0, plan_haleru: 0, plan_smen: 0 }, 'tento', '2026-11-01', 'cista')
+ma('HPP čistá 15 011: hrubá 20 763, po zálohách 13 011 (z čisté podle sazeb, ne z 15 012)',
+  `${blok(hCHpp, 'orientacne')?.['Hrubá mzda']} / ${blok(hCHpp, 'orientacne')?.['Na výplatu po zálohách']}`, '20 763 Kč / 13 011 Kč')
+ma('… rozpis řekne, proč je čistá o korunu vyšší', text(hCHpp).includes('o 1 Kč víc než podle sazeb — zaokrouhlení daně'), true)
+const hCPred = vykresli({ ...RADEK, zalohy_haleru: 1_200_000 }, 'tento', '2026-11-01', 'cista')
+ma('zálohy nad čistou: po zálohách 0 Kč a věta, o kolik (12 000 − 10 000)',
+  `${blok(hCPred, 'orientacne')?.['Na výplatu po zálohách']} ${text(hCPred).includes('zálohy jsou o 2 000 Kč vyšší než čistá')}`, '0 Kč true')
+const hCOsvc = vykresli({ ...RADEK, uvazek: 'ico' }, 'tento', '2026-11-01', 'cista')
+ma('OSVČ v čistém: blok „Čistá mzda“, nic se nedopočítává',
+  `${/<h3>Čistá mzda<\/h3>/.test(hCOsvc)} ${text(hCOsvc).includes('U OSVČ se čistá mzda ani odvody nepočítají')} ${/dopočítaná/.test(hCOsvc)}`,
+  'true true false')
 
 zkus('naRadekKarty: zálohy NULL zůstanou NULL, neznámá volba = odecitat',
   () => { const r = naRadekKarty({ ...RADEK, zalohy_haleru: null, zobrazeni: 'cokoli' }); return `${r.zalohy_haleru} ${r.zobrazeni}` },

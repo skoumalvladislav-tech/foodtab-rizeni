@@ -8,6 +8,7 @@ import Sdeleni from "@/app/sdeleni";
 import Nadpis from "../../nadpis";
 import DochazkaZalozky from "../zalozky";
 import zalozkyDochazky from "../zalozky-prava";
+import { nactiSazbyJsou } from "../nacti-sazby";
 import NakladyPoDnech, { type RadekDne } from "./po-dnech";
 import TabulkaVydelku, { type Obdobi, type RadekVydelku } from "./tabulka-vydelku";
 
@@ -118,7 +119,9 @@ export default async function Vydelky({
 
   const supabase = await getServerSupabase();
   // Po lidech a po dnech: tytéž parametry, táž pravidla práv v databázi.
-  const [{ data, error }, { data: dnyData, error: dnyChyba }] = await Promise.all([
+  // K tomu volba firmy „sazby v čistém / v hrubém“ (20261205100000) — jen
+  // nápisy; nenasazený sloupec = výchozí hrubá, jiná chyba padá.
+  const [{ data, error }, { data: dnyData, error: dnyChyba }, sazby] = await Promise.all([
     supabase.rpc("vydelky_prehled", {
       p_tenant: tenantId,
       p_branch: scope.branchId,
@@ -129,6 +132,7 @@ export default async function Vydelky({
       p_branch: scope.branchId,
       p_mesic: mesic,
     }),
+    nactiSazbyJsou(supabase, tenantId),
   ]);
 
   /*
@@ -191,8 +195,9 @@ export default async function Vydelky({
           pobocky={Object.fromEntries(ctx.branches.map((b) => [b.id, b.name]))}
           predchozi={{ href: odkaz(predchozi), mesic: predchozi }}
           nasledujici={nasledujici <= nejdal ? { href: odkaz(nasledujici), mesic: nasledujici } : null}
-          poDnech={<NakladyPoDnech radky={poDnech} mesic={mesic} />}
+          poDnech={<NakladyPoDnech radky={poDnech} mesic={mesic} sazby={sazby} />}
           odkazNaCloveka={odkazNaCloveka}
+          sazby={sazby}
         />
       </div>
     </>
@@ -204,7 +209,7 @@ function Hlavicka() {
   return (
     <Nadpis
       oci="Provoz"
-      popis="Výdělky lidí za měsíc: odpracováno, zálohy a předběžně podle rozpisu, náklady po dnech. Hrubá mzda, orientačně."
+      popis="Výdělky lidí za měsíc: odpracováno, zálohy a předběžně podle rozpisu, náklady po dnech. Podle hodinových sazeb, orientačně."
     >
       Docházka
     </Nadpis>

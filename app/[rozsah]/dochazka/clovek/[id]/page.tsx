@@ -4,6 +4,7 @@ import { redirect } from "next/navigation";
 import { hasAccess } from "@/lib/authz";
 import { getCurrentTenantId, zkusPristup } from "@/lib/firma";
 import { provozniDen } from "@/lib/provozni-den";
+import { VYCHOZI_SAZBY } from "@/lib/sazby-mzdy";
 import { DotazSelhal, funkceNeexistuje } from "@/lib/supabase/dotaz";
 import { getServerSupabase } from "@/lib/supabase/server";
 import {
@@ -25,6 +26,7 @@ import Nadpis from "../../../nadpis";
 import DochazkaZalozky from "../../zalozky";
 import zalozkyDochazky from "../../zalozky-prava";
 import MzdovaKarta, { naRadekKarty } from "../../karta";
+import { nactiSazbyJsou } from "../../nacti-sazby";
 import SmenyCloveka, { type ObdobiCloveka, type Vysledek } from "../smeny-cloveka";
 
 export const dynamic = "force-dynamic";
@@ -206,9 +208,11 @@ export default async function DochazkaCloveka({
   /*
     Osobní karta „Měsíc v číslech“ (1. 12. 2026) jen s penězi. Práva
     hlídá databáze (public.mzdova_karta: payroll.read podmínkou
-    z vydelky_prehled), tady se jen neptá ten, kdo je nemá.
+    z vydelky_prehled), tady se jen neptá ten, kdo je nemá. Volba firmy
+    „sazby v čistém / v hrubém“ (20261205100000) taky jen s penězi —
+    bez nich se o mzdě nepíše nic.
   */
-  const [useky, penize, kartaVysledek] = await Promise.all([
+  const [useky, penize, kartaVysledek, sazby] = await Promise.all([
     supabase.rpc("useky_cloveka", { p_tenant: tenantId, p_employee: id, p_mesic: mesic }),
     sPenezi
       ? supabase.rpc("vydelek_cloveka_po_dnech", { p_tenant: tenantId, p_employee: id, p_mesic: mesic })
@@ -216,6 +220,7 @@ export default async function DochazkaCloveka({
     sPenezi
       ? supabase.rpc("mzdova_karta", { p_tenant: tenantId, p_mesic: mesic, p_employee: id })
       : Promise.resolve({ data: null, error: null }),
+    sPenezi ? nactiSazbyJsou(supabase, tenantId) : Promise.resolve(VYCHOZI_SAZBY),
   ]);
   if (funkceNeexistuje(useky.error)) {
     return (
@@ -263,7 +268,7 @@ export default async function DochazkaCloveka({
       <div style={obal}>
         {zalozky}
         {radekKarty ? (
-          <MzdovaKarta radek={naRadekKarty(radekKarty)} mesic={mesic} obdobi={obdobi} />
+          <MzdovaKarta radek={naRadekKarty(radekKarty)} mesic={mesic} obdobi={obdobi} sazby={sazby} />
         ) : null}
         <SmenyCloveka
           rozsah={rozsah}
@@ -273,6 +278,7 @@ export default async function DochazkaCloveka({
           dnes={dnes}
           dny={dny}
           penize={penizeDnu}
+          sazby={sazby}
           pobocky={Object.fromEntries(ctx.branches.map((b) => [b.id, b.name]))}
           spravovane={spravovane}
           smiZapsat={smiZapsat}

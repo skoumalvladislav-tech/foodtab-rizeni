@@ -585,8 +585,8 @@ export default async function Zalohy({
               <div style={{ display: 'grid', gap: '8px' }}>
                 {[
                   ['odecitat', 'Odečítat', 'Všechny čtyři řádky včetně „zbývá k výplatě“.'],
-                  ['jen_ukazat', 'Jen ukázat', 'Odpracováno, hrubá mzda a zálohy — bez odečtu.'],
-                  ['neukazovat', 'Neukazovat', 'Odpracováno a hrubá mzda; zálohy vidí jen vedení.'],
+                  ['jen_ukazat', 'Jen ukázat', 'Odpracováno, výdělek a zálohy — bez odečtu.'],
+                  ['neukazovat', 'Neukazovat', 'Odpracováno a výdělek; zálohy vidí jen vedení.'],
                 ].map(([klic, nazev, popisek]) => (
                   <label key={klic} style={volba}>
                     <input
