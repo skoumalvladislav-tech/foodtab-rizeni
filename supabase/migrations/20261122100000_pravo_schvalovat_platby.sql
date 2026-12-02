@@ -1962,9 +1962,14 @@ grant execute on function public.obnovit_fakturu_z_archivu(uuid, uuid) to authen
 --   * Salt Edge: connection_id a account_id jen klíčem aplikace,
 --     vlastní přístup k bance připojení nemá;
 --   * Enable Banking: account_uid klíčem aplikace;
+--   * Fio: cislo_uctu a kod_banky — synchronizace čte jen token
+--     v integrace_tajemstvi, číslo účtu je to, k čemu token patří;
 --   * údaje ze souhlasu, podle kterých se účet vybírá a hlídá, že ho
---     nečte jiné připojení: seznam účtů ze souhlasu (ucty), IBAN, měna
---     a kdo souhlas v bance dal (souhlas_dal).
+--     nečte jiné připojení: seznam účtů ze souhlasu (ucty), IBAN, měna,
+--     kdo souhlas v bance dal (souhlas_dal) a kdo pokus o připojení
+--     zahájil (zahajil — jen jemu patří návrat z banky);
+--   * přístup k bance v integrace_tajemstvi (token Fio, klíče a souhlas
+--     KB) — ukládá ho jen server (14f).
 -- Cíl i bankovní stranu dřív měnil přímým zápisem každý s
 -- integrace.manage (politika integrace_pripojeni_write, 20261007110000,
 -- grant UPDATE na celou tabulku) a připojení za celou firmu smí ke
@@ -1985,15 +1990,18 @@ grant execute on function public.obnovit_fakturu_z_archivu(uuid, uuid) to authen
 --   * cíl už založeného připojení změní — i na „žádný účet" — jen
 --     s app.smi_udelit_schvalovani; appka cíl nemění nikdy;
 --   * klíče bankovní strany (connection_id, consent_id, account_id,
---     account_uid, ucty, iban, mena, souhlas_dal) nezapíše, nezmění ani
---     nesmaže — jen s app.smi_udelit_schvalovani; nové připojení zakládá
---     s prázdnou bankovní stranou (měnu smí — Fio ji bere z ověřeného
---     tokenu, který jde do tajemství přes RPC);
+--     account_uid, cislo_uctu, kod_banky, ucty, iban, mena, souhlas_dal,
+--     zahajil) nezapíše, nezmění ani nesmaže — jen
+--     s app.smi_udelit_schvalovani; nové připojení zakládá s prázdnou
+--     bankovní stranou, bez výjimky (ani měnu — Fio dokončí server
+--     funkcí banka_dokoncit_fio, 14f);
 --     ROZHODNOUT (otázka 171) — výčet klíčů a zámek poskytovatele;
 --   * odpojené připojení (app.pripojeni_je_zive) znovu nezapne — jen
 --     s app.smi_udelit_schvalovani; appka to nedělá nikdy. Odpojit smí
 --     dál každý s integrace.manage (čtení tím jen ubývá), přímý zápis ale
---     nezruší souhlas u banky ani tajemství — ROZHODNOUT (otázka 173);
+--     neodvolá souhlas u banky a nesmaže tajemství; odpojení v appce
+--     tajemství smaže a u Salt Edge souhlas odvolá —
+--     ROZHODNOUT (otázka 173);
 --   * kdo sám schvaluje jen na vybraných pobočkách, banku k platebnímu
 --     účtu nepřipojí vůbec (stejně jako účet nepřesune, 14a) — ani v ní
 --     nevybere bankovní účet.
@@ -2001,21 +2009,33 @@ grant execute on function public.obnovit_fakturu_z_archivu(uuid, uuid) to authen
 -- jedno živé připojení firmy — dvě by tytéž pohyby zapsala na dva
 -- platební účty, každý třeba jiné pobočky. Databázová obdoba
 -- ucetKbJinde (lib/kb-adaa-ucty.ts): stejný klíč účtu u stejného
--- poskytovatele, nebo stejný IBAN se stejnou měnou u kteréhokoli
--- (account_id KB se napříč registracemi aplikace může lišit).
+-- poskytovatele, nebo stejný IBAN se stejnou měnou u kteréhokoli —
+-- IBAN uložený, nebo odvozený z českého čísla účtu a kódu banky (Fio),
+-- takže Fio, KB, Enable Banking i Salt Edge s IBAN se navzájem vidí
+-- (account_id KB se napříč registracemi aplikace může lišit). Hlídá se
+-- při založení, oživení a při každé změně toho, co účet určuje
+-- (poskytovatel, klíč účtu, IBAN, měna) — ne při běžné synchronizaci,
+-- aby dvojice z doby před migrací nezastavila stahování.
 -- ROZHODNOUT (otázka 172).
 -- Ostatní klíče externi_ucet (postup stahování, platnost souhlasu,
 -- registrace, návratová adresa, pokus) jsou provoz — mění je appka
 -- i služba a nehlídají se.
 -- ROZHODNOUT (otázka 168): nové připojení k účtu pobočky dál založí
 -- správce integrací bez práva schvalovat — čekající, s prázdnou
--- bankovní stranou. Bankovní účet v něm vybere jen ten, kdo připojení
--- sám potvrdil v bance (souhlas_dal zapsal server při návratu), nebo
--- app.smi_udelit_schvalovani; jen účet ze seznamu, který vrátila banka,
--- a nečtený jiným živým připojením. Salt Edge zaznamenaný souhlas nemá
--- (webhook přichází bez přihlášeného), účet v něm vybere jen
--- app.smi_udelit_schvalovani; webhook spojení čekajícím připojením
--- nepřiděluje vůbec (otázka 169).
+-- bankovní stranou. Bankovní stranu pak doplní jen server:
+--   * KB, Enable Banking: pokus zahájí server (zahajil, pokus) a návrat
+--     z banky přijme jen od toho, kdo ho zahájil, s posledním pokusem;
+--     účet pak vybere jen ten, kdo souhlas v bance sám dal (souhlas_dal
+--     zapíše server jen zahajiteli), nebo app.smi_udelit_schvalovani;
+--     jen účet ze seznamu, který vrátila banka, a nečtený jiným živým
+--     připojením;
+--   * Fio: číslo účtu a token zapíše server (banka_dokoncit_fio) za
+--     toho, kdo token ověřený u Fio vložil — token je souhlas; účet
+--     nesmí číst jiné živé připojení;
+--   * Salt Edge zaznamenaný souhlas nemá (webhook přichází bez
+--     přihlášeného), účet v něm vybere jen app.smi_udelit_schvalovani;
+--     webhook spojení čekajícím připojením nepřiděluje vůbec
+--     (otázka 169).
 -- Účet, na který živé připojení míří, přesune jen ten, kdo smí
 -- schvalování udělit (14a). Služba (synchronizace, návrat z banky,
 -- webhook) se pravidly přihlášeného nehlídá. Jiné oblasti než banka
@@ -2043,6 +2063,46 @@ as $$
   select app.pripojeni_je_zive(p_stav, p_odpojeno_kdy)
 $$;
 
+-- IBAN bankovního účtu připojení: uložený (bez mezer, velkými), jinak
+-- odvozený z českého čísla účtu (předčíslí-číslo) a kódu banky — Fio
+-- IBAN neukládá. NULL = účet IBAN nemá (Salt Edge bez extra.iban,
+-- čekající připojení). Kontrolní číslice podle ISO 13616 (mod 97).
+create function app.schvalovani_iban_banky(p_externi jsonb)
+returns text
+language plpgsql immutable set search_path = ''
+as $$
+declare
+  v_iban  constant text := upper(regexp_replace(coalesce(p_externi ->> 'iban', ''), '\s', '', 'g'));
+  v_cislo constant text := regexp_replace(coalesce(p_externi ->> 'cislo_uctu', ''), '\s', '', 'g');
+  v_kod   constant text := btrim(coalesce(p_externi ->> 'kod_banky', ''));
+  v_bban  text;
+begin
+  if v_iban <> '' then
+    return v_iban;
+  end if;
+  if v_kod !~ '^[0-9]{4}$' or v_cislo !~ '^([0-9]{1,6}-)?[0-9]{1,10}$' then
+    return null;
+  end if;
+  v_bban := v_kod
+            || lpad(case when strpos(v_cislo, '-') > 0 then split_part(v_cislo, '-', 1) else '' end, 6, '0')
+            || lpad(case when strpos(v_cislo, '-') > 0 then split_part(v_cislo, '-', 2) else v_cislo end, 10, '0');
+  -- CZ = 12 35, kontrolní číslice 98 − (BBAN ‖ 123500) mod 97.
+  return 'CZ' || lpad((98 - ((v_bban || '123500')::numeric % 97))::int::text, 2, '0') || v_bban;
+end $$;
+
+-- Co určuje, který bankovní účet připojení čte: poskytovatel, klíč účtu,
+-- IBAN a měna. Změna kteréhokoli = obdoba ucetKbJinde se ptá znovu.
+create function app.schvalovani_ucet_banky(p_poskytovatel text, p_externi jsonb)
+returns text[]
+language sql immutable set search_path = ''
+as $$
+  select array[p_poskytovatel,
+               app.schvalovani_klic_banky(p_externi, 'account_id'),
+               app.schvalovani_klic_banky(p_externi, 'account_uid'),
+               app.schvalovani_iban_banky(p_externi),
+               upper(coalesce(app.schvalovani_klic_banky(p_externi, 'mena'), 'CZK'))]
+$$;
+
 -- Čte bankovní účet (klíč účtu u stejného poskytovatele, nebo IBAN se
 -- stejnou měnou u kteréhokoli) jiné živé připojení téže firmy? Jen když
 -- je živé i to, na které se ptáme. S právy vlastníka: přihlášenému by
@@ -2056,7 +2116,7 @@ as $$
   with u as (
     select app.schvalovani_klic_banky(p_externi, 'account_id')  as account_id,
            app.schvalovani_klic_banky(p_externi, 'account_uid') as account_uid,
-           upper(regexp_replace(coalesce(p_externi ->> 'iban', ''), '\s', '', 'g')) as iban,
+           app.schvalovani_iban_banky(p_externi) as iban,
            upper(coalesce(app.schvalovani_klic_banky(p_externi, 'mena'), 'CZK')) as mena
   )
   select app.pripojeni_je_zive(p_stav, p_odpojeno_kdy)
@@ -2071,17 +2131,21 @@ as $$
                    and app.schvalovani_klic_banky(c.externi_ucet, 'account_id') = u.account_id)
                or (c.poskytovatel = p_poskytovatel and u.account_uid is not null
                    and app.schvalovani_klic_banky(c.externi_ucet, 'account_uid') = u.account_uid)
-               or (u.iban <> ''
-                   and upper(regexp_replace(coalesce(c.externi_ucet ->> 'iban', ''), '\s', '', 'g')) = u.iban
+               or (u.iban is not null
+                   and app.schvalovani_iban_banky(c.externi_ucet) = u.iban
                    and upper(coalesce(app.schvalovani_klic_banky(c.externi_ucet, 'mena'), 'CZK')) = u.mena)))
 $$;
 
 revoke all on function app.schvalovani_klic_banky(jsonb, text) from public, anon, authenticated, service_role;
+revoke all on function app.schvalovani_iban_banky(jsonb) from public, anon, authenticated, service_role;
+revoke all on function app.schvalovani_ucet_banky(text, jsonb) from public, anon, authenticated, service_role;
 revoke all on function app.schvalovani_pripojeni_zive(text, timestamptz) from public, anon, authenticated, service_role;
 revoke all on function app.bankovni_ucet_cte_jine_pripojeni(uuid, uuid, text, text, timestamptz, jsonb) from public, anon, authenticated, service_role;
 -- Spoušť počítá bankovní stranu i pod službou (pravidlo „jeden účet —
 -- jedno živé připojení" platí pro každého), proto i service_role.
 grant execute on function app.schvalovani_klic_banky(jsonb, text) to authenticated, service_role;
+grant execute on function app.schvalovani_iban_banky(jsonb) to authenticated, service_role;
+grant execute on function app.schvalovani_ucet_banky(text, jsonb) to authenticated, service_role;
 grant execute on function app.schvalovani_pripojeni_zive(text, timestamptz) to authenticated, service_role;
 grant execute on function app.bankovni_ucet_cte_jine_pripojeni(uuid, uuid, text, text, timestamptz, jsonb) to authenticated, service_role;
 
@@ -2098,8 +2162,10 @@ declare
   v_spojeni   boolean := false;  -- spojení s bankou (connection_id, consent_id)
   v_zmena     boolean := false;  -- vybraný bankovní účet → jiný nebo žádný
   v_prvni     boolean := false;  -- bankovní účet poprvé
-  v_souhlas   boolean := false;  -- údaje ze souhlasu (seznam účtů, IBAN, měna, kdo ho dal)
-  v_oziveni   boolean := false;  -- odpojené připojení znovu živé
+  v_souhlas   boolean := false;  -- údaje ze souhlasu (seznam účtů, IBAN, měna, kdo ho dal, kdo pokus zahájil)
+  v_ozilo     boolean := false;  -- odpojené připojení znovu živé
+  v_oziveni   boolean := false;  -- … a míří na platební účet
+  v_ucet      boolean := false;  -- změnilo se, který bankovní účet připojení čte
   v_klic      text;
 begin
   if tg_op = 'INSERT' then
@@ -2111,9 +2177,11 @@ begin
   if v_banka then
     if tg_op = 'UPDATE' then
       v_posk := new.poskytovatel is distinct from old.poskytovatel;
-      v_oziveni := new.platebni_ucet_id is not null
-                   and not app.schvalovani_pripojeni_zive(old.stav, old.odpojeno_kdy)
-                   and app.schvalovani_pripojeni_zive(new.stav, new.odpojeno_kdy);
+      v_ozilo := not app.schvalovani_pripojeni_zive(old.stav, old.odpojeno_kdy)
+                 and app.schvalovani_pripojeni_zive(new.stav, new.odpojeno_kdy);
+      v_oziveni := v_ozilo and new.platebni_ucet_id is not null;
+      v_ucet := app.schvalovani_ucet_banky(new.poskytovatel, new.externi_ucet)
+                is distinct from app.schvalovani_ucet_banky(old.poskytovatel, old.externi_ucet);
     end if;
     foreach v_klic in array array['connection_id', 'consent_id'] loop
       if tg_op = 'INSERT' then
@@ -2123,7 +2191,7 @@ begin
                                    is distinct from app.schvalovani_klic_banky(old.externi_ucet, v_klic);
       end if;
     end loop;
-    foreach v_klic in array array['account_id', 'account_uid'] loop
+    foreach v_klic in array array['account_id', 'account_uid', 'cislo_uctu', 'kod_banky'] loop
       if tg_op = 'INSERT' or app.schvalovani_klic_banky(old.externi_ucet, v_klic) is null then
         v_prvni := v_prvni or app.schvalovani_klic_banky(new.externi_ucet, v_klic) is not null;
       else
@@ -2131,9 +2199,9 @@ begin
                                  is distinct from app.schvalovani_klic_banky(old.externi_ucet, v_klic);
       end if;
     end loop;
-    foreach v_klic in array array['ucty', 'iban', 'mena', 'souhlas_dal'] loop
+    foreach v_klic in array array['ucty', 'iban', 'mena', 'souhlas_dal', 'zahajil'] loop
       if tg_op = 'INSERT' then
-        v_souhlas := v_souhlas or (v_klic <> 'mena' and app.schvalovani_klic_banky(new.externi_ucet, v_klic) is not null);
+        v_souhlas := v_souhlas or app.schvalovani_klic_banky(new.externi_ucet, v_klic) is not null;
       else
         v_souhlas := v_souhlas or app.schvalovani_klic_banky(new.externi_ucet, v_klic)
                                    is distinct from app.schvalovani_klic_banky(old.externi_ucet, v_klic);
@@ -2168,7 +2236,7 @@ begin
           using errcode = 'insufficient_privilege';
       end if;
       if tg_op = 'INSERT' and (v_prvni or v_souhlas) then
-        raise exception 'Připojení banky se zakládá bez bankovního účtu a bez údajů ze souhlasu — ty doplní až návrat z banky.'
+        raise exception 'Připojení banky se zakládá s prázdnou bankovní stranou — bankovní účet, údaje ze souhlasu ani měnu přímo nezapíšete; doplní je server po návratu z banky nebo po ověření tokenu.'
           using errcode = 'insufficient_privilege';
       end if;
       if v_prvni then
@@ -2176,7 +2244,7 @@ begin
           using errcode = 'insufficient_privilege';
       end if;
       if v_souhlas then
-        raise exception 'Seznam účtů ze souhlasu, IBAN, měnu ani to, kdo souhlas v bance dal, nejde přímým zápisem změnit — zapisuje je jen návrat z banky.'
+        raise exception 'Seznam účtů ze souhlasu, IBAN, měnu, kdo souhlas v bance dal ani kdo pokus zahájil nejde přímým zápisem změnit — zapisuje je jen server.'
           using errcode = 'insufficient_privilege';
       end if;
       if v_oziveni then
@@ -2188,11 +2256,11 @@ begin
   end if;
 
   -- Jeden bankovní účet — jedno živé připojení firmy. Pro každého, i pro
-  -- majitele a službu (otázka 172).
+  -- majitele a službu (otázka 172): při založení, oživení a změně toho,
+  -- co účet určuje (poskytovatel, klíč účtu, IBAN i odvozený z čísla
+  -- účtu, měna). Běžná synchronizace (postup stahování, stav) se neptá.
   if v_banka and new.oblast = 'banka'
-     and (tg_op = 'INSERT' or v_posk or v_prvni or v_zmena or v_souhlas or v_oziveni)
-     and (app.schvalovani_klic_banky(new.externi_ucet, 'account_id') is not null
-          or app.schvalovani_klic_banky(new.externi_ucet, 'account_uid') is not null)
+     and (tg_op = 'INSERT' or v_ozilo or v_ucet)
      and app.bankovni_ucet_cte_jine_pripojeni(new.tenant_id, new.id, new.poskytovatel,
                                               new.stav, new.odpojeno_kdy, new.externi_ucet) then
     raise exception 'Tenhle bankovní účet už čte jiné živé připojení firmy — dvě připojení by tytéž platby z banky zapsala na dva platební účty. Nejdřív odpojte to druhé.'
@@ -2307,3 +2375,172 @@ revoke all on function app.vybrat_bankovni_ucet(uuid, uuid, text) from public, a
 revoke all on function public.vybrat_bankovni_ucet(uuid, uuid, text) from public, anon, authenticated, service_role;
 grant execute on function app.vybrat_bankovni_ucet(uuid, uuid, text) to authenticated;
 grant execute on function public.vybrat_bankovni_ucet(uuid, uuid, text) to authenticated;
+
+-- 14f. Přístup k bance (integrace_tajemstvi) a Fio ukládá jen server.
+-- U Fio je bankovní stranou TOKEN: synchronizace čte jen token
+-- (lib/integrace-fio-sync.ts), cislo_uctu je jen popis. Kontrola 2. 12.
+-- (kolo 4, nález 0): integrace_uloz_tajemstvi pod přihlášeným přepsala
+-- token bankovního připojení komukoli s integrace.manage k pobočce
+-- připojení — mimo spoušť 14d, připojení účtu pobočky pak četlo jiný
+-- bankovní účet. Proto:
+--   * app.integrace_uloz_tajemstvi (20261007110000) bankovní připojení
+--     odmítne každému přihlášenému, i majiteli (42501) — pokladna,
+--     e-mail a rezervace beze změny. Redefinice cizí funkce, stejný
+--     podpis, práva i granty;
+--   * app.banka_uloz_tajemstvi — jen service_role: server ho volá až po
+--     ověření práva pod přihlášeným (integrace_overit_spravu) a po
+--     kontrole, že návrat z banky patří tomu, kdo pokus zahájil
+--     (lib/banka/strana-pripojeni.ts); kdo, jde do auditu;
+--   * app.banka_dokoncit_fio — jen service_role: čekající připojení Fio
+--     s prázdnou bankovní stranou doplní číslem účtu z ověřeného tokenu,
+--     kdo token vložil (souhlas_dal, zahajil), stavem a tokenem — v jedné
+--     transakci. Spoušť 14d (obdoba) odmítne účet, který čte jiné živé
+--     připojení firmy (23505), i podle IBAN odvozeného z čísla účtu.
+-- ROZHODNOUT (otázka 174) — Fio přes server; (otázka 175) — tajemství
+-- banky jen server.
+create or replace function app.integrace_uloz_tajemstvi(
+  p_pripojeni uuid,
+  p_sifra     text,
+  p_otisk     text
+)
+returns void
+language plpgsql security definer set search_path = ''
+as $$
+declare
+  v_tenant uuid;
+  v_branch uuid;
+  v_oblast text;
+begin
+  select c.tenant_id, c.branch_id, c.oblast into v_tenant, v_branch, v_oblast
+    from public.integrace_pripojeni c
+   where c.id = p_pripojeni and c.odpojeno_kdy is null;
+
+  if v_tenant is null or not app.has_access(v_tenant, 'integrace.manage', v_branch) then
+    raise exception 'Nemáte oprávnění ukládat přístupové údaje.'
+      using errcode = 'insufficient_privilege';
+  end if;
+  if v_oblast = 'banka' then
+    raise exception 'Přístup k bance ukládá jen server po ověření u banky — přímo ho uložit ani přepsat nejde.'
+      using errcode = 'insufficient_privilege';
+  end if;
+
+  insert into public.integrace_tajemstvi (pripojeni_id, tenant_id, sifra, otisk)
+  values (p_pripojeni, v_tenant, p_sifra, p_otisk)
+  on conflict (pripojeni_id) do update
+    set sifra = excluded.sifra,
+        otisk = excluded.otisk,
+        verze_klice = public.integrace_tajemstvi.verze_klice + 1,
+        rotovano_kdy = now();
+
+  perform app.audit(v_tenant, 'finance.klic_ulozen', 'integrace_pripojeni',
+                    p_pripojeni::text, v_branch, null,
+                    jsonb_build_object('otisk', p_otisk));
+end $$;
+
+create function app.banka_uloz_tajemstvi(
+  p_tenant uuid, p_pripojeni uuid, p_kdo uuid, p_sifra text, p_otisk text)
+returns void
+language plpgsql security definer set search_path = ''
+as $$
+declare
+  v_branch uuid;
+begin
+  select c.branch_id into v_branch
+    from public.integrace_pripojeni c
+   where c.id = p_pripojeni and c.tenant_id = p_tenant
+     and c.oblast = 'banka' and c.odpojeno_kdy is null
+     for update;
+  if not found or p_kdo is null or btrim(coalesce(p_sifra, '')) = '' then
+    raise exception 'Přístup k bance nejde uložit — připojení neexistuje, je odpojené, nebo chybí údaje.'
+      using errcode = 'check_violation';
+  end if;
+
+  insert into public.integrace_tajemstvi (pripojeni_id, tenant_id, sifra, otisk)
+  values (p_pripojeni, p_tenant, p_sifra, p_otisk)
+  on conflict (pripojeni_id) do update
+    set sifra = excluded.sifra,
+        otisk = excluded.otisk,
+        verze_klice = public.integrace_tajemstvi.verze_klice + 1,
+        rotovano_kdy = now();
+
+  perform app.audit(p_tenant, 'finance.klic_ulozen', 'integrace_pripojeni',
+                    p_pripojeni::text, v_branch, null,
+                    jsonb_build_object('otisk', p_otisk, 'kdo', p_kdo));
+end $$;
+
+create function app.banka_dokoncit_fio(
+  p_tenant uuid, p_pripojeni uuid, p_kdo uuid,
+  p_cislo_uctu text, p_kod_banky text, p_mena text,
+  p_sifra text, p_otisk text)
+returns text
+language plpgsql security definer set search_path = ''
+as $$
+declare
+  v_c record;
+begin
+  select c.oblast, c.poskytovatel, c.odpojeno_kdy, c.externi_ucet
+    into v_c
+    from public.integrace_pripojeni c
+   where c.id = p_pripojeni and c.tenant_id = p_tenant
+     for update;
+  if not found or v_c.oblast is distinct from 'banka' or v_c.poskytovatel is distinct from 'fio'
+     or v_c.odpojeno_kdy is not null then
+    raise exception 'Připojení Fio neexistuje nebo je odpojené — připojte účet znovu.'
+      using errcode = 'check_violation';
+  end if;
+  if exists (select 1
+               from unnest(array['connection_id', 'consent_id', 'account_id', 'account_uid',
+                                 'cislo_uctu', 'kod_banky', 'ucty', 'iban', 'mena',
+                                 'souhlas_dal', 'zahajil']) k
+              where app.schvalovani_klic_banky(v_c.externi_ucet, k) is not null) then
+    raise exception 'Připojení Fio už účet má — jiný účet připojíte novým připojením.'
+      using errcode = 'check_violation';
+  end if;
+  if p_kdo is null or btrim(coalesce(p_cislo_uctu, '')) = '' or btrim(coalesce(p_kod_banky, '')) = '' then
+    raise exception 'Fio nevrátilo číslo účtu — token zkuste ověřit znovu.'
+      using errcode = 'check_violation';
+  end if;
+
+  update public.integrace_pripojeni
+     set externi_ucet = externi_ucet || jsonb_strip_nulls(jsonb_build_object(
+                          'cislo_uctu', btrim(p_cislo_uctu),
+                          'kod_banky', btrim(p_kod_banky),
+                          'mena', nullif(upper(btrim(coalesce(p_mena, ''))), ''),
+                          'souhlas_dal', p_kdo::text,
+                          'zahajil', p_kdo::text)),
+         stav = 'pripojeno',
+         posledni_chyba = null,
+         posledni_test_kdy = now(),
+         posledni_test_ok = true
+   where id = p_pripojeni and tenant_id = p_tenant;
+
+  perform app.banka_uloz_tajemstvi(p_tenant, p_pripojeni, p_kdo, p_sifra, p_otisk);
+  return 'pripojeno';
+end $$;
+
+create function public.banka_uloz_tajemstvi(
+  p_tenant uuid, p_pripojeni uuid, p_kdo uuid, p_sifra text, p_otisk text)
+returns void
+language sql security invoker set search_path = ''
+as $$
+  select app.banka_uloz_tajemstvi(p_tenant, p_pripojeni, p_kdo, p_sifra, p_otisk)
+$$;
+
+create function public.banka_dokoncit_fio(
+  p_tenant uuid, p_pripojeni uuid, p_kdo uuid,
+  p_cislo_uctu text, p_kod_banky text, p_mena text,
+  p_sifra text, p_otisk text)
+returns text
+language sql security invoker set search_path = ''
+as $$
+  select app.banka_dokoncit_fio(p_tenant, p_pripojeni, p_kdo, p_cislo_uctu, p_kod_banky, p_mena, p_sifra, p_otisk)
+$$;
+
+revoke all on function app.banka_uloz_tajemstvi(uuid, uuid, uuid, text, text) from public, anon, authenticated, service_role;
+revoke all on function public.banka_uloz_tajemstvi(uuid, uuid, uuid, text, text) from public, anon, authenticated, service_role;
+revoke all on function app.banka_dokoncit_fio(uuid, uuid, uuid, text, text, text, text, text) from public, anon, authenticated, service_role;
+revoke all on function public.banka_dokoncit_fio(uuid, uuid, uuid, text, text, text, text, text) from public, anon, authenticated, service_role;
+grant execute on function app.banka_uloz_tajemstvi(uuid, uuid, uuid, text, text) to service_role;
+grant execute on function public.banka_uloz_tajemstvi(uuid, uuid, uuid, text, text) to service_role;
+grant execute on function app.banka_dokoncit_fio(uuid, uuid, uuid, text, text, text, text, text) to service_role;
+grant execute on function public.banka_dokoncit_fio(uuid, uuid, uuid, text, text, text, text, text) to service_role;

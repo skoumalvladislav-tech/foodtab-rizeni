@@ -8,7 +8,7 @@ import { precistStavKb } from '@/lib/kb-adaa-stav'
 import { synchronizovatKbPripojeni } from '@/lib/kb-adaa-sync'
 import { ucetKbJinde } from '@/lib/kb-adaa-ucty'
 import { klientUlohy } from '@/lib/supabase/uloha'
-import { vybratBankovniUcet, zapsatSouhlasBanky, type KlientSluzby } from '@/lib/banka/strana-pripojeni'
+import { dokoncitNavratZBanky, navratPatriZahajiteli, type KlientSluzby } from '@/lib/banka/strana-pripojeni'
 
 /**
  * Návrat ze souhlasu u Komerční banky (`redirect_uri`): `?code=…&state=…`.
@@ -22,15 +22,17 @@ import { vybratBankovniUcet, zapsatSouhlasBanky, type KlientSluzby } from '@/lib
  *     ke které má přihlašující uživatel KB přístup.
  *
  * Stejné pojistky jako `../registrace`: podepsaný a neprošlý `state`,
- * připojení pod přihlášeným uživatelem (RLS), tajemství přes RPC, které
- * samo ověří `integrace.manage`.
+ * připojení pod přihlášeným uživatelem (RLS). Návrat přijme jen od
+ * toho, kdo pokus zahájil (`zahajil` zapsal server), a jen s posledním
+ * pokusem (`state.k` = `pokus`) — kdo jiný by se z banky vrátil, nezapíše
+ * nic a kód z banky se ani nevymění (kontrola 2. 12., kolo 4, nález 2).
  *
  * Údaje ze souhlasu (seznam účtů, platnost, kdo souhlas v bance dal)
- * přihlášený bez práva udělovat schvalování nezapíše (spoušť 14d,
- * migrace 20261122100000) — ukládá je server jako služba
- * (`zapsatSouhlasBanky`, vybraný účet tím nemění) a bankovní účet pak
- * vybere funkce `vybrat_bankovni_ucet` pod přihlášeným (14e). Kontrola
- * 2. 12., nález 2.
+ * i nový přístup k bance (refresh token) přihlášený nezapíše (spoušť
+ * 14d, tajemství 14f, migrace 20261122100000) — ukládá je server jako
+ * služba (`dokoncitNavratZBanky` → `zapsatSouhlasBanky`, vybraný účet
+ * tím nemění) a jediný bankovní účet pak vybere funkce
+ * `vybrat_bankovni_ucet` pod přihlášeným (14e). Kontrola 2. 12., nález 2.
  */
 
 export const dynamic = 'force-dynamic'
@@ -63,8 +65,10 @@ export async function GET(request: NextRequest) {
   if (!prihlaseni.user) return cil({ chyba: 'Přihlaste se znovu a připojení dokončete.' })
 
   const ucet = (pripojeni.externi_ucet ?? {}) as ExterniUcetKb
-  if (stav.k && ucet.pokus && stav.k !== ucet.pokus) {
-    return cil({ chyba: 'Tohle byl návrat ze staršího pokusu o připojení Komerční banky — dokončete ten poslední, nebo začněte znovu.' })
+  // Návrat patří jen zahajiteli a poslednímu pokusu — dřív, než se kód
+  // z banky vymění a cokoli zapíše (i stav „chyba"). ROZHODNOUT: (otázka 176)
+  if (!navratPatriZahajiteli(ucet, prihlaseni.user.id, stav.k)) {
+    return cil({ chyba: 'Tohle není návrat z posledního pokusu o připojení Komerční banky, který jste sami zahájili — dokončete ten poslední, nebo začněte znovu.' })
   }
   const obnova = Boolean(ucet.account_id)
   // Nový pokus padá na „chyba"; nepovedená obnova u fungujícího připojení
@@ -108,11 +112,10 @@ export async function GET(request: NextRequest) {
   const obsazeny = jediny ? await ucetKbJinde(supabase, pripojeni.tenant_id as string, pripojeni.id as string, jediny) : null
   const souhlasDo = platnostSouhlasu(vymena.refreshToken)
 
-  // Souhlas se ukládá až teď — po ověření účtu (viz hlavička).
+  // Souhlas se ukládá až teď — po ověření účtu (viz hlavička), spolu
+  // se zápisem souhlasu jako služba.
   const nove: TajemstviKb = { client_id: udaje.client_id, client_secret: udaje.client_secret, refresh_token: vymena.refreshToken }
   const { sifra: novaSifra, otisk } = zasifrovat(nove)
-  const { error: chybaUlozeni } = await supabase.rpc('integrace_uloz_tajemstvi', { p_pripojeni: pripojeni.id, p_sifra: novaSifra, p_otisk: otisk })
-  if (chybaUlozeni) return nahlasit('Souhlas se nepodařilo uložit — zkuste to znovu.')
 
   // Vybraný bankovní účet se tu nemění: u obnovy zůstává týž, nové
   // připojení ho dostane až výběrem (níž, nebo na stránce Banka).
@@ -126,24 +129,23 @@ export async function GET(request: NextRequest) {
     stazeno_do: dosavadni ? ucet.stazeno_do : undefined,
   }
   // Zápis se čte: bez uloženého souhlasu by appka hlásila „připojeno"
-  // u připojení, které nemá z čeho vybrat.
-  const zapis = await zapsatSouhlasBanky(supabase, klientUlohy() as unknown as KlientSluzby | null, pripojeni.id as string, prihlaseni.user.id, {
+  // u připojení, které nemá z čeho vybrat. Jediný účet ze souhlasu
+  // vybere hned funkce za toho, kdo se z banky vrátil (= zahajitel).
+  // Odmítnutí (kdo schvaluje jen na pobočkách, účet čte jiné připojení,
+  // dvojice z doby před migrací) se řekne větou databáze dřív, než appka
+  // ohlásí připojeno. Odmítnutý výběr nechá připojení „Vyžaduje
+  // pozornost" (účet vybere majitel), neuložený souhlas jde přes nahlasit.
+  const navrat = await dokoncitNavratZBanky(supabase, klientUlohy() as unknown as KlientSluzby | null, pripojeni.id as string, prihlaseni.user.id, stav.k, {
     externiUcet: novyUcet as Record<string, unknown>,
     stav: dosavadni ? 'pripojeno' : 'vyzaduje_pozornost',
     posledniChyba: dosavadni ? null : obsazeny ?? 'Vyberte, který účet z Komerční banky patří k platebnímu účtu.',
     posledniTestKdy: new Date().toISOString(),
-  })
-  if (zapis.stav === 'chyba') return nahlasit(zapis.duvod)
+    tajemstvi: { sifra: novaSifra, otisk },
+  }, jediny && !obsazeny ? jediny.account_id : null)
+  if (navrat.stav === 'chyba') return navrat.krok === 'vyber' ? cil({ chyba: navrat.duvod }) : nahlasit(navrat.duvod)
 
   if (obsazeny) return cil({ chyba: `${obsazeny} Obnovte souhlas a v KB vyberte účet, který patří k tomuto platebnímu účtu.` })
-  if (jediny) {
-    // Jediný účet ze souhlasu vybere funkce za toho, kdo se z banky
-    // vrátil. Odmítnutí (kdo schvaluje jen na pobočkách, účet čte jiné
-    // připojení) se řekne větou dřív, než appka ohlásí připojeno —
-    // připojení zůstane „Vyžaduje pozornost" a účet vybere majitel.
-    const vyber = await vybratBankovniUcet(supabase, zapis.tenantId, pripojeni.id as string, jediny.account_id)
-    if (vyber.stav === 'chyba') return cil({ chyba: vyber.duvod })
-  } else if (!dosavadni) {
+  if (!jediny && !dosavadni) {
     return cil({ kb: `Komerční banka je připojená (${ucty.length} účtů). Vyberte, který účet appka má sledovat.` })
   }
 

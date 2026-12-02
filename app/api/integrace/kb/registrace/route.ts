@@ -3,6 +3,8 @@ import { NextResponse, type NextRequest } from 'next/server'
 import { getServerSupabase } from '@/lib/supabase/server'
 import { zasifrovat } from '@/lib/integrace-klice'
 import { precistTajemstviBanky } from '@/lib/banka/tajemstvi'
+import { klientUlohy } from '@/lib/supabase/uloha'
+import { navratPatriZahajiteli, ulozitTajemstviPokusu, type KlientSluzby } from '@/lib/banka/strana-pripojeni'
 import { adresaAutorizace, konfiguraceKb, rozsifrovatRegistraci, type ExterniUcetKb, type RegistraceKlienta, type TajemstviKb } from '@/lib/kb-adaa'
 import { precistStavKb, vytvoritStavKb, type StavKb } from '@/lib/kb-adaa-stav'
 
@@ -27,6 +29,11 @@ import { precistStavKb, vytvoritStavKb, type StavKb } from '@/lib/kb-adaa-stav'
  * pokusu (druhá záložka, dvojklik) jen ohlásí, nic nemění — jinak by
  * jeho nerozšifrovatelná data shodila na „chyba" ten platný. Zopakovaný
  * návrat po úspěšné registraci (tlačítko Zpět) pošle znovu na souhlas.
+ *
+ * Návrat patří jen tomu, kdo pokus zahájil (`zahajil`, zapsal server)
+ * — kandidáti bez `state` jsou jen jeho pokusy a registraci uloží
+ * služba (`ulozitTajemstviPokusu`): přístup k bance přihlášenému
+ * databáze neuloží (14f, kontrola 2. 12., kolo 4).
  */
 
 export const dynamic = 'force-dynamic'
@@ -48,12 +55,12 @@ export async function GET(request: NextRequest) {
   const salt = searchParams.get('salt') ?? ''
   const encryptedData = searchParams.get('encryptedData') ?? ''
   const supabase = await getServerSupabase()
+  const { data: prihlaseni } = await supabase.auth.getUser()
+  const uzivatel = prihlaseni.user?.id ?? ''
 
   type Radek = { id: string; stav: string; externi_ucet: unknown }
-  const pokusSedi = (s: StavKb, radek: Radek) => {
-    const pokus = (radek.externi_ucet as ExterniUcetKb | null)?.pokus
-    return !s.k || !pokus || s.k === pokus
-  }
+  // Pokus musí být poslední a zahájený přihlášeným — jinak se nic nemění.
+  const pokusSedi = (s: StavKb, radek: Radek) => navratPatriZahajiteli(radek.externi_ucet, uzivatel, s.k)
 
   const nalezt = async (): Promise<{ stav: StavKb; pripojeni: Radek; registrace: RegistraceKlienta | null } | null> => {
     const zAdresy = precistStavKb(searchParams.get('state'))
@@ -90,6 +97,8 @@ export async function GET(request: NextRequest) {
     const pokusKdy = (k: Radek) => (k.externi_ucet as ExterniUcetKb | null)?.pokus_kdy ?? ''
     const nezaregistrovane = ((kandidati ?? []) as Radek[])
       .filter((k) => !(k.externi_ucet as ExterniUcetKb | null)?.client_id)
+      // Jen pokusy, které zahájil přihlášený (zahajil zapsal server).
+      .filter((k) => navratPatriZahajiteli(k.externi_ucet, uzivatel, (k.externi_ucet as ExterniUcetKb | null)?.pokus))
       .sort((a, b) => pokusKdy(b).localeCompare(pokusKdy(a)))
     let zkouseno = 0
     for (const k of nezaregistrovane) {
@@ -139,8 +148,8 @@ export async function GET(request: NextRequest) {
 
   const nove: TajemstviKb = { client_id: registrace.clientId, client_secret: registrace.clientSecret }
   const { sifra, otisk } = zasifrovat(nove)
-  const { error } = await supabase.rpc('integrace_uloz_tajemstvi', { p_pripojeni: pripojeni.id, p_sifra: sifra, p_otisk: otisk })
-  if (error) return oznacitChybu('Registraci u KB se nepodařilo uložit — začněte připojení znovu.')
+  const ulozeni = await ulozitTajemstviPokusu(supabase, klientUlohy() as unknown as KlientSluzby | null, pripojeni.id, uzivatel, stav.k, { sifra, otisk })
+  if (ulozeni.stav === 'chyba') return oznacitChybu('Registraci u KB se nepodařilo uložit — začněte připojení znovu.')
 
   const navratUri = ucet.navrat_uri ?? `${new URL(request.url).origin}/api/integrace/kb/vratit`
   await supabase.from('integrace_pripojeni').update({ externi_ucet: { ...ucet, client_id: registrace.clientId, navrat_uri: navratUri } satisfies ExterniUcetKb }).eq('id', pripojeni.id)

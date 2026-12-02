@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Bankovní strana připojení — co z ní zapisuje server (Finance Fáze 0,
- * krok 4, migrace 20261122100000, oddíly 14d a 14e; kontrola 2. 12.):
+ * krok 4, migrace 20261122100000, oddíly 14d, 14e a 14f; kontroly 2. 12.):
  * lib/banka/strana-pripojeni.ts a cesty appky, které ho volají.
  *
  * Pusť `node scripts/finance-banka-strana.test.mjs`.
@@ -12,20 +12,26 @@
  *      přepsaný poskytovatel, přímé odpojení, přepnutí čekajícího
  *      připojení majitele na chybu). Spojení „zná" i odpojené připojení
  *      a připojení jiného poskytovatele.
- *   2. Zápis souhlasu jako služba nikdy nezmění vybraný bankovní účet ani
- *      spojení, firmu bere z databáze pod přihlášeným, ne od volajícího.
+ *   2. Návrat z banky přijme jen ten, kdo pokus zahájil, s posledním
+ *      pokusem; zápis souhlasu jako služba nikdy nezmění vybraný bankovní
+ *      účet ani spojení, souhlas_dal je vždy ten, kdo se vrátil, a firmu
+ *      bere z databáze pod přihlášeným, ne od volajícího.
  *   3. Výběr účtu jde jen funkcí vybrat_bankovni_ucet; KB, Enable Banking
  *      i stránka Banka přímým zápisem účet nevybírají (nález 2).
+ *   4. Fio a přístup k bance zapisuje jen služba funkcemi 14f; appka
+ *      integrace_uloz_tajemstvi u banky nevolá (kolo 4, nález 0).
  *
- * Databázovou stranu (spoušť, funkce výběru, obdoba ucetKbJinde) zkouší
- * supabase/tests/krok114_scenar.sql, oddíl 12h.
+ * Databázovou stranu (spoušť, funkce výběru, obdoba ucetKbJinde, Fio,
+ * tajemství) zkouší supabase/tests/krok114_scenar.sql, oddíl 12h.
  */
 
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 
 const {
-  KLICE_UCTU_BANKY, hodnotaKlice, zapsatSouhlasBanky, vybratBankovniUcet, hlaskaVyberuUctu, zpracovatCallbackSaltEdge,
+  KLICE_UCTU_BANKY, KLICE_SOUHLASU_BANKY, hodnotaKlice, navratPatriZahajiteli, zahajitPokusBanky, zapsatSouhlasBanky,
+  ulozitTajemstviPokusu, vybratBankovniUcet, dokoncitNavratZBanky, dokoncitPripojeniFio, zapisVyberuSaltEdge,
+  hlaskaVyberuUctu, zpracovatCallbackSaltEdge,
 } = await import('../lib/banka/strana-pripojeni.ts')
 
 let chyb = 0
@@ -62,6 +68,7 @@ const bezKomentaru = (t) => t.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:'"
 const FIRMA = '11111111-1111-4111-8111-111111111111'
 const JINA_FIRMA = '22222222-2222-4222-8222-222222222222'
 const BARA = '33333333-3333-4333-8333-333333333333'
+const MAJ = '44444444-4444-4444-8444-444444444444'
 const C_FIRMA = 'aaaaaaaa-0000-4000-8000-000000000001'
 const C_BARA = 'aaaaaaaa-0000-4000-8000-000000000002'
 const C_MAJ = 'aaaaaaaa-0000-4000-8000-000000000003'
@@ -69,7 +76,8 @@ const C_MAJ = 'aaaaaaaa-0000-4000-8000-000000000003'
 /*
   Falešná tabulka integrace_pripojeni pro klienta služby: filtry eq/is
   (i `externi_ucet->>klic`) se opravdu použijí na řádky a každý zápis se
-  zaznamená — kontrola se ptá, CO by služba zapsala a KAM.
+  zaznamená — kontrola se ptá, CO by služba zapsala a KAM. RPC služby
+  (banka_uloz_tajemstvi, banka_dokoncit_fio) se zaznamenají taky.
 */
 function hodnotaSloupce(radek, sloupec) {
   const m = sloupec.match(/^(\w+)->>(\w+)$/)
@@ -79,10 +87,11 @@ function hodnotaSloupce(radek, sloupec) {
   }
   return radek[sloupec] ?? null
 }
-function falesnaSluzba(radky, { chybaCteni = null, chybaZapisu = null } = {}) {
+function falesnaSluzba(radky, { chybaCteni = null, chybaZapisu = null, rpc = {} } = {}) {
   const tabulka = radky.map((r) => structuredClone(r))
   const zapisy = []
   const cteni = []
+  const volani = []
   const dotaz = (zaznam, provest) => {
     const q = {
       eq(s, h) { zaznam.filtry.push(['eq', s, h]); return q },
@@ -95,7 +104,12 @@ function falesnaSluzba(radky, { chybaCteni = null, chybaZapisu = null } = {}) {
   }
   const vyhovuje = (r, filtry) => filtry.every(([op, s, h]) => (op === 'eq' ? hodnotaSloupce(r, s) === h : hodnotaSloupce(r, s) === null))
   return {
-    tabulka, zapisy, cteni,
+    tabulka, zapisy, cteni, volani,
+    rpc(funkce, parametry) {
+      volani.push({ funkce, parametry })
+      const o = rpc[funkce] ?? { data: null, error: null }
+      return Promise.resolve(typeof o === 'function' ? o(parametry) : o)
+    },
     from(jmeno) {
       if (jmeno !== 'integrace_pripojeni') throw new Error(`jiná tabulka: ${jmeno}`)
       return {
@@ -192,6 +206,11 @@ await okAsync('webhook: připojení odpojené časem (stav chyba, odpojeno_kdy v
   const v = await zpracovatCallbackSaltEdge(s, { connection_id: 'SE-FIRMA', customer_id: FIRMA, stage: 'finish' })
   return { ok: v.zpracovano === false && s.zapisy.length === 0, namereno: `zápisů ${s.zapisy.length}` }
 })
+await okAsync('webhook: připojení odpojené stavem (stav odpojeno, odpojeno_kdy prázdné) neobnoví a nic nezapíše — kolo 4, nález 13', async () => {
+  const s = falesnaSluzba([{ ...firmaOdpojena, stav: 'odpojeno', odpojeno_kdy: null }])
+  const v = await zpracovatCallbackSaltEdge(s, { connection_id: 'SE-FIRMA', customer_id: FIRMA, stage: 'finish' })
+  return { ok: v.zpracovano === false && s.zapisy.length === 0 && s.tabulka[0].stav === 'odpojeno', namereno: `${JSON.stringify(v)}, zápisů ${s.zapisy.length}` }
+})
 await okAsync('webhook: spojení, které znají dvě připojení, nemění nic; porucha čtení = 503; bez ids nebo s cizím customer_id nic', async () => {
   const zive = { ...firmaOdpojena, stav: 'pripojeno', odpojeno_kdy: null }
   const s = falesnaSluzba([zive, { ...zive, id: C_MAJ }])
@@ -209,81 +228,225 @@ await okAsync('webhook: spojení, které znají dvě připojení, nemění nic; 
 })
 
 // ---------------------------------------------------------------------
-console.log('\n== Zápis souhlasu jako služba ==')
+console.log('\n== Zápis souhlasu jako služba — jen zahajitel posledního pokusu ==')
 
-const kbCeka = { id: C_BARA, tenant_id: FIRMA, oblast: 'banka', poskytovatel: 'kb_adaa', stav: 'pripojuje_se', odpojeno_kdy: null, externi_ucet: { pokus: 'p1' } }
+const kbCeka = { id: C_BARA, tenant_id: FIRMA, oblast: 'banka', poskytovatel: 'kb_adaa', stav: 'pripojuje_se', odpojeno_kdy: null, externi_ucet: { pokus: 'p1', zahajil: BARA } }
 const zapisKb = (externi) => ({ externiUcet: externi, stav: 'vyzaduje_pozornost', posledniChyba: 'Vyberte', posledniTestKdy: '2026-12-02T09:00:00Z' })
 const pravo = (firma = FIRMA) => falesnyPrihlaseny({ integrace_overit_spravu: { data: firma, error: null } })
+const TAJ = { sifra: 'sifra-x', otisk: 'otisk-x' }
 
 await okAsync('souhlas: uloží seznam účtů a kdo souhlas dal — jen řádek firmy, kterou vrátila databáze pod přihlášeným, bez vybraného účtu', async () => {
   const p = pravo()
   const s = falesnaSluzba([kbCeka, { ...kbCeka, tenant_id: JINA_FIRMA }])
-  const v = await zapsatSouhlasBanky(p, s, C_BARA, BARA, zapisKb({ pokus: 'p1', ucty: [{ account_id: 'A' }, { account_id: 'FIRMA' }], account_id: undefined }))
+  const v = await zapsatSouhlasBanky(p, s, C_BARA, BARA, 'p1', zapisKb({ pokus: 'p1', ucty: [{ account_id: 'A' }, { account_id: 'FIRMA' }], account_id: undefined }))
   const z = s.zapisy[0]
   return {
     ok: v.stav === 'ok' && v.tenantId === FIRMA
       && p.volani.length === 1 && p.volani[0].funkce === 'integrace_overit_spravu' && p.volani[0].parametry.p_pripojeni === C_BARA
       && JSON.stringify(s.cteni[0].filtry) === JSON.stringify([['eq', 'id', C_BARA], ['eq', 'tenant_id', FIRMA]])
       && JSON.stringify(z.filtry) === JSON.stringify([['eq', 'id', C_BARA], ['eq', 'tenant_id', FIRMA], ['is', 'odpojeno_kdy', null]])
-      && z.zmena.externi_ucet.souhlas_dal === BARA && hodnotaKlice(z.zmena.externi_ucet, 'account_id') === null
-      && z.zmena.stav === 'vyzaduje_pozornost' && s.tabulka[1].externi_ucet.ucty === undefined,
+      && z.zmena.externi_ucet.souhlas_dal === BARA && z.zmena.externi_ucet.zahajil === BARA && hodnotaKlice(z.zmena.externi_ucet, 'account_id') === null
+      && z.zmena.stav === 'vyzaduje_pozornost' && s.tabulka[1].externi_ucet.ucty === undefined && s.volani.length === 0,
     namereno: `${JSON.stringify(v)} / ${JSON.stringify(z?.zmena?.externi_ucet ?? null)}`,
   }
 })
-await okAsync('souhlas: návrat z banky, který by vybral bankovní účet nebo změnil spojení, neuloží nic — vybírá jen výběr účtu', async () => {
+await okAsync('souhlas: starý souhlas_dal a zahajil jiného člověka v zápisu se nepřevezmou — souhlas dal ten, kdo se vrátil (kolo 4, nález 6)', async () => {
   const s = falesnaSluzba([kbCeka])
-  const v = await zapsatSouhlasBanky(pravo(), s, C_BARA, BARA, zapisKb({ pokus: 'p1', account_id: 'FIRMA' }))
+  const v = await zapsatSouhlasBanky(pravo(), s, C_BARA, BARA, 'p1', zapisKb({ pokus: 'p1', souhlas_dal: MAJ, zahajil: MAJ, ucty: [{ account_id: 'A' }] }))
+  const e = s.tabulka[0].externi_ucet
+  return { ok: v.stav === 'ok' && e.souhlas_dal === BARA && e.zahajil === BARA, namereno: `souhlas_dal ${e.souhlas_dal}, zahajil ${e.zahajil}` }
+})
+await okAsync('souhlas: návrat z cizího nebo starého pokusu nezapíše nic — majitelka z Bářina pokusu, Bára se starým pokusem, bez pokusu, řádek bez zahajitele (kolo 4, nález 1)', async () => {
+  const s1 = falesnaSluzba([kbCeka])
+  const v1 = await zapsatSouhlasBanky(pravo(), s1, C_BARA, MAJ, 'p1', { ...zapisKb({ pokus: 'p1', ucty: [] }), tajemstvi: TAJ })
   const s2 = falesnaSluzba([kbCeka])
-  const v2 = await zapsatSouhlasBanky(pravo(), s2, C_BARA, BARA, zapisKb({ pokus: 'p1', account_uid: 'EB-FIRMA' }))
-  const s3 = falesnaSluzba([{ ...kbCeka, poskytovatel: 'saltedge', externi_ucet: { connection_id: 'SE-1' } }])
-  const v3 = await zapsatSouhlasBanky(pravo(), s3, C_BARA, BARA, zapisKb({ connection_id: 'SE-FIRMA' }))
-  const s4 = falesnaSluzba([{ ...kbCeka, externi_ucet: { account_id: 'A' } }])
-  const v4 = await zapsatSouhlasBanky(pravo(), s4, C_BARA, BARA, zapisKb({ account_id: undefined, ucty: [] }))
+  const v2 = await zapsatSouhlasBanky(pravo(), s2, C_BARA, BARA, 'p0', { ...zapisKb({ pokus: 'p1', ucty: [] }), tajemstvi: TAJ })
+  const s3 = falesnaSluzba([kbCeka])
+  const v3 = await zapsatSouhlasBanky(pravo(), s3, C_BARA, BARA, undefined, zapisKb({ pokus: 'p1', ucty: [] }))
+  const s4 = falesnaSluzba([{ ...kbCeka, externi_ucet: { pokus: 'p1' } }])
+  const v4 = await zapsatSouhlasBanky(pravo(), s4, C_BARA, BARA, 'p1', zapisKb({ pokus: 'p1', ucty: [] }))
+  const vse = [v1, v2, v3, v4]
+  const sluzby = [s1, s2, s3, s4]
   return {
-    ok: v.stav === 'chyba' && v2.stav === 'chyba' && v3.stav === 'chyba' && v4.stav === 'chyba'
-      && s.zapisy.length + s2.zapisy.length + s3.zapisy.length + s4.zapisy.length === 0,
-    namereno: `${v.stav} / ${v2.stav} / ${v3.stav} / ${v4.stav}`,
+    ok: vse.every((v) => v.stav === 'chyba') && sluzby.every((s) => s.zapisy.length === 0 && s.volani.length === 0),
+    namereno: vse.map((v) => v.stav).join(','),
+  }
+})
+await okAsync('souhlas: zahajitel s posledním pokusem projde — pomocník navratPatriZahajiteli vyžaduje obojí', async () => {
+  const e = { pokus: 'p1', zahajil: BARA }
+  return {
+    ok: navratPatriZahajiteli(e, BARA, 'p1') && navratPatriZahajiteli(e, BARA, ' p1 ')
+      && !navratPatriZahajiteli(e, MAJ, 'p1') && !navratPatriZahajiteli(e, BARA, 'p2') && !navratPatriZahajiteli(e, BARA, '')
+      && !navratPatriZahajiteli({ zahajil: BARA }, BARA, 'p1') && !navratPatriZahajiteli({ pokus: 'p1' }, BARA, 'p1'),
+    namereno: 'zahajitel+pokus',
+  }
+})
+await okAsync('souhlas: nový přístup k bance uloží služba funkcí banka_uloz_tajemstvi — firma z databáze, kdo = zahajitel; selhání = nic se nezapíše', async () => {
+  const s = falesnaSluzba([kbCeka])
+  const v = await zapsatSouhlasBanky(pravo(), s, C_BARA, BARA, 'p1', { ...zapisKb({ pokus: 'p1', ucty: [] }), tajemstvi: TAJ })
+  const s2 = falesnaSluzba([kbCeka], { rpc: { banka_uloz_tajemstvi: { data: null, error: { code: '23514', message: 'x' } } } })
+  const v2 = await zapsatSouhlasBanky(pravo(), s2, C_BARA, BARA, 'p1', { ...zapisKb({ pokus: 'p1', ucty: [] }), tajemstvi: TAJ })
+  return {
+    ok: v.stav === 'ok'
+      && JSON.stringify(s.volani) === JSON.stringify([{ funkce: 'banka_uloz_tajemstvi', parametry: { p_tenant: FIRMA, p_pripojeni: C_BARA, p_kdo: BARA, p_sifra: 'sifra-x', p_otisk: 'otisk-x' } }])
+      && v2.stav === 'chyba' && s2.zapisy.length === 0,
+    namereno: JSON.stringify(s.volani),
+  }
+})
+await okAsync('souhlas: návrat z banky, který by vybral bankovní účet nebo změnil spojení či účet Fio, neuloží nic — vybírá jen výběr účtu', async () => {
+  const s = falesnaSluzba([kbCeka])
+  const v = await zapsatSouhlasBanky(pravo(), s, C_BARA, BARA, 'p1', zapisKb({ pokus: 'p1', account_id: 'FIRMA' }))
+  const s2 = falesnaSluzba([kbCeka])
+  const v2 = await zapsatSouhlasBanky(pravo(), s2, C_BARA, BARA, 'p1', zapisKb({ pokus: 'p1', account_uid: 'EB-FIRMA' }))
+  const s3 = falesnaSluzba([{ ...kbCeka, poskytovatel: 'saltedge', externi_ucet: { connection_id: 'SE-1', pokus: 'p1', zahajil: BARA } }])
+  const v3 = await zapsatSouhlasBanky(pravo(), s3, C_BARA, BARA, 'p1', zapisKb({ pokus: 'p1', connection_id: 'SE-FIRMA' }))
+  const s4 = falesnaSluzba([{ ...kbCeka, externi_ucet: { account_id: 'A', pokus: 'p1', zahajil: BARA } }])
+  const v4 = await zapsatSouhlasBanky(pravo(), s4, C_BARA, BARA, 'p1', zapisKb({ pokus: 'p1', account_id: undefined, ucty: [] }))
+  const s5 = falesnaSluzba([kbCeka])
+  const v5 = await zapsatSouhlasBanky(pravo(), s5, C_BARA, BARA, 'p1', zapisKb({ pokus: 'p1', cislo_uctu: '19-2000145399', kod_banky: '0800' }))
+  return {
+    ok: [v, v2, v3, v4, v5].every((x) => x.stav === 'chyba')
+      && [s, s2, s3, s4, s5].every((x) => x.zapisy.length === 0),
+    namereno: [v, v2, v3, v4, v5].map((x) => x.stav).join(' / '),
   }
 })
 await okAsync('souhlas: obnova se stejným účtem a spojením projde (klíče beze změny, i s mezerami)', async () => {
-  const s = falesnaSluzba([{ ...kbCeka, stav: 'pripojeno', externi_ucet: { account_id: 'A', souhlas_dal: 'x' } }])
-  const v = await zapsatSouhlasBanky(pravo(), s, C_BARA, BARA, { ...zapisKb({ account_id: ' A ', ucty: [{ account_id: 'A' }] }), stav: 'pripojeno', posledniChyba: null })
+  const s = falesnaSluzba([{ ...kbCeka, stav: 'pripojeno', externi_ucet: { account_id: 'A', souhlas_dal: 'x', pokus: 'p2', zahajil: BARA } }])
+  const v = await zapsatSouhlasBanky(pravo(), s, C_BARA, BARA, 'p2', { ...zapisKb({ account_id: ' A ', pokus: 'p2', ucty: [{ account_id: 'A' }] }), stav: 'pripojeno', posledniChyba: null })
   return { ok: v.stav === 'ok' && s.tabulka[0].externi_ucet.souhlas_dal === BARA, namereno: v.stav }
+})
+await okAsync('souhlas: odmítnutí databáze 23505 (dvojice z doby před migrací) vrátí větu databáze, systémová hláška obecnou — kolo 4, nález 3', async () => {
+  const veta = 'Tenhle bankovní účet už čte jiné živé připojení firmy — dvě připojení by tytéž platby z banky zapsala na dva platební účty. Nejdřív odpojte to druhé.'
+  const s = falesnaSluzba([kbCeka], { chybaZapisu: { code: '23505', message: veta } })
+  const v = await zapsatSouhlasBanky(pravo(), s, C_BARA, BARA, 'p1', zapisKb({ pokus: 'p1', ucty: [] }))
+  const s2 = falesnaSluzba([kbCeka], { chybaZapisu: { code: '23505', message: 'duplicate key value violates unique constraint "x"' } })
+  const v2 = await zapsatSouhlasBanky(pravo(), s2, C_BARA, BARA, 'p1', zapisKb({ pokus: 'p1', ucty: [] }))
+  return {
+    ok: v.stav === 'chyba' && v.duvod === veta && v2.stav === 'chyba' && v2.duvod === 'Souhlas z banky se nepodařilo uložit — zkuste to znovu.',
+    namereno: `${v.stav === 'chyba' ? v.duvod.slice(0, 40) : v.stav} / ${v2.stav === 'chyba' ? v2.duvod.slice(0, 30) : v2.stav}`,
+  }
 })
 await okAsync('souhlas: bez práva, s divnou odpovědí, bez klíče služby, u odpojeného, jiné oblasti nebo když se nic nezmění — neuloží nic', async () => {
   const s = falesnaSluzba([kbCeka])
   const bez = falesnyPrihlaseny({ integrace_overit_spravu: { data: null, error: { code: '42501', message: 'x' } } })
-  const v1 = await zapsatSouhlasBanky(bez, s, C_BARA, BARA, zapisKb({}))
-  const v2 = await zapsatSouhlasBanky(pravo('neni-uuid'), s, C_BARA, BARA, zapisKb({}))
-  const v3 = await zapsatSouhlasBanky(pravo(), null, C_BARA, BARA, zapisKb({}))
-  const v4 = await zapsatSouhlasBanky(pravo(), s, 'neni-uuid', BARA, zapisKb({}))
-  const v5 = await zapsatSouhlasBanky(pravo(), s, C_BARA, 'neni-uuid', zapisKb({}))
+  const v1 = await zapsatSouhlasBanky(bez, s, C_BARA, BARA, 'p1', zapisKb({}))
+  const v2 = await zapsatSouhlasBanky(pravo('neni-uuid'), s, C_BARA, BARA, 'p1', zapisKb({}))
+  const v3 = await zapsatSouhlasBanky(pravo(), null, C_BARA, BARA, 'p1', zapisKb({}))
+  const v4 = await zapsatSouhlasBanky(pravo(), s, 'neni-uuid', BARA, 'p1', zapisKb({}))
+  const v5 = await zapsatSouhlasBanky(pravo(), s, C_BARA, 'neni-uuid', 'p1', zapisKb({}))
   const so = falesnaSluzba([{ ...kbCeka, stav: 'odpojeno', odpojeno_kdy: '2026-12-01T00:00:00Z' }])
-  const v6 = await zapsatSouhlasBanky(pravo(), so, C_BARA, BARA, zapisKb({}))
+  const v6 = await zapsatSouhlasBanky(pravo(), so, C_BARA, BARA, 'p1', zapisKb({}))
   const sp = falesnaSluzba([{ ...kbCeka, oblast: 'pokladna' }])
-  const v7 = await zapsatSouhlasBanky(pravo(), sp, C_BARA, BARA, zapisKb({}))
+  const v7 = await zapsatSouhlasBanky(pravo(), sp, C_BARA, BARA, 'p1', zapisKb({}))
   const sj = falesnaSluzba([{ ...kbCeka, tenant_id: JINA_FIRMA }])
-  const v8 = await zapsatSouhlasBanky(pravo(), sj, C_BARA, BARA, zapisKb({}))
+  const v8 = await zapsatSouhlasBanky(pravo(), sj, C_BARA, BARA, 'p1', zapisKb({}))
   const sz = falesnaSluzba([kbCeka], { chybaZapisu: { message: 'x' } })
-  const v9 = await zapsatSouhlasBanky(pravo(), sz, C_BARA, BARA, zapisKb({}))
+  const v9 = await zapsatSouhlasBanky(pravo(), sz, C_BARA, BARA, 'p1', zapisKb({ pokus: 'p1' }))
   const vse = [v1, v2, v3, v4, v5, v6, v7, v8, v9]
   return {
     ok: vse.every((v) => v.stav === 'chyba') && s.zapisy.length + so.zapisy.length + sp.zapisy.length + sj.zapisy.length === 0 && s.cteni.length === 0,
     namereno: vse.map((v) => v.stav).join(','),
   }
 })
-ok('souhlas: klíče účtu v appce = klíče spojení a účtu ve spoušti 14d',
-  (() => {
-    const mig = cist('supabase/migrations/20261122100000_pravo_schvalovat_platby.sql')
-    const spoust = mig.match(/create function app\.integrace_pripojeni_hlida_cil_schvalovani\(\)[\s\S]*?end \$\$;/)?.[0] ?? ''
-    const pole = [...spoust.matchAll(/foreach v_klic in array array\[([^\]]*)\]/g)].map((m) => [...m[1].matchAll(/'(\w+)'/g)].map((x) => x[1]))
-    return JSON.stringify([...KLICE_UCTU_BANKY]) === JSON.stringify([...(pole[0] ?? []), ...(pole[1] ?? [])])
-  })(),
-  [...KLICE_UCTU_BANKY].join(','))
+{
+  const mig = cist('supabase/migrations/20261122100000_pravo_schvalovat_platby.sql')
+  const spoust = mig.match(/create function app\.integrace_pripojeni_hlida_cil_schvalovani\(\)[\s\S]*?end \$\$;/)?.[0] ?? ''
+  const pole = [...spoust.matchAll(/foreach v_klic in array array\[([^\]]*)\]/g)].map((m) => [...m[1].matchAll(/'(\w+)'/g)].map((x) => x[1]))
+  ok('souhlas: klíče účtu v appce = klíče spojení a účtu ve spoušti 14d',
+    pole.length === 3 && JSON.stringify([...KLICE_UCTU_BANKY]) === JSON.stringify([...(pole[0] ?? []), ...(pole[1] ?? [])]),
+    [...KLICE_UCTU_BANKY].join(','))
+  ok('souhlas: klíče souhlasu v appce = údaje ze souhlasu ve spoušti 14d (i kdo pokus zahájil)',
+    pole.length === 3 && JSON.stringify([...KLICE_SOUHLASU_BANKY]) === JSON.stringify(pole[2] ?? []) && KLICE_SOUHLASU_BANKY.includes('zahajil'),
+    `${[...KLICE_SOUHLASU_BANKY].join(',')} / ${(pole[2] ?? []).join(',')}`)
+}
 
 // ---------------------------------------------------------------------
-console.log('\n== Výběr účtu funkcí vybrat_bankovni_ucet ==')
+console.log('\n== Zahájení pokusu a registrace jako služba ==')
 
+const ebPrazdne = { id: C_BARA, tenant_id: FIRMA, oblast: 'banka', poskytovatel: 'enablebanking', stav: 'pripojuje_se', odpojeno_kdy: null, externi_ucet: { aspsp: 'KB' } }
+
+await okAsync('pokus: služba zapíše pokus a kdo ho zahájil (vždy přihlášený) — jen řádek firmy z databáze; přístup pro pokus přes banka_uloz_tajemstvi', async () => {
+  const s = falesnaSluzba([{ ...ebPrazdne, externi_ucet: { aspsp: 'KB', zahajil: MAJ, pokus: 'stary' } }, { ...ebPrazdne, tenant_id: JINA_FIRMA }])
+  const v = await zahajitPokusBanky(pravo(), s, C_BARA, BARA, { provoz: { pokus: 'p9', pokus_kdy: 'T' }, znovu: true, tajemstvi: TAJ })
+  const z = s.zapisy[0]
+  return {
+    ok: v.stav === 'ok' && v.tenantId === FIRMA && s.zapisy.length === 1
+      && JSON.stringify(z.filtry) === JSON.stringify([['eq', 'id', C_BARA], ['eq', 'tenant_id', FIRMA], ['is', 'odpojeno_kdy', null]])
+      && JSON.stringify(s.tabulka[0].externi_ucet) === JSON.stringify({ aspsp: 'KB', zahajil: BARA, pokus: 'p9', pokus_kdy: 'T' })
+      && s.tabulka[0].stav === 'pripojuje_se' && s.tabulka[0].posledni_chyba === null
+      && s.tabulka[1].externi_ucet.zahajil === undefined
+      && s.volani.length === 1 && s.volani[0].funkce === 'banka_uloz_tajemstvi' && s.volani[0].parametry.p_kdo === BARA && s.volani[0].parametry.p_tenant === FIRMA,
+    namereno: JSON.stringify(s.tabulka[0].externi_ucet),
+  }
+})
+await okAsync('pokus: zahájení s klíčem účtu nebo souhlasu (zahajil, souhlas_dal, ucty, account_id, cislo_uctu) nebo bez pokusu neuloží nic', async () => {
+  const pokusy = [
+    { pokus: 'p', zahajil: MAJ }, { pokus: 'p', souhlas_dal: MAJ }, { pokus: 'p', ucty: [] },
+    { pokus: 'p', account_id: 'A' }, { pokus: 'p', cislo_uctu: '1' }, { pokus_kdy: 'T' },
+  ]
+  const vysledky = []
+  let zapisu = 0
+  for (const provoz of pokusy) {
+    const s = falesnaSluzba([ebPrazdne])
+    vysledky.push(await zahajitPokusBanky(pravo(), s, C_BARA, BARA, { provoz }))
+    zapisu += s.zapisy.length + s.volani.length
+  }
+  return { ok: vysledky.every((v) => v.stav === 'chyba') && zapisu === 0, namereno: vysledky.map((v) => v.stav).join(',') }
+})
+await okAsync('pokus: bez práva, bez služby nebo u odpojeného neuloží nic', async () => {
+  const bez = falesnyPrihlaseny({ integrace_overit_spravu: { data: null, error: { code: '42501', message: 'x' } } })
+  const s = falesnaSluzba([ebPrazdne])
+  const v1 = await zahajitPokusBanky(bez, s, C_BARA, BARA, { provoz: { pokus: 'p' } })
+  const v2 = await zahajitPokusBanky(pravo(), null, C_BARA, BARA, { provoz: { pokus: 'p' } })
+  const so = falesnaSluzba([{ ...ebPrazdne, odpojeno_kdy: '2026-12-01T00:00:00Z' }])
+  const v3 = await zahajitPokusBanky(pravo(), so, C_BARA, BARA, { provoz: { pokus: 'p' } })
+  return { ok: [v1, v2, v3].every((v) => v.stav === 'chyba') && s.zapisy.length + so.zapisy.length === 0, namereno: [v1, v2, v3].map((v) => v.stav).join(',') }
+})
+await okAsync('registrace: přístup z registrace KB uloží služba jen zahajiteli posledního pokusu', async () => {
+  const s = falesnaSluzba([kbCeka])
+  const v = await ulozitTajemstviPokusu(pravo(), s, C_BARA, BARA, 'p1', TAJ)
+  const s2 = falesnaSluzba([kbCeka])
+  const v2 = await ulozitTajemstviPokusu(pravo(), s2, C_BARA, MAJ, 'p1', TAJ)
+  const s3 = falesnaSluzba([kbCeka])
+  const v3 = await ulozitTajemstviPokusu(pravo(), s3, C_BARA, BARA, 'p0', TAJ)
+  return {
+    ok: v.stav === 'ok' && s.volani.length === 1 && s.volani[0].parametry.p_kdo === BARA
+      && v2.stav === 'chyba' && v3.stav === 'chyba' && s2.volani.length + s3.volani.length === 0,
+    namereno: `${v.stav} / ${v2.stav} / ${v3.stav}`,
+  }
+})
+
+// ---------------------------------------------------------------------
+console.log('\n== Fio a výběr účtu ==')
+
+const UDAJE_FIO = { cisloUctu: '2000145399', kodBanky: '2010', mena: 'CZK', tajemstvi: TAJ }
+await okAsync('Fio: dokončí funkce banka_dokoncit_fio jako služba — firma z databáze pod přihlášeným, kdo = přihlášený, číslo účtu, token', async () => {
+  const p = pravo()
+  const s = falesnaSluzba([], { rpc: { banka_dokoncit_fio: { data: 'pripojeno', error: null } } })
+  const v = await dokoncitPripojeniFio(p, s, C_BARA, BARA, UDAJE_FIO)
+  return {
+    ok: v.stav === 'ok' && p.volani.length === 1 && p.volani[0].funkce === 'integrace_overit_spravu'
+      && JSON.stringify(s.volani) === JSON.stringify([{ funkce: 'banka_dokoncit_fio', parametry: {
+        p_tenant: FIRMA, p_pripojeni: C_BARA, p_kdo: BARA, p_cislo_uctu: '2000145399', p_kod_banky: '2010', p_mena: 'CZK', p_sifra: 'sifra-x', p_otisk: 'otisk-x',
+      } }]),
+    namereno: JSON.stringify(s.volani),
+  }
+})
+await okAsync('Fio: odmítnutí 23505 (účet čte jiné živé připojení) vrátí větu databáze; bez práva nebo služby se funkce nevolá; jiná odpověď = chyba', async () => {
+  const veta = 'Tenhle bankovní účet už čte jiné živé připojení firmy — dvě připojení by tytéž platby z banky zapsala na dva platební účty. Nejdřív odpojte to druhé.'
+  const s = falesnaSluzba([], { rpc: { banka_dokoncit_fio: { data: null, error: { code: '23505', message: veta } } } })
+  const v = await dokoncitPripojeniFio(pravo(), s, C_BARA, BARA, UDAJE_FIO)
+  const bez = falesnyPrihlaseny({ integrace_overit_spravu: { data: null, error: { code: '42501', message: 'x' } } })
+  const s2 = falesnaSluzba([])
+  const v2 = await dokoncitPripojeniFio(bez, s2, C_BARA, BARA, UDAJE_FIO)
+  const v3 = await dokoncitPripojeniFio(pravo(), null, C_BARA, BARA, UDAJE_FIO)
+  const s4 = falesnaSluzba([], { rpc: { banka_dokoncit_fio: { data: 'neco', error: null } } })
+  const v4 = await dokoncitPripojeniFio(pravo(), s4, C_BARA, BARA, UDAJE_FIO)
+  return {
+    ok: v.stav === 'chyba' && v.duvod === veta && v2.stav === 'chyba' && s2.volani.length === 0 && v3.stav === 'chyba' && v4.stav === 'chyba',
+    namereno: [v, v2, v3, v4].map((x) => x.stav).join(','),
+  }
+})
 await okAsync('výběr: volá vybrat_bankovni_ucet s firmou, připojením a účtem; „pripojeno" = hotovo', async () => {
   const p = falesnyPrihlaseny({ vybrat_bankovni_ucet: { data: 'pripojeno', error: null } })
   const v = await vybratBankovniUcet(p, FIRMA, C_BARA, 'A')
@@ -311,6 +474,44 @@ await okAsync('výběr: odmítnutí se řekne větou — jen pobočky vlastní v
     namereno: `${v.stav} / ${v2.stav}`,
   }
 })
+await okAsync('návrat v jednom kroku: souhlas uloží služba, pak výběr funkcí za firmu z databáze; odmítnutý výběr vrátí větu databáze s krokem „výběr"', async () => {
+  const veta = 'Tenhle bankovní účet už čte jiné živé připojení firmy — …'
+  const p = falesnyPrihlaseny({ integrace_overit_spravu: { data: FIRMA, error: null }, vybrat_bankovni_ucet: { data: null, error: { code: '23505', message: veta } } })
+  const s = falesnaSluzba([kbCeka])
+  const v = await dokoncitNavratZBanky(p, s, C_BARA, BARA, 'p1', zapisKb({ pokus: 'p1', ucty: [{ account_uid: 'U' }] }), 'U')
+  const p2 = falesnyPrihlaseny({ integrace_overit_spravu: { data: FIRMA, error: null }, vybrat_bankovni_ucet: { data: 'pripojeno', error: null } })
+  const s2 = falesnaSluzba([kbCeka])
+  const v2 = await dokoncitNavratZBanky(p2, s2, C_BARA, BARA, 'p1', zapisKb({ pokus: 'p1', ucty: [{ account_uid: 'U' }] }), 'U')
+  return {
+    ok: v.stav === 'chyba' && v.duvod === veta && v.krok === 'vyber' && s.zapisy.length === 1
+      && v2.stav === 'ok' && JSON.stringify(p2.volani.map((x) => x.funkce)) === JSON.stringify(['integrace_overit_spravu', 'vybrat_bankovni_ucet'])
+      && p2.volani[1].parametry.p_tenant === FIRMA && p2.volani[1].parametry.p_ucet === 'U',
+    namereno: `${JSON.stringify(v)} / ${v2.stav}`,
+  }
+})
+await okAsync('návrat v jednom kroku: neuložený souhlas (cizí pokus) výběr nezkusí — krok „souhlas"', async () => {
+  const p = falesnyPrihlaseny({ integrace_overit_spravu: { data: FIRMA, error: null }, vybrat_bankovni_ucet: { data: 'pripojeno', error: null } })
+  const s = falesnaSluzba([kbCeka])
+  const v = await dokoncitNavratZBanky(p, s, C_BARA, MAJ, 'p1', zapisKb({ pokus: 'p1', ucty: [] }), 'U')
+  return { ok: v.stav === 'chyba' && v.krok === 'souhlas' && !p.volani.some((x) => x.funkce === 'vybrat_bankovni_ucet') && s.zapisy.length === 0, namereno: JSON.stringify(v) }
+})
+await okAsync('Salt Edge: výběr zapíše account_id, IBAN a měnu VYBRANÉHO účtu ze seznamu — ne jiného, staré IBAN a měna pryč (kolo 4, nález 0)', async () => {
+  const seznam = [{ providerAccountId: 'A1', iban: 'CZ65 0800 0000 1920 0014 5399', mena: 'czk' }, { providerAccountId: 'A2', iban: 'CZ00', mena: 'EUR' }]
+  const v = zapisVyberuSaltEdge({ connection_id: 'SE', iban: 'STARY', mena: 'USD' }, ' A1 ', seznam)
+  const v2 = zapisVyberuSaltEdge({ connection_id: 'SE' }, 'A2', [{ providerAccountId: 'A2', iban: null, mena: null }])
+  return {
+    ok: v.stav === 'ok' && JSON.stringify(v.externiUcet) === JSON.stringify({ connection_id: 'SE', account_id: 'A1', iban: 'CZ6508000000192000145399', mena: 'CZK' })
+      && v2.stav === 'ok' && JSON.stringify(v2.externiUcet) === JSON.stringify({ connection_id: 'SE', account_id: 'A2' }),
+    namereno: `${JSON.stringify(v.externiUcet ?? v)} / ${JSON.stringify(v2.externiUcet ?? v2)}`,
+  }
+})
+await okAsync('Salt Edge: už vybraný účet, účet mimo seznam a prázdný výběr = chyba', async () => {
+  const seznam = [{ providerAccountId: 'A1', iban: null, mena: 'CZK' }]
+  const v1 = zapisVyberuSaltEdge({ connection_id: 'SE', account_id: 'A0' }, 'A1', seznam)
+  const v2 = zapisVyberuSaltEdge({ connection_id: 'SE' }, 'CIZI', seznam)
+  const v3 = zapisVyberuSaltEdge({ connection_id: 'SE' }, ' ', seznam)
+  return { ok: [v1, v2, v3].every((v) => v.stav === 'chyba') && /už je/.test(v1.duvod) && /ze seznamu/.test(v2.duvod), namereno: [v1, v2, v3].map((v) => v.stav).join(',') }
+})
 
 // ---------------------------------------------------------------------
 console.log('\n== Cesty appky ==')
@@ -328,48 +529,100 @@ const funkce = (jmeno) => akce.match(new RegExp(`export async function ${jmeno}[
 }
 {
   const se = funkce('vybratUcetSaltEdge')
-  const iPravo = se.indexOf('if (!(await smiUdelitSchvalovani(supabase, tenantId))) {')
+  const iPravo = se.search(/if \(!\(await smiUdelitSchvalovani\(supabase, tenantId\)\)\) \{\s*redirect\(/)
   const iSeznam = se.indexOf('const seznam = await nactiUctySaltEdge(connectionId)')
-  const iVSeznamu = se.indexOf('if (!seznam.ucty.some((u) => u.providerAccountId === accountId)) {')
-  const iJednou = se.indexOf('if (externiUcet.account_id) {')
-  const iZapis = se.indexOf('.update({ externi_ucet: { ...externiUcet, account_id: accountId } })')
-  ok('stránka Banka, Salt Edge: účet vybere jen kdo smí udělovat schvalování, jednou, jen ze seznamu Salt Edge — otázka 170',
-    iPravo > 0 && iJednou > iPravo && iSeznam > iJednou && iVSeznamu > iSeznam && iZapis > iVSeznamu
+  const iVyber = se.indexOf('const vyber = zapisVyberuSaltEdge(externiUcet, accountId, seznam.ucty)')
+  const iVyberChyba = se.search(/if \(vyber\.stav === 'chyba'\) \{\s*redirect\([^\n]*vyber\.duvod/)
+  const iZapis = se.indexOf('.update({ externi_ucet: vyber.externiUcet })')
+  ok('stránka Banka, Salt Edge: účet vybere jen kdo smí udělovat schvalování (odmítnutí přesměruje), jen přes zapisVyberuSaltEdge ze seznamu Salt Edge — otázka 170',
+    iPravo > 0 && iSeznam > iPravo && iVyber > iSeznam && iVyberChyba > iVyber && iZapis > iVyberChyba
+    && (se.match(/\.update\(/g) ?? []).length === 1
     && /if \(error\) \{\s+redirect\([^\n]*hlaskaVyberuUctu\(error\)/.test(se),
-    `právo ${iPravo}, jednou ${iJednou}, seznam ${iSeznam}/${iVSeznamu}, zápis ${iZapis}`)
+    `právo ${iPravo}, seznam ${iSeznam}, výběr ${iVyber}/${iVyberChyba}, zápis ${iZapis}`)
 }
 {
   const zahajit = funkce('zahajitPripojeniSaltEdgeAkce')
-  const iNabidka = zahajit.indexOf("if (!REGISTR_BANK.najit('saltedge')?.nabizetPripojeni()) {")
+  const iNabidka = zahajit.search(/if \(!REGISTR_BANK\.najit\('saltedge'\)\?\.nabizetPripojeni\(\)\) \{\s*redirect\(/)
   const iZalozeni = zahajit.indexOf('.insert({')
-  ok('stránka Banka: nové připojení Salt Edge se nezaloží, dokud ho registr nenabízí — otázka 169',
+  ok('stránka Banka: nové připojení Salt Edge se nezaloží, dokud ho registr nenabízí (odmítnutí přesměruje) — otázka 169',
     iNabidka > 0 && iZalozeni > iNabidka, `nabídka ${iNabidka}, založení ${iZalozeni}`)
 }
 {
+  const fio = funkce('pripojitFioUcet')
+  const iInsert = fio.indexOf(".from('integrace_pripojeni')\n    .insert({")
+  const telo = fio.slice(iInsert, fio.indexOf('.select(', iInsert))
+  const iDokonceni = fio.indexOf('const dokonceni = await dokoncitPripojeniFio(supabase, sluzbaBanky(), pripojeni.id as string, prihlaseni.user.id, {')
+  const iChyba = fio.search(/if \(dokonceni\.stav === 'chyba'\) \{[\s\S]*?\.update\(\{ stav: 'odpojeno', odpojeno_kdy: [^}]*\}\)[\s\S]*?redirect\([^\n]*dokonceni\.duvod/)
+  const iZustatek = fio.indexOf("from('bankovni_zustatky')")
+  ok('stránka Banka, Fio: připojení založí čekající s prázdnou bankovní stranou, číslo účtu a token zapíše služba; nedokončené odpojí dřív, než se zapíše zůstatek — kolo 4, nález 0',
+    iInsert > 0 && /stav: 'pripojuje_se',/.test(telo) && /externi_ucet: \{\},/.test(telo) && !/cislo_uctu|kod_banky|mena:/.test(telo)
+    && iDokonceni > iInsert && iChyba > iDokonceni && iZustatek > iChyba,
+    `založení ${iInsert}, dokončení ${iDokonceni}, chyba ${iChyba}, zůstatek ${iZustatek}`)
+}
+{
+  const eb = funkce('zahajitPripojeniEnableBanking')
+  const iPokus = eb.indexOf('? await zahajitPokusBanky(supabase, sluzbaBanky(), pripojeni.id as string, prihlaseni.user.id, { provoz: { pokus, pokus_kdy: new Date().toISOString() } })')
+  const iChyba = eb.search(/if \(zahajeni\.stav === 'chyba'\) \{[\s\S]*?redirect\(/)
+  const iBanka = eb.indexOf("await enableBankingProvider.zahajitPripojeni!(navratovaAdresa, aspspNazev, vytvoritStavKb(pripojeni.id as string, rozsah, 'enablebanking', pokus))")
+  ok('stránka Banka, Enable Banking: pokus a zahajitele zapíše služba dřív, než se jde do banky; id a pokus nese podepsaný state, ne adresa — kolo 4, nález 1',
+    iPokus > 0 && iChyba > iPokus && iBanka > iChyba && !/pripojeni=/.test(eb),
+    `pokus ${iPokus}, chyba ${iChyba}, banka ${iBanka}`)
+}
+{
+  const kb = funkce('zahajitPripojeniKb')
+  const obnova = funkce('obnovitSouhlasKb')
+  const iPokus = kb.indexOf('const zahajeni = await zahajitPokusBanky(supabase, sluzbaBanky(), pripojeni.id, prihlaseni.user.id, {')
+  const iChyba = kb.search(/if \(zahajeni\.stav === 'chyba'\) \{[\s\S]*?redirect\(/)
+  const iBanka = kb.indexOf("redirect(adresaRegistrace(konf, { klicSifrovani, navratUri, state: vytvoritStavKb(pripojeni.id as string, rozsah, 'registrace', pokus) }))")
+  const iObnovaPokus = obnova.indexOf('const zahajeni = await zahajitPokusBanky(supabase, sluzbaBanky(), pripojeni.id as string, prihlaseni.user.id, {')
+  const iObnovaBanka = obnova.indexOf("state: vytvoritStavKb(pripojeni.id as string, rozsah, 'souhlas', pokus)")
+  ok('stránka Banka, KB: pokus, zahajitele a klíč registrace zapíše služba, i u obnovy souhlasu; přímo do připojení klíče nepíše — kolo 4, nález 1',
+    iPokus > 0 && /tajemstvi: \{ sifra, otisk \}/.test(kb) && iChyba > iPokus && iBanka > iChyba
+    && iObnovaPokus > 0 && iObnovaBanka > iObnovaPokus && !/\.update\(\{[^}]*externi_ucet/.test(kb),
+    `pokus ${iPokus}, chyba ${iChyba}, banka ${iBanka}; obnova ${iObnovaPokus}/${iObnovaBanka}`)
+}
+{
+  const soubory = ['app/[rozsah]/finance/integrace/banka/akce.ts', 'app/api/integrace/kb/vratit/route.ts', 'app/api/integrace/kb/registrace/route.ts', 'app/api/integrace/enablebanking/vratit/route.ts']
+  const kde = soubory.filter((f) => /integrace_uloz_tajemstvi/.test(bezKomentaru(cist(f))))
+  ok('banka: appka přístup k bance neukládá přes integrace_uloz_tajemstvi (databáze ho přihlášenému odmítne) — kolo 4, nález 0',
+    kde.length === 0, kde.join(', ') || '—')
+}
+{
   const kb = bezKomentaru(cist('app/api/integrace/kb/vratit/route.ts'))
-  const iZapis = kb.indexOf('const zapis = await zapsatSouhlasBanky(supabase, klientUlohy() as unknown as KlientSluzby | null, pripojeni.id as string, prihlaseni.user.id, {')
-  const iZapisChyba = kb.indexOf("if (zapis.stav === 'chyba') return nahlasit(zapis.duvod)")
-  const iVyber = kb.indexOf('const vyber = await vybratBankovniUcet(supabase, zapis.tenantId, pripojeni.id as string, jediny.account_id)')
-  const iVyberChyba = kb.indexOf("if (vyber.stav === 'chyba') return cil({ chyba: vyber.duvod })")
+  const iVazba = kb.search(/if \(!navratPatriZahajiteli\(ucet, prihlaseni\.user\.id, stav\.k\)\) \{\s*return cil\(/)
+  const iVymena = kb.indexOf('await vymenitKod(')
+  const iZapis = kb.indexOf('const navrat = await dokoncitNavratZBanky(supabase, klientUlohy() as unknown as KlientSluzby | null, pripojeni.id as string, prihlaseni.user.id, stav.k, {')
+  const iZapisChyba = kb.indexOf("if (navrat.stav === 'chyba') return navrat.krok === 'vyber' ? cil({ chyba: navrat.duvod }) : nahlasit(navrat.duvod)")
   const iSync = kb.indexOf('await synchronizovatKbPripojeni(')
-  ok('KB návrat: souhlas uloží služba, účet vybere funkce, obojí se čte dřív, než appka ohlásí připojeno; přímo do připojení nezapisuje bankovní stranu',
-    iZapis > 0 && iZapisChyba > iZapis && iVyber > iZapisChyba && iVyberChyba > iVyber && iSync > iVyberChyba
+  ok('KB návrat: jen zahajitel posledního pokusu (dřív, než se kód vymění); souhlas a přístup uloží služba, jediný účet vybere funkce, obojí se čte dřív, než appka ohlásí připojeno',
+    iVazba > 0 && iVymena > iVazba && iZapis > iVymena && iZapisChyba > iZapis && iSync > iZapisChyba
+    && /tajemstvi: \{ sifra: novaSifra, otisk \},/.test(kb) && /\}, jediny && !obsazeny \? jediny\.account_id : null\)/.test(kb)
     && !/update\(\{[^}]*externi_ucet/.test(kb) && !/account_id: vybrany/.test(kb),
-    `zápis ${iZapis}/${iZapisChyba}, výběr ${iVyber}/${iVyberChyba}, stažení ${iSync}`)
+    `vazba ${iVazba}, výměna ${iVymena}, zápis ${iZapis}/${iZapisChyba}, stažení ${iSync}`)
+}
+{
+  const reg = bezKomentaru(cist('app/api/integrace/kb/registrace/route.ts'))
+  ok('KB registrace: pokus jen zahajitele (i kandidáti bez state), přístup z registrace uloží služba',
+    /const pokusSedi = \(s: StavKb, radek: Radek\) => navratPatriZahajiteli\(radek\.externi_ucet, uzivatel, s\.k\)/.test(reg)
+    && /\.filter\(\(k\) => navratPatriZahajiteli\(k\.externi_ucet, uzivatel,/.test(reg)
+    && /const ulozeni = await ulozitTajemstviPokusu\(supabase, klientUlohy\(\) as unknown as KlientSluzby \| null, pripojeni\.id, uzivatel, stav\.k, \{ sifra, otisk \}\)\n\s*if \(ulozeni\.stav === 'chyba'\) return oznacitChybu\(/.test(reg))
 }
 {
   const eb = bezKomentaru(cist('app/api/integrace/enablebanking/vratit/route.ts'))
-  const iZapis = eb.indexOf('const zapis = await zapsatSouhlasBanky(supabase, klientUlohy() as unknown as KlientSluzby | null, pripojeni.id as string, prihlaseni.user.id, {')
-  const iZapisChyba = eb.indexOf("if (zapis.stav === 'chyba') duvod = zapis.duvod")
-  const iVyber = eb.indexOf('const vyber = await vybratBankovniUcet(supabase, tenantId, pripojeni.id as string, ucet.providerAccountId)')
-  const iVyberChyba = eb.indexOf("if (vyber.stav === 'chyba') duvod = vyber.duvod")
+  const iStav = eb.indexOf("if (!stav || stav.f !== 'enablebanking' || !stav.r) return NextResponse.redirect(new URL('/', request.url))")
+  const iVazba = eb.search(/if \(!navratPatriZahajiteli\(pripojeni\.externi_ucet, prihlaseni\.user\.id, stav\.k\)\) \{\s*return cil\(/)
+  const iBanka = eb.indexOf('await enableBankingProvider.dokoncitCallback!(request.url)')
+  const iZapis = eb.indexOf('const navrat = await dokoncitNavratZBanky(supabase, klientUlohy() as unknown as KlientSluzby | null, pripojeni.id as string, prihlaseni.user.id, stav.k, {')
+  const iZapisChyba = eb.indexOf("if (navrat.stav === 'chyba') duvod = navrat.duvod")
   const iChyba = eb.search(/if \(duvod \|\| !ucet\) \{[\s\S]*?\.update\(\{ stav: 'chyba', posledni_chyba: chyba,[\s\S]*?return cil\(\{ chyba \}\)/)
   const iZustatek = eb.indexOf("from('bankovni_zustatky')")
-  ok('Enable Banking návrat: souhlas uloží služba, účet vybere funkce a odmítnutí skončí chybou dřív, než se zapíše zůstatek; prázdný seznam účtů nespadne',
-    iZapis > 0 && iZapisChyba > iZapis && iVyber > iZapisChyba && iVyberChyba > iVyber && iChyba > iVyberChyba && iZustatek > iChyba
+  ok('Enable Banking návrat: id a pokus jen z podepsaného state, jen zahajitel; souhlas uloží služba, účet vybere funkce a odmítnutí skončí chybou dřív, než se zapíše zůstatek',
+    iStav > 0 && iVazba > iStav && iBanka > iVazba && iZapis > iBanka && iZapisChyba > iZapis && iChyba > iZapisChyba && iZustatek > iChyba
+    && /\}, ucet\.providerAccountId\)/.test(eb)
     && /let duvod: string \| null = ucet \? null : 'Enable Banking nevrátil žádný účet/.test(eb)
+    && !/searchParams\.get\('pripojeni'\)/.test(eb) && !/searchParams\.get\('rozsah'\)/.test(eb)
     && !/update\(\{[^}]*externi_ucet/.test(eb) && !/account_uid: ucet/.test(eb),
-    `zápis ${iZapis}/${iZapisChyba}, výběr ${iVyber}/${iVyberChyba}, chyba ${iChyba}, zůstatek ${iZustatek}`)
+    `state ${iStav}, vazba ${iVazba}, banka ${iBanka}, zápis ${iZapis}/${iZapisChyba}, chyba ${iChyba}, zůstatek ${iZustatek}`)
 }
 {
   const webhook = bezKomentaru(cist('app/api/integrace/saltedge/webhook/route.ts'))
@@ -380,8 +633,8 @@ const funkce = (jmeno) => akce.match(new RegExp(`export async function ${jmeno}[
     && !/\.from\(/.test(webhook) && !/pripojuje_se/.test(webhook))
 }
 {
-  // souhlas_dal zapisuje jen zápis souhlasu (služba) — nikde jinde
-  // v appce se nenastavuje ani nekopíruje z prohlížeče.
+  // souhlas_dal a zahajil zapisuje jen server (lib/banka/strana-pripojeni.ts)
+  // — nikde jinde v appce se nenastavují ani nekopírují z prohlížeče.
   const soubory = []
   const projit = (adr) => {
     for (const j of readdirSync(adr)) {
@@ -398,6 +651,9 @@ const funkce = (jmeno) => akce.match(new RegExp(`export async function ${jmeno}[
     kde.join(',') === 'lib/banka/strana-pripojeni.ts,lib/kb-adaa.ts' && vTypu === 1
     && /\n  souhlas_dal\?: string\n/.test(bezKomentaru(cist('lib/kb-adaa.ts'))),
     `${kde.join(', ') || '—'}; v typu ${vTypu}×`)
+  const kdeZahajil = soubory.filter((f) => /zahajil/.test(bezKomentaru(cist(f))))
+  ok('zahajil zapisuje jen lib/banka/strana-pripojeni.ts — nikde jinde v appce',
+    kdeZahajil.join(',') === 'lib/banka/strana-pripojeni.ts', kdeZahajil.join(', ') || '—')
 }
 
 console.log(chyb === 0 ? '\nVŠECHNO PROŠLO' : `\nSELHALO: ${chyb}`)

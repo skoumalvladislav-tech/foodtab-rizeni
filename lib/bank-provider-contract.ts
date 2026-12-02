@@ -81,7 +81,7 @@ export type BankDataProvider = {
   overitToken?(token: string): Promise<VysledekOvereni>
 
   /** `zpusobPripojeni: 'souhlas_redirect'` (PSD2 agregátor) — appka přesměruje uživatele na vrácenou adresu. */
-  zahajitPripojeni?(navratovaAdresa: string, odkaz: string): Promise<{ stav: 'ok'; presmerovatNa: string } | { stav: 'chyba'; duvod: string }>
+  zahajitPripojeni?(navratovaAdresa: string, odkaz: string, state?: string): Promise<{ stav: 'ok'; presmerovatNa: string } | { stav: 'chyba'; duvod: string }>
   /** Po návratu z banky appka zjistí výsledek dotazem na STAV u poskytovatele, ne z parametrů v URL (ty některý poskytovatel nedává). */
   dokoncitCallback?(odkaz: string): Promise<VysledekOvereni>
 

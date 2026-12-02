@@ -22,6 +22,7 @@ import { adresaAutorizace, adresaRegistrace, konfiguraceKb, novyKlicSifrovani, t
 import { synchronizovatKbPripojeni } from '@/lib/kb-adaa-sync'
 import { vytvoritStavKb } from '@/lib/kb-adaa-stav'
 import { ucetKbJinde } from '@/lib/kb-adaa-ucty'
+import { klientUlohy } from '@/lib/supabase/uloha'
 // 23505 (účet už má připojení) i 23514 (účet je vypnutý — spoušť
 // trg_pripojeni_vypnuteho_uctu, krok 3) se řekne větou, ne „nepodařilo".
 import { hlaskaZalozeniPripojeni } from '@/lib/finance-ucty-pobocek'
@@ -30,7 +31,14 @@ import { hlaskaZalozeniPripojeni } from '@/lib/finance-ucty-pobocek'
 import { hlaskaPripojeniBanky, smiUdelitSchvalovani } from '@/lib/schvalovani'
 // Bankovní účet v připojení vybírá jen funkce vybrat_bankovni_ucet
 // (migrace 14e) — přímý zápis ho bez práva udělovat schvalování odmítne.
-import { hlaskaVyberuUctu, vybratBankovniUcet } from '@/lib/banka/strana-pripojeni'
+// Bankovní stranu (pokus a kdo ho zahájil, Fio, přístup k bance) zapisuje
+// server jako služba (14d, 14f) — lib/banka/strana-pripojeni.ts.
+import {
+  dokoncitPripojeniFio, hlaskaVyberuUctu, vybratBankovniUcet, zahajitPokusBanky, zapisVyberuSaltEdge, type KlientSluzby,
+} from '@/lib/banka/strana-pripojeni'
+
+/** Klient služby pro zápis bankovní strany (výjimka v lib/supabase/uloha.ts). */
+const sluzbaBanky = () => klientUlohy() as unknown as KlientSluzby | null
 
 /**
  * Stejný vzor jako `zakladniAdresa` v nastaveni/lide/akce.ts (pozvánky
@@ -108,6 +116,14 @@ export async function pripojitFioUcet(formData: FormData): Promise<void> {
     redirect(`/${rozsah}/finance/integrace/banka?chyba=${encodeURIComponent(`Token se nepodařilo ověřit: ${overeni.duvod}`)}`)
   }
 
+  const { data: prihlaseni } = await supabase.auth.getUser()
+  if (!prihlaseni.user) redirect('/prihlaseni')
+
+  // Čekající připojení s prázdnou bankovní stranou: číslo účtu, měnu
+  // a token zapíše až server (dokoncitPripojeniFio → banka_dokoncit_fio,
+  // migrace 14f) — přihlášený je nezapíše (spoušť 14d) a token mu
+  // databáze neuloží. U Fio je bankovní stranou token (kontrola 2. 12.,
+  // kolo 4, nález 0). ROZHODNOUT: (otázka 174)
   const { data: pripojeni, error: chybaPripojeni } = await supabase
     .from('integrace_pripojeni')
     .insert({
@@ -120,11 +136,9 @@ export async function pripojitFioUcet(formData: FormData): Promise<void> {
       rezim: 'zakaznicky',
       nazev: nazev || `Fio — ${overeni.info.cisloUctu}`,
       platebni_ucet_id: platebniUcetId,
-      stav: 'pripojeno',
-      externi_ucet: { cislo_uctu: overeni.info.cisloUctu, kod_banky: overeni.info.kodBanky, mena: overeni.info.mena },
+      stav: 'pripojuje_se',
+      externi_ucet: {},
       capabilities: { cteni: true, zapis: false, inkrementalni_sync: true, firemni_ucty: true },
-      posledni_test_kdy: new Date().toISOString(),
-      posledni_test_ok: true,
       interval_synchronizace_minut: intervalSynchronizaceMinut,
     })
     .select('id')
@@ -136,9 +150,22 @@ export async function pripojitFioUcet(formData: FormData): Promise<void> {
   }
 
   const { sifra, otisk } = zasifrovat({ token })
-  const { error: chybaKlice } = await supabase.rpc('integrace_uloz_tajemstvi', { p_pripojeni: pripojeni.id, p_sifra: sifra, p_otisk: otisk })
-  if (chybaKlice) {
-    redirect(`/${rozsah}/finance/integrace/banka?chyba=${encodeURIComponent('Připojení se založilo, ale token se neuložil — zkuste to znovu.')}`)
+  const dokonceni = await dokoncitPripojeniFio(supabase, sluzbaBanky(), pripojeni.id as string, prihlaseni.user.id, {
+    cisloUctu: overeni.info.cisloUctu,
+    kodBanky: overeni.info.kodBanky,
+    mena: overeni.info.mena,
+    tajemstvi: { sifra, otisk },
+  })
+  if (dokonceni.stav === 'chyba') {
+    // Nedokončené připojení se odpojí — nezůstane čekat bez tokenu
+    // (a nezablokuje platební účet). Věta databáze (účet čte jiné živé
+    // připojení) jde dál.
+    await supabase
+      .from('integrace_pripojeni')
+      .update({ stav: 'odpojeno', odpojeno_kdy: new Date().toISOString(), posledni_chyba: dokonceni.duvod })
+      .eq('id', pripojeni.id)
+      .eq('tenant_id', tenantId)
+    redirect(`/${rozsah}/finance/integrace/banka?chyba=${encodeURIComponent(dokonceni.duvod)}`)
   }
 
   // Výsledek zápisu se čte: kdo má právo na integrace, ale ne na Finance
@@ -170,8 +197,8 @@ export async function pripojitFioUcet(formData: FormData): Promise<void> {
  *
  * Appka NEJDŘÍV založí `integrace_pripojeni` se stavem `pripojuje_se`
  * (appka tenhle stav má v CHECKu od P0, jen ho dřív nikdo nenastavoval)
- * — teprve JEHO id appka vloží do návratové adresy, aby po návratu
- * z banky poznala, který rozjetý pokus dokončuje. Nic se nehlásí jako
+ * — teprve JEHO id a pokus appka vloží do podepsaného `state`, aby po
+ * návratu z banky poznala, který rozjetý pokus a čí dokončuje. Nic se nehlásí jako
  * „připojeno", dokud se appka nevrátí z banky s potvrzeným souhlasem
  * (zadání §2).
  */
@@ -207,10 +234,24 @@ export async function zahajitPripojeniEnableBanking(formData: FormData): Promise
     redirect(`/${rozsah}/finance/integrace/banka?chyba=${encodeURIComponent(zprava)}`)
   }
 
-  const zaklad = await zakladniAdresa()
-  const navratovaAdresa = `${zaklad}/api/integrace/enablebanking/vratit?pripojeni=${pripojeni.id}&rozsah=${encodeURIComponent(rozsah)}`
+  // Pokus a kdo ho zahájil zapíše služba (přihlášený `zahajil` nezapíše,
+  // 14d); návrat z banky přijme jen tohohle člověka s tímhle pokusem.
+  // Id připojení a pokus nese podepsaný `state` — dřív stálo id
+  // v nepodepsané adrese (kontrola 2. 12., kolo 4). ROZHODNOUT: (otázka 176)
+  const { data: prihlaseni } = await supabase.auth.getUser()
+  const pokus = randomUUID()
+  const zahajeni = prihlaseni.user
+    ? await zahajitPokusBanky(supabase, sluzbaBanky(), pripojeni.id as string, prihlaseni.user.id, { provoz: { pokus, pokus_kdy: new Date().toISOString() } })
+    : { stav: 'chyba' as const, duvod: 'Přihlaste se znovu a banku připojte.' }
+  if (zahajeni.stav === 'chyba') {
+    await supabase.from('integrace_pripojeni').update({ stav: 'chyba', posledni_chyba: zahajeni.duvod }).eq('id', pripojeni.id)
+    redirect(`/${rozsah}/finance/integrace/banka?chyba=${encodeURIComponent(zahajeni.duvod)}`)
+  }
 
-  const vysledek = await enableBankingProvider.zahajitPripojeni!(navratovaAdresa, aspspNazev)
+  const zaklad = await zakladniAdresa()
+  const navratovaAdresa = `${zaklad}/api/integrace/enablebanking/vratit`
+
+  const vysledek = await enableBankingProvider.zahajitPripojeni!(navratovaAdresa, aspspNazev, vytvoritStavKb(pripojeni.id as string, rozsah, 'enablebanking', pokus))
   if (vysledek.stav === 'chyba') {
     // Rozjetý pokus se neschovává — zůstane vidět jako `chyba`, ne tiše zmizí.
     await supabase.from('integrace_pripojeni').update({ stav: 'chyba', posledni_chyba: vysledek.duvod }).eq('id', pripojeni.id)
@@ -330,23 +371,23 @@ export async function vybratUcetSaltEdge(formData: FormData): Promise<void> {
     redirect(`/${rozsah}/finance/integrace/banka?chyba=${encodeURIComponent('Připojení nepatří vaší firmě, nebo účet nebyl vybrán.')}`)
   }
   const externiUcet = (pripojeni.externi_ucet ?? {}) as Record<string, unknown>
-  if (externiUcet.account_id) {
-    redirect(`/${rozsah}/finance/integrace/banka?chyba=${encodeURIComponent('Účet ze Salt Edge už je u tohoto připojení vybraný — jiný vyberete, když připojení odpojíte a připojíte znovu.')}`)
-  }
   const connectionId = typeof externiUcet.connection_id === 'string' ? externiUcet.connection_id : ''
   if (!connectionId) {
     redirect(`/${rozsah}/finance/integrace/banka?chyba=${encodeURIComponent('Spojení se Salt Edge zatím nedorazilo — účet půjde vybrat potom.')}`)
   }
-  // Jen účet, který Salt Edge pro tohle spojení opravdu vrátí.
+  // Jen účet, který Salt Edge pro tohle spojení opravdu vrátí; jednou,
+  // z prázdného, i s IBAN a měnou (obdoba 14d napříč poskytovateli) —
+  // lib/banka/strana-pripojeni.ts, zkouší Node.
   const seznam = await nactiUctySaltEdge(connectionId)
   if (seznam.stav === 'chyba') redirect(`/${rozsah}/finance/integrace/banka?chyba=${encodeURIComponent(seznam.duvod)}`)
-  if (!seznam.ucty.some((u) => u.providerAccountId === accountId)) {
-    redirect(`/${rozsah}/finance/integrace/banka?chyba=${encodeURIComponent('Vyberte účet ze seznamu, který vrátil Salt Edge.')}`)
+  const vyber = zapisVyberuSaltEdge(externiUcet, accountId, seznam.ucty)
+  if (vyber.stav === 'chyba') {
+    redirect(`/${rozsah}/finance/integrace/banka?chyba=${encodeURIComponent(vyber.duvod)}`)
   }
 
   const { error } = await supabase
     .from('integrace_pripojeni')
-    .update({ externi_ucet: { ...externiUcet, account_id: accountId } })
+    .update({ externi_ucet: vyber.externiUcet })
     .eq('id', id)
   if (error) {
     redirect(`/${rozsah}/finance/integrace/banka?chyba=${encodeURIComponent(hlaskaVyberuUctu(error))}`)
@@ -504,6 +545,9 @@ export async function zahajitPripojeniKb(formData: FormData): Promise<void> {
   const historieOd = historieOdZFormulare(formData)
   if (!historieOd) redirect(cestaBanky(rozsah, { chyba: '„Načíst pohyby od" musí být platné datum, ne v budoucnu.' }))
 
+  const { data: prihlaseni } = await supabase.auth.getUser()
+  if (!prihlaseni.user) redirect('/prihlaseni')
+
   const navratUri = `${await zakladniAdresa()}/api/integrace/kb/vratit`
   const pokus = randomUUID()
   const zacatek: ExterniUcetKb = { prostredi: konf.prostredi, historie_od: historieOd, navrat_uri: navratUri, pokus, pokus_kdy: new Date().toISOString(), rozsah }
@@ -531,11 +575,6 @@ export async function zahajitPripojeniKb(formData: FormData): Promise<void> {
       redirect(cestaBanky(rozsah, { chyba: 'Komerční banka už aplikaci u tohoto účtu zaregistrovala — dokončete připojení přes „Obnovit souhlas v KB“, nebo ho odpojte.' }))
     }
     pripojeniId = existujici.id as string
-    const { error } = await supabase
-      .from('integrace_pripojeni')
-      .update({ stav: 'pripojuje_se', posledni_chyba: null, externi_ucet: zacatek })
-      .eq('id', pripojeniId)
-    if (error) redirect(cestaBanky(rozsah, { chyba: 'Připojení se nepodařilo připravit.' }))
   } else {
     const { data: pripojeni, error } = await supabase
       .from('integrace_pripojeni')
@@ -547,7 +586,7 @@ export async function zahajitPripojeniKb(formData: FormData): Promise<void> {
         nazev: 'Komerční banka',
         platebni_ucet_id: platebniUcetId,
         stav: 'pripojuje_se',
-        externi_ucet: zacatek,
+        externi_ucet: {},
         capabilities: { cteni: true, zapis: false, inkrementalni_sync: true, firemni_ucty: true },
         // KB: 50 stažení měsíčně zdarma, častěji placené — výchozí 1× denně.
         interval_synchronizace_minut: 1440,
@@ -562,12 +601,20 @@ export async function zahajitPripojeniKb(formData: FormData): Promise<void> {
   }
   const pripojeni = { id: pripojeniId }
 
+  // Pokus, kdo ho zahájil a klíč k odpovědi registrace zapíše služba
+  // (přihlášený `zahajil` nezapíše, 14d; přístup k bance mu databáze
+  // neuloží, 14f). Návraty z KB přijmou jen tohohle člověka s tímhle
+  // pokusem. ROZHODNOUT: (otázka 176)
   const klicSifrovani = novyKlicSifrovani()
   const { sifra, otisk } = zasifrovat({ klic_sifrovani: klicSifrovani } satisfies TajemstviKb)
-  const { error: chybaKlice } = await supabase.rpc('integrace_uloz_tajemstvi', { p_pripojeni: pripojeni.id, p_sifra: sifra, p_otisk: otisk })
-  if (chybaKlice) {
+  const zahajeni = await zahajitPokusBanky(supabase, sluzbaBanky(), pripojeni.id, prihlaseni.user.id, {
+    provoz: zacatek as Record<string, unknown>,
+    znovu: true,
+    tajemstvi: { sifra, otisk },
+  })
+  if (zahajeni.stav === 'chyba') {
     await supabase.from('integrace_pripojeni').update({ stav: 'chyba', posledni_chyba: 'Nepodařilo se připravit šifrování registrace.' }).eq('id', pripojeni.id)
-    redirect(cestaBanky(rozsah, { chyba: 'Připojení se nepodařilo připravit — zkuste to znovu.' }))
+    redirect(cestaBanky(rozsah, { chyba: zahajeni.duvod }))
   }
 
   redirect(adresaRegistrace(konf, { klicSifrovani, navratUri, state: vytvoritStavKb(pripojeni.id as string, rozsah, 'registrace', pokus) }))
@@ -607,7 +654,17 @@ export async function obnovitSouhlasKb(formData: FormData): Promise<void> {
     redirect(cestaBanky(rozsah, { chyba: 'Připojení vzniklo v jiném prostředí Komerční banky, než na jaké je server nastavený — odpojte ho a připojte znovu.' }))
   }
   const navratUri = ucet.navrat_uri ?? `${await zakladniAdresa()}/api/integrace/kb/vratit`
-  redirect(adresaAutorizace(konf, { clientId: udaje.client_id, navratUri, state: vytvoritStavKb(pripojeni.id as string, rozsah, 'souhlas') }))
+
+  // I obnova je pokus: zahájí ho služba za přihlášeného a návrat z KB
+  // přijme jen jeho s tímhle pokusem (kontrola 2. 12., kolo 4, nález 2).
+  const { data: prihlaseni } = await supabase.auth.getUser()
+  if (!prihlaseni.user) redirect('/prihlaseni')
+  const pokus = randomUUID()
+  const zahajeni = await zahajitPokusBanky(supabase, sluzbaBanky(), pripojeni.id as string, prihlaseni.user.id, {
+    provoz: { pokus, pokus_kdy: new Date().toISOString() },
+  })
+  if (zahajeni.stav === 'chyba') redirect(cestaBanky(rozsah, { chyba: zahajeni.duvod }))
+  redirect(adresaAutorizace(konf, { clientId: udaje.client_id, navratUri, state: vytvoritStavKb(pripojeni.id as string, rozsah, 'souhlas', pokus) }))
 }
 
 /**
