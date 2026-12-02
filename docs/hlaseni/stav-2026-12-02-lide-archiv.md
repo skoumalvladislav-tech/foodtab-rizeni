@@ -24,8 +24,8 @@
     s neukončeným příchodem. Hláška řekne kolik směn a od kdy (nebo
     který den chybí odchod) a co udělat dřív. Snímek
     `lide-odmitnuto` dole.
-- **Nesloučeno, nenasazeno.** PR čeká na „sluč N“; migrace
-  `20261208100000_lide_archiv.sql` na „db push N“.
+- **Nesloučeno, nenasazeno.** PR čeká na „sluč 199“; migrace
+  `20261208100000_lide_archiv.sql` na „db push 199“.
 - **Otázka 321** (`docs/hlaseni/otazky.md`): budoucí směny a otevřený
   příchod — odmítnout (zvoleno), nebo vyřešit samo? A mají lidé
   v Archivu zůstat ve **Výdělcích** za měsíce, kdy pracovali? **Dnes
@@ -40,7 +40,7 @@
 | Migrace `20261208100000_lide_archiv.sql` — spoušť `app.hlida_archivaci` (budoucí směny, otevřený příchod) | `4586343` | **ano** |
 | Scénář `krok145`, testy `prava-osob` (oddíly 10–11) a `lide-archiv` | `4586343`, `a049f9c`, `3ef9fe3` | — |
 | Otázka 321 | `39b940f`, `830f777` | — |
-| Hlášení a snímky | (poslední commit v PR) | — |
+| Hlášení a snímky | `df55e24` | — |
 
 Větev `zamestnanci-archiv` je přeskládaná na `main` po PR #197
 (`ca35ef8`).
@@ -153,8 +153,8 @@ v „Na co jsem narazil“ — nejsou z přihlášené aplikace.
 
 ## Co čeká na Šéfíka
 
-- **„sluč N“** — PR je přeskládaný na `main` po PR #197.
-- **„db push N“** — jediná migrace `20261208100000_lide_archiv.sql`.
+- **„sluč 199“** — PR je přeskládaný na `main` po PR #197.
+- **„db push 199“** — jediná migrace `20261208100000_lide_archiv.sql`.
   Bez ní aplikace funguje taky, jen bez pojistky (přesun člověka
   s budoucí směnou by prošel jako dosud).
 - **Otázka 321** — a) až e).
