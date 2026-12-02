@@ -2501,3 +2501,52 @@ zaměstnavatele na hrubou a čistou mzdu samozřejmě orientační“;
 - **Když to má být jinak:** měsíční mzda u člověka = nový sloupec
   a druhá cesta výpočtu hrubé (migrace). Ostatní slevy a příplatky =
   údaje, které dnes má jen mzdová účetní.
+
+## 314. Digitoo: připojit hned, nebo nejdřív zkouška na 20 dokladech?
+
+**Vzniklo:** 2. 12. 2026, návrh `docs/faktury-digitoo-navrh.md` (Šéfík: „pro čtení faktur bych
+připojil službu digitoo, projeď možnosti, a navrhni řešení“).
+
+- **Vybral jsem:** nejdřív **zkouška na 20 dokladech** se souborem z příjmu: stejné doklady přečte
+  Claude i Digitoo, porovná se to pole po poli se správnou odpovědí a teprve podle čísel se
+  rozhodne. Nic se při tom nezapisuje do Faktur.
+- **Proč opatrně:** fronta 542 ve Fakturách nemá soubory (jen odkazy na OneDrive, otázka 101) —
+  tu dnes nepřečte ani Digitoo. Claude po doplnění kreditu čte; nevíme, jestli Digitoo čte
+  líp, a každá další služba je další firma, která dostává doklady, a další předplatné.
+- **Když to má být jinak:** připojit Digitoo rovnou pro Černou Perlu — pak je potřeba od Šéfíka
+  účet u Digitoo s přístupem k API a klíč (dá ho on, nikam se nepřihlašuji) a odpověď na 315–317.
+
+## 315. Čí bude účet u Digitoo: firmy, nebo FoodTabu?
+
+**Vzniklo:** 2. 12. 2026, tamtéž (oddíl 3.5).
+
+- **Vybral jsem:** **účet firmy** — každá firma si Digitoo zaplatí sama a vloží svůj klíč, FoodTab
+  ho uloží zašifrovaný a používá jen pro ni. Stejně jako u banky nebo pokladny.
+- **Proč:** FoodTab se pak nestává zprostředkovatelem plateb za Digitoo a smlouvu o zpracování
+  osobních údajů má firma přímo s Digitoo. Kdo Digitoo nechce, nic neplatí.
+- **Když to má být jinak:** jeden účet FoodTabu pro všechny firmy (klíč v nastavení serveru,
+  FoodTab platí a přeúčtuje). Jednodušší pro prodej aplikace, ale FoodTab pak ručí za doklady
+  všech firem u Digitoo a potřebuje s Digitoo smlouvu za všechny.
+
+## 316. Smí doklady odcházet další službě (Digitoo)?
+
+**Vzniklo:** 2. 12. 2026, tamtéž.
+
+- **Vybral jsem:** volba Digitoo bude **vědomý klik vlastníka** s uloženým „kdo a kdy“, jako dnešní
+  souhlas s AI. Bez něj se Digitoo nepoužije. Ven jde jen soubor dokladu — ne předmět a odesílatel
+  e-mailu, nic o zaměstnancích.
+- **Proč se ptám:** faktury od živnostníků obsahují osobní údaje (jméno, adresa, účet). Další
+  zpracovatel = další smlouva o zpracování osobních údajů a vědět, kde data leží a kdy je Digitoo
+  smaže. Podrobnosti a otázky pro obchod Digitoo jsou v návrhu (oddíl 1 a 6).
+- **Když to má být jinak:** pokud Šéfík chce, aby Digitoo doklady nemazalo (účetní s nimi pracuje
+  přímo v Digitoo), vypne se mazání po vyzvednutí — jedna volba u připojení.
+
+## 317. Když Digitoo nejde: čekat, nebo číst přes Claude?
+
+**Vzniklo:** 2. 12. 2026, tamtéž (oddíl 3.6).
+
+- **Vybral jsem:** **čekat** — přílohy zůstanou ve frontě, přijde upozornění, a až Digitoo zase
+  jde, přečtou se samy. Stejně se dnes chová výpadek AI (po listopadové lekci s 1 017 přílohami).
+- **Proč:** automatické přepnutí by doklady poslalo jiné firmě bez vědomé volby a za jeden doklad
+  by se mohlo platit dvakrát.
+- **Když to má být jinak:** volba „při výpadku Digitoo číst přes Claude“ u příjmu faktur.
