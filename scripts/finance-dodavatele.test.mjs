@@ -313,8 +313,11 @@ console.log('\n== Návrhy sloučení: co se předvybere a co se řekne nahlas ==
     && R.jmenoNavrhu({ volba: false, kontaktNazev: null, nazvy: [] }) === 'Doklady bez čitelného názvu')
   {
     const p = R.popisCileNavrhu(sVolbou)
-    ok(`popis cíle s volbou: všichni dodavatelé skupiny a nový, nic předvybrané — naměřeno: ${p}`,
-      p === 'Na výběr: „Bidfood“, „Makro“, nebo nový dodavatel. Nic není předvybrané — vyberte, ke kterému dodavateli faktury patří.')
+    // Sporné IČO s navrženým cílem (MAKRO): ani tady popis cíl nejmenuje.
+    const pSCilem = R.popisCileNavrhu({ ...sVolbou, kontaktId: K2, kontaktNazev: 'Makro' })
+    ok(`popis cíle s volbou: všichni dodavatelé skupiny a nový, nic předvybrané, i když má skupina cíl — naměřeno: ${p} / ${pSCilem}`,
+      p === 'Na výběr: „Bidfood“, „Makro“, nebo nový dodavatel. Nic není předvybrané — vyberte, ke kterému dodavateli faktury patří.'
+      && pSCilem === p)
     ok('popis cíle bez volby: jistý cíl, jinak nový dodavatel',
       R.popisCileNavrhu({ volba: false, kontaktId: K2, kontaktNazev: 'Makro', kandidati: [] }) === 'Přiřadí se k dodavateli „Makro“, který už v Kontaktech je.'
       && R.popisCileNavrhu({ volba: false, kontaktId: null, kontaktNazev: null, kandidati: [] }) === 'V Kontaktech vznikne nový dodavatel.')
