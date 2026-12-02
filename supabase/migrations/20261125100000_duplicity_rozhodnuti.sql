@@ -456,6 +456,11 @@ grant execute on function app.faktura_je_original_duplicit(uuid, uuid) to authen
 -- faktura by zmizela z otevřených bez platby, a to krok 2 dovoluje jen
 -- párování a ruční úhradě (trg_faktury_hlida_uhradu zná jen stav bez
 -- předpony). Jiné předpony (živý tvar, krok112) zapsat jde.
+-- ROZHODNOUT (otázka 238): přihlášený smí předponu dál zapsat kolem
+-- nezaplaceného stavu (faktura se pak ukáže zvlášť jako možná duplicita,
+-- „navíc"). Kdyby neměl smět vůbec, odmítnout každou novou předponu —
+-- pak se ale musí změnit zkouška 11 v krok112, kde přihlášený zapisuje
+-- živý tvar s předponou kolem „Neuhrazeno".
 create function app.faktury_duplicita_hlida()
 returns trigger
 language plpgsql security invoker set search_path = ''
