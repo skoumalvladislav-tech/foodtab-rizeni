@@ -2555,3 +2555,48 @@ zaměstnavatele na hrubou a čistou mzdu samozřejmě orientační“;
 - **Návrh:** Finance při sazbách v čistém počítají náklad po lidech
   přes `orientacniMzda({ …, sazby: 'cista' })`, tedy stejně jako karta.
   Souvisí s otázkou 108 (koeficient odvodů).
+
+## 318. Rezervace: místo konání akce jako údaj navíc, ne „pobočka“
+
+**Vzniklo:** 2. 12. 2026, větev `rezervace-akce-misto-konani`
+(zadání „přidej možnost do rezervací při přidání akce pobočku catering,
+stánek nebo napsat možnost“).
+
+- **Stav:** Akce dál PATŘÍ pobočce (`branch_id`) a „Místo konání“ je
+  nový výběr vedle ní: Na pobočce / Catering / Stánek / Jiné… (u Jiné…
+  povinný vlastní text, u cateringu a stánku nepovinné upřesnění). U akce
+  mimo pobočku se výběr pobočky jmenuje „Zajišťuje pobočka“.
+- **Proč takhle, a ne „Catering“ místo pobočky v jednom výběru:** podle
+  pobočky se rozhoduje, kdo akci vidí a mění (práva a RLS), komu jde
+  upozornění, do kterého kalendáře, Rozpisu směn a ranního souhrnu patří
+  a v jakém časovém pásmu se počítá provozní den. Akce bez pobočky by
+  z toho všeho vypadla. Catering vždycky někdo zajišťuje — kuchyně
+  a lidé té pobočky.
+- **Otázka:** Sedí to tak? Kdyby catering zajišťovala „firma“ bez
+  pobočky (např. centrální kuchyně), je to větší změna práv a kalendářů
+  — samostatné zadání.
+
+## 319. Rezervace: počítat hosty cateringu a stánku do pobočky?
+
+**Vzniklo:** 2. 12. 2026, tamtéž.
+
+- **Stav:** Akce na cateringu, stánku nebo jinde se dál počítá do hostů
+  pobočky, která ji zajišťuje — v okénku hostů v Rozpisu směn, v souhrnu
+  dne v kalendáři i v ranním souhrnu (jako dnes; nic se nezměnilo).
+- **Proč:** kuchyně té pobočky jídlo chystá, takže počet porcí pro ni
+  platí. Pro obsluhu v sále ale 80 hostů na zámku nepřijde.
+- **Otázka:** Má se u akcí mimo pobočku počet hostů ukazovat zvlášť
+  (např. „25 hostů + 80 na cateringu“), nebo je vynechat? Zatím zůstává
+  dnešní součet — nejopatrnější, nic nezmizí.
+
+## 320. Rezervace: pevný seznam míst konání, nebo vlastní za firmu?
+
+**Vzniklo:** 2. 12. 2026, tamtéž.
+
+- **Stav:** Volby jsou pevné (Na pobočce, Catering, Stánek, Jiné…)
+  a konkrétní místo se píše do pole „Kde“ (do 120 znaků). Kalendář
+  ukazuje „Catering: Firma ABC“, „Stánek: Farmářský trh“, „Jinde: …“.
+- **Otázka:** Chcete si místa pojmenovat a uložit za firmu (třeba
+  „Stánek Náměstí“, „Catering Zámek“), ať se nepíšou pokaždé? To by byla
+  nová tabulka a nastavení — samostatné zadání. Do Choice ani do
+  příjmového API se místo konání neposílá a import ho nemění.

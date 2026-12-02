@@ -2088,6 +2088,9 @@ export const KONEC_NACIST_TED_MS = globalThis.__uloha.SYNC.KONEC_NACIST_TED_MS`)
   ['@/lib/rezervace-prilohy', js("export const KBELIK_REZERVACI = 'x'\nexport const MAX_BAJTU = 1\nexport const MAX_PRILOH_REZERVACE = 1\nexport function jeTypPriloh() { return false }")],
   ['@/lib/rezervace-typy', js('export const STAVY = []\n' + ['bezpecnaZpatky', 'hlaskaZDatabaze', 'jePlatneDatum', 'precistFormular', 'zkontrolovatPoznamku'].map((f) => `export function ${f}() {}`).join('\n'))],
   ['@/lib/supabase/server', js('export async function getServerSupabase() { return globalThis.__akce.klient }')],
+  // Skutečný dotaz.ts (sloupecNeexistuje u místa konání akce, 20261206100000),
+  // jen bez `server-only` — mimo Next by import spadl.
+  ['@/lib/supabase/dotaz', adresaModulu('lib/supabase/dotaz.ts', [['server-only', js('')]])],
   ['./pristup', js(
     'export function pobockaKZapisu() { return null }\nexport async function zkusPristupRezervacim() { return globalThis.__akce.pristup }\n' +
       // Změna v Choice (20261202100000) — tady se netestuje, jen ať se akce.ts načte.

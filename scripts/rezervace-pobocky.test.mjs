@@ -926,7 +926,7 @@ console.log('\n== 7. Stoly z rezervačního systému — vykreslené i načtené
   {
     const r = await kalendar(falesna(() => ({ data: [{ ...radekDb({ misto_zdroje: 'Patro: S1–S12', prani_zdroje: 'Patro', prostor_ze_zdroje: true }), rezervace_prilohy: [] }], error: null })))
     ok(`načtení kalendáře (nová DB): jeden dotaz se stoly, přáním hosta, příznakem a vnořenými dokumenty; vše v řádku (${r.dotazy.length} dotaz, „${r.v?.[0]?.misto_zdroje}“, přání „${r.v?.[0]?.prani_zdroje}“, příznak ${r.v?.[0]?.prostor_ze_zdroje}${proc(r)})`,
-      !r.e && r.dotazy.length === 1 && r.dotazy[0].select.endsWith(', misto_zdroje, prani_zdroje, prostor_ze_zdroje, rezervace_prilohy(id, nazev, mime, nahrano)') && r.v[0]?.misto_zdroje === 'Patro: S1–S12' && r.v[0]?.prani_zdroje === 'Patro' && r.v[0]?.prostor_ze_zdroje === true && stejneObj(r.v[0]?.dokumenty, []))
+      !r.e && r.dotazy.length === 1 && r.dotazy[0].select.endsWith(', misto_zdroje, prani_zdroje, prostor_ze_zdroje, misto_konani, misto_konani_text, rezervace_prilohy(id, nazev, mime, nahrano)') && r.v[0]?.misto_zdroje === 'Patro: S1–S12' && r.v[0]?.prani_zdroje === 'Patro' && r.v[0]?.prostor_ze_zdroje === true && stejneObj(r.v[0]?.dokumenty, []))
   }
   {
     // Příznak jinak než boolean (null z legacy řádku, nebo nečekaný tvar) → null.
@@ -934,11 +934,15 @@ console.log('\n== 7. Stoly z rezervačního systému — vykreslené i načtené
     ok(`načtení kalendáře: příznak false zůstane false, null / 't' / 1 → null (${JSON.stringify(r.v?.map((x) => x.prostor_ze_zdroje))}${proc(r)})`,
       !r.e && JSON.stringify(r.v?.map((x) => x.prostor_ze_zdroje)) === '[false,null,null,null]')
   }
+  // Databáze bez stolů (před 20261107100000) nemá ani místo konání akce
+  // (20261206100000): napřed se zkusí bez místa konání, pak i bez stolů —
+  // tři dotazy, poslední bez obojího. Bez místa konání a se stoly (dnešní
+  // produkce před db push) hlídá scripts/rezervace-misto-konani.test.mjs.
   for (const kod of ['42703', 'PGRST204']) {
     const r = await kalendar(falesna(nemaSloupec(kod)))
-    const [a, b] = r.dotazy
-    ok(`načtení kalendáře (stará DB, ${kod}): druhý dotaz bez stolů, se stejnými filtry a dokumenty; řádek má stoly '' (${r.dotazy.length} dotazy${proc(r)})`,
-      !r.e && r.dotazy.length === 2 && !b.select.includes('misto_zdroje') && !b.select.includes('prani_zdroje') && b.select.endsWith(', zdroj, rezervace_prilohy(id, nazev, mime, nahrano)') && filtry(a) === filtry(b) && filtry(b).includes(TEN) && r.v[0]?.misto_zdroje === '' && r.v[0]?.prani_zdroje === '' && r.v[0]?.prostor === 'Patro' && r.v[0]?.prostor_ze_zdroje === null && !b.select.includes('prostor_ze_zdroje'))
+    const [a, , b] = r.dotazy
+    ok(`načtení kalendáře (stará DB, ${kod}): poslední dotaz bez stolů, se stejnými filtry a dokumenty; řádek má stoly '' (${r.dotazy.length} dotazy${proc(r)})`,
+      !r.e && r.dotazy.length === 3 && !b.select.includes('misto_konani') && !b.select.includes('misto_zdroje') && !b.select.includes('prani_zdroje') && b.select.endsWith(', zdroj, rezervace_prilohy(id, nazev, mime, nahrano)') && filtry(a) === filtry(b) && filtry(b).includes(TEN) && r.v[0]?.misto_zdroje === '' && r.v[0]?.prani_zdroje === '' && r.v[0]?.prostor === 'Patro' && r.v[0]?.prostor_ze_zdroje === null && !b.select.includes('prostor_ze_zdroje'))
   }
   {
     const r = await kalendar(falesna(() => ({ data: null, error: { code: '42501', message: 'permission denied for table rezervace' } })))
@@ -948,12 +952,12 @@ console.log('\n== 7. Stoly z rezervačního systému — vykreslené i načtené
   {
     const r = await detailDb(falesna(() => ({ data: detailRadek({ misto_zdroje: 'Patro: S1–S12', cislo_zdroje: '105', prani_zdroje: 'Patro', prostor_ze_zdroje: false }), error: null })))
     ok(`načtení detailu (nová DB): stoly, číslo, přání hosta i příznak (${r.v?.radek.misto_zdroje}, č. ${r.v?.cisloZdroje}, přání ${r.v?.radek.prani_zdroje}, příznak ${r.v?.radek.prostor_ze_zdroje}${proc(r)})`,
-      !r.e && r.dotazy.length === 1 && r.dotazy[0].select.endsWith('externi_zmeneno_kdy, misto_zdroje, cislo_zdroje, prani_zdroje, prostor_ze_zdroje') && r.v?.radek.misto_zdroje === 'Patro: S1–S12' && r.v?.cisloZdroje === '105' && r.v?.radek.prani_zdroje === 'Patro' && r.v?.radek.prostor_ze_zdroje === false)
+      !r.e && r.dotazy.length === 1 && r.dotazy[0].select.endsWith('externi_zmeneno_kdy, misto_zdroje, cislo_zdroje, prani_zdroje, prostor_ze_zdroje, misto_konani, misto_konani_text') && r.v?.radek.misto_zdroje === 'Patro: S1–S12' && r.v?.cisloZdroje === '105' && r.v?.radek.prani_zdroje === 'Patro' && r.v?.radek.prostor_ze_zdroje === false)
   }
   {
     const r = await detailDb(falesna(nemaSloupec('42703')))
-    ok(`načtení detailu (stará DB): druhý dotaz bez sloupců zdroje, stoly '', číslo '' i přání '' (${r.dotazy.length} dotazy${proc(r)})`,
-      !r.e && r.dotazy.length === 2 && r.dotazy[1].select.endsWith('externi_zmeneno_kdy') && r.v?.radek.misto_zdroje === '' && r.v?.cisloZdroje === '' && r.v?.radek.prani_zdroje === '' && r.v?.radek.prostor_ze_zdroje === null)
+    ok(`načtení detailu (stará DB): poslední dotaz bez sloupců zdroje i místa konání, stoly '', číslo '' i přání '' (${r.dotazy.length} dotazy${proc(r)})`,
+      !r.e && r.dotazy.length === 3 && r.dotazy[2].select.endsWith('externi_zmeneno_kdy') && r.v?.radek.misto_zdroje === '' && r.v?.cisloZdroje === '' && r.v?.radek.prani_zdroje === '' && r.v?.radek.prostor_ze_zdroje === null)
   }
   {
     const r = await kalendar(falesna(() => ({ data: [{ ...radekDb({ misto_zdroje: null }), rezervace_prilohy: null }], error: null })))

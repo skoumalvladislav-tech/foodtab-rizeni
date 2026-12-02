@@ -406,6 +406,8 @@ export function DetailObsah({
                       do: konec.slice(11, 16),
                       pocet_osob: r.pocet_osob === null ? '' : String(r.pocet_osob),
                       prostor: r.prostor,
+                      misto_konani: r.misto_konani ?? 'pobocka',
+                      misto_konani_text: r.misto_konani_text ?? '',
                       menu: detail.menu,
                       zaloha: detail.zaloha.haleru === null ? '' : String(detail.zaloha.haleru / 100).replace('.', ','),
                       zaloha_hosta_stav: detail.zaloha.stav,
