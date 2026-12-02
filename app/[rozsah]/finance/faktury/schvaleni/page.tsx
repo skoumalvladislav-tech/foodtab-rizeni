@@ -104,7 +104,7 @@ export default async function FakturySchvaleni({
 
         {vDuplicitach > 0 ? (
           <p style={{ margin: 0, fontSize: '13px', color: 'var(--muted)' }}>
-            {vDuplicitach === 1 ? '1 další dokument čeká' : `Další dokumenty (${vDuplicitach}) čekají`} v Možných duplicitách — po „Není duplicita“ se vrátí sem.{' '}
+            {vDuplicitach === 1 ? '1 další dokument je označený' : `Další dokumenty (${vDuplicitach}) jsou označené`} jako (možná) duplicita — rozhoduje se o nich v Možných duplicitách, po „Není duplicita“ se vrátí sem.{' '}
             <Link href={`/${rozsah}/finance/faktury/duplicity`}>Možné duplicity →</Link>
           </p>
         ) : null}
