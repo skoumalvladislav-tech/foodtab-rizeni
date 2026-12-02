@@ -14,7 +14,7 @@
 --
 -- Tahle migrace přidává JEDINOU věc: přesun do Archivu odmítne, dokud
 -- by po něm zůstalo viset něco, co běží. Průzkum 2. 12. 2026
--- (docs/hlaseni/2026-12-02-lide-archiv.md):
+-- (docs/hlaseni/stav-2026-12-02-lide-archiv.md):
 --
 --   * BUDOUCÍ SMĚNY. `nactiSmeny` smazané lidi nefiltruje — jejich
 --     naplánovaná směna zůstane v Rozpisu pod jménem, počítá se do

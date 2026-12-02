@@ -2606,7 +2606,7 @@ stánek nebo napsat možnost“).
 **Vzniklo:** 2. 12. 2026, větev `zamestnanci-archiv` (zadání „při
 vymazání zaměstnance z registru se člověk odebral i ze seznamu lidé,
 přesunul bych ho do archivu“). Hlášení
-`docs/hlaseni/2026-12-02-lide-archiv.md`.
+`docs/hlaseni/stav-2026-12-02-lide-archiv.md`.
 
 - **Stav:** „Smazat“ v Lidech je teď „Do archivu“. Člověk zmizí z Lidí
   a objeví se v Nastavení → Lidé → Archiv, odkud ho jde vrátit
