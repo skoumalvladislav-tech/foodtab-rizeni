@@ -612,8 +612,11 @@ const funkce = (jmeno) => akce.match(new RegExp(`export async function ${jmeno}[
   const iStav = eb.indexOf("if (!stav || stav.f !== 'enablebanking' || !stav.r) return NextResponse.redirect(new URL('/', request.url))")
   const iVazba = eb.search(/if \(!navratPatriZahajiteli\(pripojeni\.externi_ucet, prihlaseni\.user\.id, stav\.k\)\) \{\s*return cil\(/)
   const iBanka = eb.indexOf('await enableBankingProvider.dokoncitCallback!(request.url)')
-  const iZapis = eb.indexOf('const navrat = await dokoncitNavratZBanky(supabase, klientUlohy() as unknown as KlientSluzby | null, pripojeni.id as string, prihlaseni.user.id, stav.k, {')
-  const iZapisChyba = eb.indexOf("if (navrat.stav === 'chyba') duvod = navrat.duvod")
+  // Zápis souhlasu a výběr stojí PŘÍMO pod `if (ucet) {` — podmínka, která
+  // by je přeskočila (`&& false`, `!ucet`), by nechala duvod prázdný
+  // a appka by ohlásila „připojeno" u připojení bez účtu (kolo 4, nález 12).
+  const iZapis = eb.indexOf('\n  if (ucet) {\n    const navrat = await dokoncitNavratZBanky(supabase, klientUlohy() as unknown as KlientSluzby | null, pripojeni.id as string, prihlaseni.user.id, stav.k, {')
+  const iZapisChyba = eb.indexOf("\n    if (navrat.stav === 'chyba') duvod = navrat.duvod\n  }\n  if (duvod || !ucet) {")
   const iChyba = eb.search(/if \(duvod \|\| !ucet\) \{[\s\S]*?\.update\(\{ stav: 'chyba', posledni_chyba: chyba,[\s\S]*?return cil\(\{ chyba \}\)/)
   const iZustatek = eb.indexOf("from('bankovni_zustatky')")
   ok('Enable Banking návrat: id a pokus jen z podepsaného state, jen zahajitel; souhlas uloží služba, účet vybere funkce a odmítnutí skončí chybou dřív, než se zapíše zůstatek',
