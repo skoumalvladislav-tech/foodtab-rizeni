@@ -663,7 +663,7 @@ ma('push nese nadpis, ne název akce',
   // Každá migrace, která souhrn (pře)definuje — i ta poslední, která poběží.
   const definice = fs.readdirSync('supabase/migrations').filter((m) => m.endsWith('.sql')).sort()
     .filter((m) => /function app\.rezervace_souhrn_dne\(/.test(fs.readFileSync(`supabase/migrations/${m}`, 'utf8')))
-  ma('souhrn definují tři migrace (20261103100000, přepis příjemců 20261106100000 a stoly u akcí 20261107100000)', definice.length, 3)
+  ma('souhrn definují čtyři migrace (20261103100000, přepis příjemců 20261106100000, stoly u akcí 20261107100000 a místo konání 20261206100000)', definice.length, 4)
   const podleAppky = STAVY.filter((s) => !pocitaSeDoHostu(s)).sort().join(',')
   for (const m of definice) {
     const migrace = fs.readFileSync(`supabase/migrations/${m}`, 'utf8')
