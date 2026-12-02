@@ -200,13 +200,14 @@ const LIDE = [
   }),
 ]
 
-const vykresli = (radky, obdobi = 'tento', naPobocce = true) =>
+const vykresli = (radky, obdobi = 'tento', naPobocce = true, sazby = 'hruba') =>
   renderToStaticMarkup(
     createElement(TabulkaVydelku, {
       radky,
       mesic: '2026-09-01',
       obdobi,
       naPobocce,
+      sazby,
       pobocky: { b1: 'Černá Perla' },
       predchozi: { href: '/cerna-perla/dochazka/vydelky?mesic=2026-08', mesic: '2026-08-01' },
       nasledujici: { href: '/cerna-perla/dochazka/vydelky?mesic=2026-10', mesic: '2026-10-01' },
@@ -343,6 +344,12 @@ ma('Eva v řádku „bez sazby“', radekTabulky(htmlHalere, 'eva')?.[ZBY], 'bez
 
 console.log('\n== Vysvětlivky a prázdný měsíc ==')
 ma('hrubá mzda', html.includes('hrubá mzda'), true)
+const htmlC = vykresli(LIDE, 'tento', true, 'cista')
+ma('sazby v čistém: „čistá mzda … na ruku“ a o hrubé nic',
+  `${htmlC.includes('<strong>čistá mzda</strong>')} / ${text(htmlC).includes('daně a odvody k ní platí firma navíc')} / ${/hrub/i.test(text(htmlC))}`,
+  'true / true / false')
+ma('… částky stejné jako v hrubém (řádek Cyrila)',
+  JSON.stringify(radekTabulky(htmlC, 'cyril')) === JSON.stringify(radekTabulky(html, 'cyril')) && Array.isArray(radekTabulky(html, 'cyril')), true)
 ma('běžící směna se přičte po odchodu', text(html).includes('přičte se po odchodu'), true)
 ma('předběžně je orientační a počítá koncepty', text(html).includes('včetně nevydaných konceptů'), true)
 const prazdne = vykresli([])
@@ -504,6 +511,14 @@ const PRAVA_ZALOZEK = js(
     '}\n',
 )
 
+// Volba firmy „sazby v čistém / v hrubém“; skutečné čtení hlídá sazby-mzdy.test.mjs.
+const NACTI_SAZBY = js(
+  'export async function nactiSazbyJsou(supabase, tenant) {\n' +
+    '  globalThis.__stranka.volani.push(["sazby", tenant]);\n' +
+    '  return globalThis.__stranka.sazby;\n' +
+    '}\n',
+)
+
 const Vydelky = await nactiKomponentu('app/[rozsah]/dochazka/vydelky/page.tsx', [
   ['next/navigation', NAVIGACE],
   ['next/link', ODKAZ],
@@ -512,6 +527,7 @@ const Vydelky = await nactiKomponentu('app/[rozsah]/dochazka/vydelky/page.tsx', 
   ['@/lib/supabase/dotaz', DOTAZ],
   ['@/lib/supabase/server', SERVER],
   ['../zalozky-prava', PRAVA_ZALOZEK],
+  ['../nacti-sazby', NACTI_SAZBY],
 ])
 
 const POBOCKA = { level: 'branch', branchId: 'B1', branchName: 'Černá Perla', branchSlug: 'cerna-perla' }
@@ -525,8 +541,9 @@ async function stranka({
   den = '2026-09-24',
   odpoved = { data: LIDE, error: null },
   odpovedDny = { data: [], error: null },
+  sazby = 'hruba',
 }) {
-  globalThis.__stranka = { pristup, den, odpoved, odpovedDny, volani: [] }
+  globalThis.__stranka = { pristup, den, odpoved, odpovedDny, sazby, volani: [] }
   let vystup = ''
   let chyba = null
   try {
@@ -549,7 +566,7 @@ const nesmi = () => ({ stav: 'odepren' })
 console.log('\n== Stránka ověřuje payroll.read s rozsahem z adresy ==')
 const bez = await stranka({ pristup: nesmi })
 ma('bez práva: věta o oprávnění', bez.html.includes('Na výdělky nemáte oprávnění'), true)
-ma('a databáze se VŮBEC nezeptá', bez.rpc.length, 0)
+ma('a databáze se VŮBEC nezeptá (ani na volbu sazeb)', `${bez.rpc.length} / ${bez.volani.some((v) => v[0] === 'sazby')}`, '0 / false')
 ma('žádná tabulka', bez.html.includes('ds-vy-tabulka'), false)
 ma('ptá se na payroll.read s rozsahem z adresy',
   JSON.stringify(bez.volani.find((v) => v[0] === 'zkusPristup')), JSON.stringify(['zkusPristup', 'payroll.read', 'cerna-perla']))
@@ -558,6 +575,17 @@ const sPravem = await stranka({ pristup: smi })
 ma('s právem: tabulka je tam', sPravem.html.includes('ds-vy-tabulka'), true)
 ma('volá vydelky_prehled', sPravem.rpc[0]?.[1], 'vydelky_prehled')
 ma('s pobočkou z rozsahu', sPravem.rpc[0]?.[2]?.p_branch, 'B1')
+ma('volbu sazeb čte pro TUHLE firmu', JSON.stringify(sPravem.volani.filter((v) => v[0] === 'sazby')), '[["sazby","t1"]]')
+// Den v Po dnech, aby se kreslila hlavička tabulky (prázdný měsíc má jen větu).
+const DEN_SAZEB = { data: [{ den: '2026-09-07', lidi: 1, odpracovano_minut: 60, mzdy_haleru: 20000, bez_sazby_lidi: 0,
+  zalohy_haleru: 0, zaloh: 0, zaloh_nepotvrzenych: 0 }], error: null }
+const sHrube = await stranka({ pristup: smi, odpovedDny: DEN_SAZEB })
+ma('v hrubém (výchozí): „Mzdy (hrubě)“ a „hrubá mzda“',
+  `${sHrube.html.includes('Mzdy (hrubě)')} / ${sHrube.html.includes('<strong>hrubá mzda</strong>')}`, 'true / true')
+const sCiste = await stranka({ pristup: smi, sazby: 'cista', odpovedDny: DEN_SAZEB })
+ma('sazby v čistém: tabulka lidí i po dnech to vědí, o hrubé nic',
+  `${sCiste.html.includes('<strong>čistá mzda</strong>')} / ${sCiste.html.includes('Mzdy (čistě)')} / ${/hrub/i.test(text(sCiste.html))}`,
+  'true / true / false')
 ma('a s firmou', sPravem.rpc[0]?.[2]?.p_tenant, 't1')
 ma('záložky dostaly pobočku z rozsahu', JSON.stringify(sPravem.volani.find((v) => v[0] === 'zalozky')), JSON.stringify(['zalozky', 'B1']))
 ma('jeden nadpis „Docházka“', (sPravem.html.match(/<h1>/g) ?? []).length === 1 && sPravem.html.includes('<h1>Docházka</h1>'), true)

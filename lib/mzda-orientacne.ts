@@ -3,7 +3,8 @@ import { UVAZKY } from './uvazky.ts'
 
 /**
  * Orientační čistá mzda a náklady zaměstnavatele z hrubé mzdy za měsíc
- * (osobní karta v Docházce, 1. 12. 2026).
+ * (osobní karta v Docházce, 1. 12. 2026) — a naopak hrubá a náklady
+ * z čisté, když firma zadává sazby v čistém (`lib/sazby-mzdy.ts`).
  *
  * Zadání Šéfíka: „…náklady zaměstnavatele na hrubou a čistou mzdu
  * samozřejmě orientační“. Proto:
@@ -12,7 +13,8 @@ import { UVAZKY } from './uvazky.ts'
  *     každého čísla stojí, s čím se počítalo (`predpoklady`).
  *   * Co Foodtab o člověku neví, bere se NEJOPATRNĚJI — tak, aby čistá
  *     vyšla spíš nižší a náklady spíš vyšší, nikdy naopak (lidé si čísla
- *     čtou jako slib):
+ *     čtou jako slib). U sazeb v čistém je čistá daná a stejné předpoklady
+ *     dají nejvyšší hrubou, tedy i nejvyšší náklady:
  *       - prohlášení poplatníka NEPODEPSANÉ (bez slevy 2 570 Kč, u malých
  *         příjmů srážková daň); karta řekne, o kolik by čistá byla vyšší;
  *       - doplatek zdravotního pojištění do minimálního základu SE PLATÍ
@@ -224,38 +226,82 @@ export function rozpocitej(
   }
 }
 
+/**
+ * Zpětně: nejmenší hrubá (Kč), ze které po pojištění a dani zbude aspoň
+ * `cista`. Pro firmy, které zadávají sazby v čistém (na ruku) — hrubá
+ * je pak to, co z té čisté vyjde po dopočtu, a z ní náklady firmy.
+ *
+ * HLEDÁ SE PO KORUNÁCH, NE PŮLENÍM. Čistá z hrubé není monotónní:
+ * základ zálohy se zaokrouhluje na stokoruny (koruna navíc může čistou
+ * o pár korun snížit) a na limitu DPP/DPČ začne pojištění najednou
+ * (o korunu vyšší hrubá = o stovky nižší čistá). Půlení by mohlo
+ * přeskočit nejmenší řešení — u DPP třeba to pod limitem, které firma
+ * ve skutečnosti platí. Čistá nikdy není vyšší než hrubá, takže se
+ * začíná od ní; pár desítek tisíc kroků prostého počtu.
+ *
+ * Výsledná čistá může být o pár korun vyšší než zadaná (zaokrouhlení
+ * daně) — karta to řekne. NULL jen kdyby strop nestačil (nemá nastat:
+ * strop počítá s nejvyššími odvody, daní i doplatkem).
+ */
+export function hrubaZCiste(
+  s: SazbyRoku,
+  uvazek: Pocitany,
+  cista: number,
+  volby: { prohlaseni: boolean; doplatekZp: boolean },
+): RozpisMzdy | null {
+  if (cista <= 0) return rozpocitej(s, uvazek, 0, volby)
+  // Odvody a daň vezmou nejvýš ~35 % hrubé, doplatek nejvýš 13,5 %
+  // minimální mzdy; 0,6 a 200 Kč jsou rezerva na zaokrouhlení.
+  const strop = Math.ceil((cista + procentoNahoru(s.minimalniMzda, s.zpCelkem) + 200) / 0.6)
+  for (let hruba = cista; hruba <= strop; hruba++) {
+    const r = rozpocitej(s, uvazek, hruba, volby)
+    if (r.cista >= cista) return r
+  }
+  return null
+}
+
 /* --- pro kartu ----------------------------------------------------------- */
 
 export type OrientacniMzda =
   | {
       druh: 'spocitano'
+      /** Z hrubé (sazby v hrubém), nebo zpětně z čisté (sazby v čistém). */
+      smer: 'z_hrube' | 'z_ciste'
       /** Rok, jehož sazby se použily. */
       rokSazeb: number
       /** Sazby jsou přesně pro rok měsíce (ne poslední známé). */
       presne: boolean
       uvazek: Pocitany
       rozpis: RozpisMzdy
-      /** O kolik by čistá byla vyšší s podepsaným prohlášením poplatníka. */
+      /**
+       * S podepsaným prohlášením poplatníka: z hrubé o kolik by čistá byla
+       * vyšší; z čisté o kolik by náklady firmy byly nižší.
+       */
       navicSProhlasenim: number
-      /** O kolik by čistá byla vyšší bez doplatku zdravotního (výjimky § 3 odst. 8). */
+      /** Totéž bez doplatku zdravotního (výjimky § 3 odst. 8). */
       navicBezDoplatku: number
       /** „Počítáno jako…“ — věty pro kartu, v tomhle pořadí. */
       predpoklady: string[]
     }
-  | { druh: 'nepocita'; duvod: 'osvc' | 'jine' | 'neznamy' | 'bez_sazeb' | 'nic'; text: string }
+  | { druh: 'nepocita'; duvod: 'osvc' | 'jine' | 'neznamy' | 'bez_sazeb' | 'nic' | 'nedopocitano'; text: string }
 
 /**
- * Orientační výpočet pro kartu. Hrubá v haléřích (jak ji dává databáze),
- * na Kč se zaokrouhlí obvykle (mzda se vyplácí v celých korunách).
+ * Orientační výpočet pro kartu. Částka v haléřích (jak ji dává databáze,
+ * minuty × sazba), na Kč se zaokrouhlí obvykle (mzda se vyplácí v celých
+ * korunách). `sazby` říká, co ta částka je: 'hruba' (výchozí) = hrubá,
+ * dopočítá se čistá; 'cista' = čistá, dopočítá se hrubá a z ní náklady.
  */
 export function orientacniMzda({
   uvazek,
   hrubaHaleru,
   rok,
+  sazby = 'hruba',
 }: {
   uvazek: string | null
+  /** Výdělek podle sazeb — hrubý, nebo čistý podle `sazby`. */
   hrubaHaleru: number
   rok: number
+  sazby?: 'hruba' | 'cista'
 }): OrientacniMzda {
   if (uvazek === 'ico') {
     return {
@@ -284,21 +330,38 @@ export function orientacniMzda({
     return { druh: 'nepocita', duvod: 'bez_sazeb', text: `Sazby pro rok ${rok} Foodtab nemá.` }
   }
 
-  const hruba = Math.round(hrubaHaleru / 100)
-  if (hruba <= 0) {
+  const castka = Math.round(hrubaHaleru / 100)
+  if (castka <= 0) {
     return { druh: 'nepocita', duvod: 'nic', text: 'Zatím není z čeho počítat — v měsíci nic odpracovaného ani naplánovaného.' }
   }
 
   const s = naRok.sazby
-  const opatrne = rozpocitej(s, uvazek, hruba, { prohlaseni: false, doplatekZp: true })
-  const sProhlasenim = rozpocitej(s, uvazek, hruba, { prohlaseni: true, doplatekZp: true })
-  const bezDoplatku = rozpocitej(s, uvazek, hruba, { prohlaseni: false, doplatekZp: false })
-  const navicSProhlasenim = sProhlasenim.cista - opatrne.cista
-  const navicBezDoplatku = bezDoplatku.cista - opatrne.cista
+  const zCiste = sazby === 'cista'
+  // Tři varianty: opatrná (bez prohlášení, s doplatkem) a dvě pro „o kolik
+  // jinak“. Z čisté dá opatrná nejvyšší hrubou, tedy nejvyšší náklady.
+  const spocti = (volby: { prohlaseni: boolean; doplatekZp: boolean }) =>
+    zCiste ? hrubaZCiste(s, uvazek, castka, volby) : rozpocitej(s, uvazek, castka, volby)
+  const opatrne = spocti({ prohlaseni: false, doplatekZp: true })
+  const sProhlasenim = spocti({ prohlaseni: true, doplatekZp: true })
+  const bezDoplatku = spocti({ prohlaseni: false, doplatekZp: false })
+  if (!opatrne || !sProhlasenim || !bezDoplatku) {
+    return {
+      druh: 'nepocita',
+      duvod: 'nedopocitano',
+      text: 'Hrubou mzdu z téhle čisté se nepodařilo dopočítat — řekněte to prosím správci Foodtabu.',
+    }
+  }
+  const navicSProhlasenim = zCiste ? opatrne.naklady - sProhlasenim.naklady : sProhlasenim.cista - opatrne.cista
+  const navicBezDoplatku = zCiste ? opatrne.naklady - bezDoplatku.naklady : bezDoplatku.cista - opatrne.cista
 
   const u = UVAZKY.find((x) => x.kod === uvazek)!
   const kc = (n: number) => koruny(n * 100)
   const predpoklady: string[] = [`${u.nazev} (${u.kratky}).`]
+  if (zCiste) {
+    predpoklady.push(
+      'Sazby jsou v čistém (nastavení firmy): hrubá je dopočítaná tak, aby po pojištění a dani zbyla čistá podle sazeb.',
+    )
+  }
 
   if (uvazek === 'dpp') {
     predpoklady.push(
@@ -318,15 +381,23 @@ export function orientacniMzda({
     (opatrne.druhDane === 'srazkova'
       ? 'Bez podepsaného prohlášení poplatníka: srážková daň 15 %.'
       : `Bez podepsaného prohlášení poplatníka: bez slevy ${kc(s.slevaNaPoplatnika)}.`) +
-      (navicSProhlasenim > 0 ? ` S prohlášením by čistá byla o ${kc(navicSProhlasenim)} vyšší.` : ''),
+      (navicSProhlasenim > 0
+        ? zCiste
+          ? ` S prohlášením by firmu stál o ${kc(navicSProhlasenim)} méně.`
+          : ` S prohlášením by čistá byla o ${kc(navicSProhlasenim)} vyšší.`
+        : ''),
   )
 
   if (opatrne.doplatekZp > 0) {
     predpoklady.push(
       `S doplatkem zdravotního pojištění do minimálního základu ${kc(s.minimalniMzda)} ` +
-        `(${kc(opatrne.doplatekZp)} platí zaměstnanec). Student, důchodce, OSVČ a další, ` +
-        `za které pojištění platí stát nebo oni sami, doplatek nemají — čistá by pak byla ` +
-        `o ${kc(navicBezDoplatku)} vyšší.`,
+        (zCiste
+          ? `(${kc(opatrne.doplatekZp)} jde z hrubé). Student, důchodce, OSVČ a další, ` +
+            `za které pojištění platí stát nebo oni sami, doplatek nemají — firmu by pak stál ` +
+            `o ${kc(navicBezDoplatku)} méně.`
+          : `(${kc(opatrne.doplatekZp)} platí zaměstnanec). Student, důchodce, OSVČ a další, ` +
+            `za které pojištění platí stát nebo oni sami, doplatek nemají — čistá by pak byla ` +
+            `o ${kc(navicBezDoplatku)} vyšší.`),
     )
   }
 
@@ -338,6 +409,7 @@ export function orientacniMzda({
 
   return {
     druh: 'spocitano',
+    smer: zCiste ? 'z_ciste' : 'z_hrube',
     rokSazeb: s.rok,
     presne: naRok.presne,
     uvazek,

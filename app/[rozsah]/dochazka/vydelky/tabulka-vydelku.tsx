@@ -2,6 +2,7 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 
 import { hodinyAMinuty, koruny, nazevMesice, sazbaZaHodinu } from "@/lib/mzdy";
+import { coJsouCastky, type SazbyJsou } from "@/lib/sazby-mzdy";
 import { soucetNakladuLidi } from "@/lib/naklady-lidi";
 import { pocet } from "@/lib/sklonovani";
 import { KpiKarta, PanelHlava } from "../../dnes/prvky";
@@ -23,7 +24,8 @@ import { KpiKarta, PanelHlava } from "../../dnes/prvky";
  * s důvodem:
  *   * chybějící sazba NIKDY jako „0 Kč“ — nula vypadá jako výsledek,
  *     a tady je to díra v podkladech; píše se „bez sazby“
- *   * všechno je HRUBÁ mzda a orientačně — lidé si čísla čtou jako slib
+ *   * všechno je mzda podle sazeb (hrubá, nebo čistá — volba firmy,
+ *     lib/sazby-mzdy.ts) a orientačně — lidé si čísla čtou jako slib
  *   * hodiny jedním tvarem (`hodinyAMinuty`) v celé tabulce, ať se dají
  *     sloupce porovnat očima
  *
@@ -67,6 +69,7 @@ export default function TabulkaVydelku({
   nasledujici,
   poDnech = null,
   odkazNaCloveka = null,
+  sazby,
 }: {
   radky: RadekVydelku[];
   /** První den měsíce, RRRR-MM-DD. */
@@ -79,6 +82,8 @@ export default function TabulkaVydelku({
   /** Odkazy přepínače měsíců. `nasledujici` prázdné = dál se nejde. */
   predchozi: { href: string; mesic: string };
   nasledujici: { href: string; mesic: string } | null;
+  /** Co znamená sazba: hrubá, nebo čistá mzda (volba firmy). Jen nápisy. */
+  sazby: SazbyJsou;
   /** Oddíl „Po dnech“ (po-dnech.tsx) — kreslí se pod lidmi. */
   poDnech?: ReactNode;
   /**
@@ -292,8 +297,9 @@ export default function TabulkaVydelku({
 
       <ul className="ds-vy-vysvetlivky">
         <li>
-          Všechny částky jsou <strong>hrubá mzda</strong>, orientačně — před
-          daněmi a odvody.
+          {coJsouCastky(sazby).pred}
+          <strong>{coJsouCastky(sazby).mzda}</strong>
+          {coJsouCastky(sazby).po}
         </li>
         <li>
           „Vyděláno“ počítá jen uzavřenou docházku (příchod i odchod), se

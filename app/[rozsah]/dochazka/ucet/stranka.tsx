@@ -14,6 +14,7 @@ import zalozkyDochazky from "../zalozky-prava";
 import { potvrditMojiZalohu } from "../zalohy/akce";
 import ZalohyKPotvrzeni, { HlaskaPotvrzeniZalohy, type ZalohaKPotvrzeni } from "../zalohy-k-potvrzeni";
 import MzdovaKarta, { naRadekKarty } from "../karta";
+import { nactiSazbyJsou } from "../nacti-sazby";
 import UcetZamestnance, { type ObdobiUctu, type RadekUctu, type RezimUctu, type Zobrazeni } from "./ucet";
 
 /**
@@ -205,11 +206,17 @@ export default async function StrankaUctu({
     20261204100000); bez parametru zaměstnance je to karta přihlášeného,
     práva hlídá ona. Ptá se souběžně s účtem.
   */
-  const [ucet, kartaVysledek] = await Promise.all([
+  /*
+    Volba firmy „sazby v čistém / v hrubém“ (20261205100000): říká, jestli
+    jsou částky hrubá, nebo čistá mzda — nápisy i dopočet na kartě.
+    Nenasazený sloupec = výchozí hrubá; jiná chyba padá (../nacti-sazby.ts).
+  */
+  const [ucet, kartaVysledek, sazby] = await Promise.all([
     supabase.rpc("muj_pracovni_ucet", { p_tenant: tenantId, p_mesic: mesic }),
     rezim === "vydelek"
       ? supabase.rpc("mzdova_karta", { p_tenant: tenantId, p_mesic: mesic })
       : Promise.resolve({ data: null, error: null }),
+    nactiSazbyJsou(supabase, tenantId),
   ]);
   const { data, error } = ucet;
 
@@ -241,7 +248,12 @@ export default async function StrankaUctu({
     ? undefined
     : ((kartaVysledek.data ?? []) as Record<string, unknown>[])[0];
   const karta = radekKarty ? (
-    <MzdovaKarta radek={naRadekKarty(radekKarty)} mesic={mesic} obdobi={obdobi === "minuly" ? "minuly" : "tento"} />
+    <MzdovaKarta
+      radek={naRadekKarty(radekKarty)}
+      mesic={mesic}
+      obdobi={obdobi === "minuly" ? "minuly" : "tento"}
+      sazby={sazby}
+    />
   ) : null;
 
   /*
@@ -279,6 +291,7 @@ export default async function StrankaUctu({
           rezim={rezim}
           radky={radky}
           zobrazeni={zobrazeni}
+          sazby={sazby}
           mesic={mesic}
           obdobi={obdobi}
           predchozi={{ href: odkaz(predchozi), mesic: predchozi }}
@@ -297,7 +310,7 @@ function Hlavicka({ rezim }: { rezim: RezimUctu }) {
       oci="Provoz"
       popis={
         rezim === "vydelek"
-          ? "Můj výdělek: odpracováno a hrubý výdělek po dnech. Hrubá mzda, orientačně."
+          ? "Můj výdělek: odpracováno a výdělek podle sazby po dnech, orientačně."
           : "Moje zálohy: k potvrzení, po dnech a kolik zbývá k výplatě."
       }
     >

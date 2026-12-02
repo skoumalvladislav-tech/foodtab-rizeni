@@ -1,5 +1,6 @@
 import { hodinyAMinuty, koruny, nazevMesice } from "@/lib/mzdy";
 import { orientacniMzda, type RozpisMzdy } from "@/lib/mzda-orientacne";
+import type { SazbyJsou } from "@/lib/sazby-mzdy";
 import { pocet } from "@/lib/sklonovani";
 import { PanelHlava } from "../dnes/prvky";
 
@@ -15,9 +16,15 @@ import { PanelHlava } from "../dnes/prvky";
  * (cizí, jen s payroll.read — rozhoduje databáze, `public.mzdova_karta`;
  * bez práva nevrátí řádek a karta se nekreslí).
  *
- * ČISTĚ KRESLICÍ: hrubá čísla přicházejí z databáze, čistou a odvody
+ * ČISTĚ KRESLICÍ: částky podle sazeb přicházejí z databáze, zbytek
  * počítá `lib/mzda-orientacne.ts`. Tady se jen sčítá odpracované
  * s plánem a skládá text.
+ *
+ * SAZBY V ČISTÉM, NEBO V HRUBÉM (volba firmy, `lib/sazby-mzdy.ts`;
+ * Šéfík 1. 12. 2026: „taxy u zaměstnanců jsou v čistém“). Částka podle
+ * sazeb je u `hruba` hrubá mzda a dopočítá se čistá; u `cista` je to
+ * čistá (na ruku) a dopočítá se hrubá a z ní náklady. „Na výplatu po
+ * zálohách“ je u `cista` přesné číslo z databáze, ne dopočet.
  *
  * TŘI ČÍSLA, KTERÁ SE NESMÍ PLÉST (proto pevné názvy):
  *   Odpracováno / Vyděláno     uzavřená docházka do dneška
@@ -73,35 +80,45 @@ export default function MzdovaKarta({
   radek,
   mesic,
   obdobi,
+  sazby,
 }: {
   radek: RadekKarty;
   /** První den měsíce, RRRR-MM-DD. */
   mesic: string;
   /** Běžící měsíc má plán; uzavřený jen skutečnost. */
   obdobi: "tento" | "minuly";
+  /** Co znamená sazba: hrubá, nebo čistá mzda (volba firmy). */
+  sazby: SazbyJsou;
 }) {
   const sPlanem = obdobi === "tento";
   // Měsíc v nadpisu: na Docházce člověka stojí karta nad přepínačem měsíců.
   const jmenoMesice = nazevMesice(mesic);
   const nadpis = `${jmenoMesice.charAt(0).toUpperCase()}${jmenoMesice.slice(1)} ${mesic.slice(0, 4)} v číslech`;
   const minut = radek.odpracovano_minut + (sPlanem ? radek.plan_minut : 0);
-  const hrubaHaleru = radek.vydelano_haleru + (sPlanem ? radek.plan_haleru : 0);
+  // Výdělek podle sazeb za měsíc (hrubý, nebo čistý podle volby firmy).
+  const castkaHaleru = radek.vydelano_haleru + (sPlanem ? radek.plan_haleru : 0);
+  const zCiste = sazby === "cista";
   const vypocet = orientacniMzda({
     uvazek: radek.uvazek,
-    hrubaHaleru,
+    hrubaHaleru: castkaHaleru,
     rok: Number(mesic.slice(0, 4)),
+    sazby,
   });
   const bezSazby = radek.sazba_chybi || (sPlanem && radek.plan_sazba_chybi);
-  // Hodiny jsou, ale žádná nemá sazbu: hrubá 0 neznamená „nic“ (snímek 1. 12.).
-  const jenBezSazby = hrubaHaleru === 0 && bezSazby;
+  // Hodiny jsou, ale žádná nemá sazbu: 0 Kč neznamená „nic“ (snímek 1. 12.).
+  const jenBezSazby = castkaHaleru === 0 && bezSazby;
   const zalohy = radek.zalohy_haleru;
   const r = vypocet.druh === "spocitano" ? vypocet.rozpis : null;
+  // Čistá v haléřích: z čisté sazby přesně z databáze, z hrubé dopočtená.
+  const cistaHaleru = r ? (zCiste ? castkaHaleru : Math.max(0, r.cista) * 100) : 0;
   const procNepocita =
     vypocet.druh === "spocitano"
       ? null
       : vypocet.duvod === "nic" && jenBezSazby
         ? "Bez hodinové sazby se hrubá ani čistá spočítat nedá — sazbu doplní ten, kdo spravuje lidi."
         : vypocet.text;
+  const druh = zCiste ? "čistá" : "hrubá";
+  const dopocet = zCiste ? "hrubá a odvody" : "čistá a odvody";
 
   return (
     <section className="ds-plocha ds-mk" aria-label={`${nadpis}, orientačně`} data-karta="mesic-v-cislech">
@@ -109,8 +126,8 @@ export default function MzdovaKarta({
       <p className="ds-mk-uvod">
         Odhad, ne výplatní páska.{" "}
         {sPlanem
-          ? "Hodiny a hrubá z uzavřené docházky a z Rozpisu do konce měsíce; čistá a odvody z toho orientačně."
-          : "Hodiny a hrubá z uzavřené docházky; čistá a odvody z toho orientačně."}
+          ? `Hodiny a ${druh} z uzavřené docházky a z Rozpisu do konce měsíce; ${dopocet} z toho orientačně.`
+          : `Hodiny a ${druh} z uzavřené docházky; ${dopocet} z toho orientačně.`}
       </p>
 
       <div className="ds-mk-mrizka">
@@ -136,13 +153,13 @@ export default function MzdovaKarta({
           </dl>
         </div>
 
-        <div className="ds-mk-blok" data-blok="hruba">
-          <h3>Hrubá mzda</h3>
+        <div className="ds-mk-blok" data-blok="mzda" data-sazby={sazby}>
+          <h3>{zCiste ? "Čistá mzda" : "Hrubá mzda"}</h3>
           <dl>
             <Radek
               nazev={sPlanem ? "Vyděláno" : "Vyděláno za měsíc"}
               hodnota={radek.sazba_chybi && radek.vydelano_haleru === 0 ? "bez sazby" : koruny(radek.vydelano_haleru)}
-              pod="z odpracovaných hodin"
+              pod={zCiste ? "z odpracovaných hodin, na ruku" : "z odpracovaných hodin"}
               soucet={!sPlanem}
             />
             {sPlanem ? (
@@ -151,7 +168,7 @@ export default function MzdovaKarta({
                   nazev="Podle Rozpisu ještě"
                   hodnota={radek.plan_sazba_chybi && radek.plan_haleru === 0 && radek.plan_smen > 0 ? "bez sazby" : koruny(radek.plan_haleru)}
                 />
-                <Radek nazev="Předpoklad za měsíc" hodnota={jenBezSazby ? "bez sazby" : koruny(hrubaHaleru)} soucet />
+                <Radek nazev="Předpoklad za měsíc" hodnota={jenBezSazby ? "bez sazby" : koruny(castkaHaleru)} soucet />
               </>
             ) : null}
           </dl>
@@ -164,15 +181,19 @@ export default function MzdovaKarta({
           </h3>
           {r ? (
             <dl>
-              <Radek nazev="Čistá mzda" hodnota={koruny(Math.max(0, r.cista) * 100)} soucet />
+              {zCiste ? (
+                <Radek nazev="Hrubá mzda" hodnota={koruny(r.hruba * 100)} pod="dopočítaná z čisté" soucet />
+              ) : (
+                <Radek nazev="Čistá mzda" hodnota={koruny(cistaHaleru)} soucet />
+              )}
               {zalohy !== null && radek.zobrazeni !== "neukazovat" ? (
                 <Radek nazev="Zálohy za měsíc" hodnota={zalohy > 0 ? `− ${koruny(zalohy)}` : koruny(0)} />
               ) : null}
               {zalohy !== null && radek.zobrazeni === "odecitat" ? (
                 <Radek
                   nazev="Na výplatu po zálohách"
-                  hodnota={koruny(Math.max(0, r.cista * 100 - zalohy))}
-                  pod={r.cista * 100 - zalohy < 0 ? `zálohy jsou o ${koruny(zalohy - r.cista * 100)} vyšší než čistá` : undefined}
+                  hodnota={koruny(Math.max(0, cistaHaleru - zalohy))}
+                  pod={cistaHaleru - zalohy < 0 ? `zálohy jsou o ${koruny(zalohy - cistaHaleru)} vyšší než čistá` : undefined}
                 />
               ) : null}
               <Radek
@@ -195,7 +216,7 @@ export default function MzdovaKarta({
         </p>
       ) : null}
 
-      {r ? <Rozpis r={r} /> : null}
+      {r ? <Rozpis r={r} cilovaCistaKc={zCiste ? Math.round(castkaHaleru / 100) : null} /> : null}
 
       {vypocet.druh === "spocitano" ? (
         <div className="ds-mk-jako">
@@ -239,11 +260,14 @@ function Radek({
 }
 
 /**
- * Z čeho čistá a náklady vyšly. Rozbalovací (nativní <details>, funguje
+ * Z čeho čistá a náklady vyšly (u sazeb v čistém: z čeho vyšla hrubá —
+ * tatáž rovnice, jen se hledala hrubá). Rozbalovací (nativní <details>, funguje
  * bez JavaScriptu) — kdo chce jen součet, rozpis nepotřebuje, a zavřený
  * nepůsobí jako páska.
  */
-function Rozpis({ r }: { r: RozpisMzdy }) {
+function Rozpis({ r, cilovaCistaKc }: { r: RozpisMzdy; cilovaCistaKc: number | null }) {
+  // Zpětný dopočet trefí čistou jen na koruny daně: řeknout, proč je o pár Kč víc.
+  const navic = cilovaCistaKc !== null && r.cista > cilovaCistaKc ? r.cista - cilovaCistaKc : 0;
   const minus = (kc: number) => (kc > 0 ? `− ${koruny(kc * 100)}` : koruny(0));
   const plus = (kc: number) => (kc > 0 ? `+ ${koruny(kc * 100)}` : koruny(0));
   return (
@@ -272,7 +296,12 @@ function Rozpis({ r }: { r: RozpisMzdy }) {
               hodnota={minus(r.dan)}
               pod={r.slevaNaDani > 0 ? `po slevě ${koruny(r.slevaNaDani * 100)}` : undefined}
             />
-            <Radek nazev="Čistá" hodnota={koruny(r.cista * 100)} soucet />
+            <Radek
+              nazev="Čistá"
+              hodnota={koruny(r.cista * 100)}
+              pod={navic > 0 ? `o ${koruny(navic * 100)} víc než podle sazeb — zaokrouhlení daně` : undefined}
+              soucet
+            />
           </dl>
         </div>
         <div>

@@ -1187,7 +1187,7 @@ export default async function Dnes({
 
           <p style={{ margin: 0, fontSize: "13px" }}>
             <Link href={`/${rozsah}/dochazka`} style={odkaz}>
-              Tenhle měsíc — odpracováno, hrubá mzda, zálohy
+              Tenhle měsíc — odpracováno, výdělek, zálohy
             </Link>
           </p>
 

@@ -164,13 +164,14 @@ const TOMAS = [
 ]
 
 // Volbu firmy posílá stránka; s řádky je to jejich `zobrazeni`.
-const ucet = (rezim, radky, obdobi = 'tento', zobrazeni = radky[0]?.zobrazeni ?? 'odecitat') => {
+const ucet = (rezim, radky, obdobi = 'tento', zobrazeni = radky[0]?.zobrazeni ?? 'odecitat', sazby = 'hruba') => {
   const zaklad = rezim === 'vydelek' ? 'muj-vydelek' : 'moje-zalohy'
   return renderToStaticMarkup(
     createElement(Ucet, {
       rezim,
       radky,
       zobrazeni,
+      sazby,
       mesic: '2026-05-01',
       obdobi,
       predchozi: { href: `/cerna-perla/dochazka/${zaklad}?mesic=2026-04`, mesic: '2026-04-01' },
@@ -296,6 +297,23 @@ ma('… jen věta, že je firma neukazuje', prazdnyNic.includes('Přehled záloh
 
 console.log('\n== Vysvětlivky ==')
 ma('hrubá mzda (v obou)', hV.includes('<strong>hrubá mzda</strong>') && hZ.includes('<strong>hrubá mzda</strong>'), true)
+
+console.log('\n== Sazby v čistém (volba firmy, 20261205100000) ==')
+// Volba mění jen nápisy: částky z databáze jsou tytéž (minuty × sazba).
+const hVC = ucet('vydelek', ZUZANA, 'tento', undefined, 'cista')
+const hZC = ucet('zalohy', ZUZANA, 'tento', undefined, 'cista')
+const kVC = karty(hVC)
+const kZC = karty(hZC)
+ma('částky stejné jako v hrubém (vyděláno 4 060 Kč, zbývá 3 060 Kč, řádek 4. 5.)',
+  `${kVC['Vyděláno do dneška']?.hodnota} / ${kZC['Zbývá k výplatě']?.hodnota} / ${JSON.stringify(radek(hVC, '2026-05-04')) === JSON.stringify(radek(hV, '2026-05-04'))}`,
+  '4 060 Kč / 3 060 Kč / true')
+ma('Vyděláno: čistá mzda, orientačně', kVC['Vyděláno do dneška']?.popisy[1]?.text, 'čistá mzda, orientačně')
+ma('Zbývá: čistá mzda minus zálohy, na ruku',
+  kZC['Zbývá k výplatě']?.popisy.map((p) => p.text).join(' / '), 'čistá mzda minus zálohy, na ruku / vyděláno 4 060 Kč')
+ma('vysvětlivka v obou: čistá mzda, daně a odvody k ní platí firma navíc',
+  hVC.includes('<strong>čistá mzda</strong>') && hZC.includes('<strong>čistá mzda</strong>') &&
+    text(hZC).includes('daně a odvody k ní platí firma navíc'), true)
+ma('… a slovo „hrubá“ tam nikde není', /hrub/i.test(text(hVC) + text(hZC)), false)
 ma('Výdělek: noc patří ke dni, kdy směna začala', text(hV).includes('Noc po půlnoci patří do provozního dne'), true)
 ma('šipka dopředu v běžícím měsíci není', /Následující měsíc/.test(hV), false)
 ma('v minulém je, na téže záložce', /href="\/cerna-perla\/dochazka\/muj-vydelek\?mesic=2026-06"[^>]*aria-label="Následující měsíc: červen 2026"/.test(vyd(ZUZANA, 'minuly')), true)
@@ -315,11 +333,15 @@ const DNY = [
   { den: '2026-05-30', lidi: 1, odpracovano_minut: 240, mzdy_haleru: null, bez_sazby_lidi: 1,
     zalohy_haleru: 0, zaloh: 0, zaloh_nepotvrzenych: 0 },
 ]
-const poDnech = (radky) => renderToStaticMarkup(createElement(PoDnech, { radky, mesic: '2026-05-01' }))
+const poDnech = (radky, sazby = 'hruba') => renderToStaticMarkup(createElement(PoDnech, { radky, mesic: '2026-05-01', sazby }))
 const hD = poDnech(DNY)
 
 console.log('\n== Po dnech ==')
 ma('sloupce', zahlavi(hD).join(' · '), 'Den · Lidé · Odpracováno · Mzdy (hrubě) · Zálohy')
+const hDC = poDnech(DNY, 'cista')
+ma('sazby v čistém: „Mzdy (čistě)“, částky stejné',
+  `${zahlavi(hDC).join(' · ')} / ${JSON.stringify(radek(hDC, '2026-05-04')) === JSON.stringify(radek(hD, '2026-05-04'))}`,
+  'Den · Lidé · Odpracováno · Mzdy (čistě) · Zálohy / true')
 ma('4. 5.: lidé, hodiny, mzdy se štítkem bez sazby, zálohy s čekajícími',
   JSON.stringify(radek(hD, '2026-05-04')), JSON.stringify(['3 lidé', '17 h 0 min', '2 500 Kč+ 1 člověk bez sazby', '1 000 Kč3 nepotvrzené']))
 ma('den jen se zálohou: pomlčky, ne nuly',
@@ -398,6 +420,8 @@ function db(n = {}) {
     chybaZaznamu: null,
     // Řádek tenant_settings; null = firma nastavení nemá (výchozí).
     nastaveni: null,
+    // Co vrátí nactiSazbyJsou (volba firmy).
+    sazby: 'hruba',
     chybaNastaveni: null,
     odpoved: (jmeno) =>
       jmeno === 'moje_nepotvrzene_zalohy'
@@ -509,6 +533,17 @@ const PRAVA_ZALOZEK = js(
 )
 // Serverová akce se tu nevolá — jen se předá formuláři.
 const AKCE_ZALOH = js('export async function potvrditMojiZalohu() {}\n')
+/*
+  Volba firmy „sazby v čistém / v hrubém“ (20261205100000). Skutečné čtení
+  z databáze (chybějící sloupec, jiná chyba) hlídá sazby-mzdy.test.mjs;
+  tady jen, že se stránka ptá a nápisy se podle odpovědi řídí.
+*/
+const NACTI_SAZBY = js(
+  'export async function nactiSazbyJsou(supabase, tenant) {\n' +
+    '  globalThis.__db.volani.push(["sazby", tenant]);\n' +
+    '  return globalThis.__db.sazby;\n' +
+    '}\n',
+)
 
 const Stranka = await nactiKomponentu('app/[rozsah]/dochazka/ucet/stranka.tsx', [
   ['next/navigation', NAVIGACE],
@@ -520,6 +555,7 @@ const Stranka = await nactiKomponentu('app/[rozsah]/dochazka/ucet/stranka.tsx', 
   ['@/lib/supabase/server', SERVER],
   ['../zalozky-prava', PRAVA_ZALOZEK],
   ['../zalohy/akce', AKCE_ZALOH],
+  ['../nacti-sazby', NACTI_SAZBY],
 ])
 
 async function stranka({ rozsah = 'cerna-perla', rezim = 'vydelek', mesic, ...n } = {}) {
@@ -540,7 +576,7 @@ const nepr = await stranka({ user: null })
 ma('nepřihlášený → přihlášení', nepr.chyba?.adresa, '/prihlaseni')
 const bezZ = await stranka({ zaznam: [] })
 ma('bez zaměstnaneckého záznamu: vysvětlení', text(bezZ.html).includes('Zatím nemáte zaměstnanecký záznam.'), true)
-ma('… a databáze se VŮBEC na nic nezeptá', bezZ.rpc.length, 0)
+ma('… a databáze se VŮBEC na nic nezeptá (ani na volbu sazeb)', `${bezZ.rpc.length} / ${bezZ.volani.some((v) => v[0] === 'sazby')}`, '0 / false')
 const bezZZal = await stranka({ rezim: 'zalohy', zaznam: [] })
 ma('… ani v Zálohách (ani na zálohy k potvrzení)', bezZZal.rpc.length, 0)
 const cizi = await stranka({ rozsah: 'cizi-pobocka' })
@@ -555,6 +591,14 @@ ma('jen firma a měsíc — ŽÁDNÝ parametr zaměstnance', JSON.stringify(ucet
 // kdo je „já“, ví databáze; s parametrem by se dala prosit o cizí.
 ma('karta: taky jen firma a měsíc — ŽÁDNÝ parametr zaměstnance',
   JSON.stringify(s.rpc.find((r) => r[0] === 'mzdova_karta')?.[1]), JSON.stringify({ p_tenant: 't1', p_mesic: '2026-05-01' }))
+ma('volbu „sazby v čistém / v hrubém“ čte stránka pro TUHLE firmu',
+  JSON.stringify(s.volani.filter((v) => v[0] === 'sazby')), '[["sazby","t1"]]')
+const sC = await stranka({ sazby: 'cista' })
+ma('sazby v čistém: Vyděláno „čistá mzda“, karta dopočítá hrubou z čisté',
+  `${karty(sC.html)['Vyděláno do dneška']?.popisy[1]?.text} / ${/data-sazby="cista"/.test(sC.html)} / ${text(sC.html).includes('dopočítaná z čisté')}`,
+  'čistá mzda, orientačně / true / true')
+ma('v hrubém (výchozí) karta hrubou nedopočítává',
+  `${/data-sazby="hruba"/.test(s.html)} / ${text(s.html).includes('dopočítaná z čisté')}`, 'true / false')
 ma('karta „Květen 2026 v číslech“ je na Výdělku s čísly z databáze (předpoklad 26 400, čistá 19 377)',
   `${text(s.html).includes('Květen 2026 v číslech')} / ${/Předpoklad za měsíc\s*26\s400\sKč/.test(text(s.html))} / ${/Čistá mzda\s*19\s377\sKč/.test(text(s.html))}`,
   'true / true / true')
@@ -585,6 +629,8 @@ const sZ = await stranka({ rezim: 'zalohy' })
 ma('ptá se na zálohy k potvrzení jen s firmou (kdo je „já“, ví databáze)',
   JSON.stringify(sZ.rpc.find((r) => r[0] === 'moje_nepotvrzene_zalohy')?.[1]), JSON.stringify({ p_tenant: 't1' }))
 ma('… a na účet za tentýž měsíc', JSON.stringify(ucetRpc(sZ)?.[1]), JSON.stringify({ p_tenant: 't1', p_mesic: '2026-05-01' }))
+ma('… volbu sazeb čte i v Zálohách (vysvětlivka a „Zbývá k výplatě“)',
+  JSON.stringify(sZ.volani.filter((v) => v[0] === 'sazby')), '[["sazby","t1"]]')
 ma('v Zálohách se na osobní kartu neptá a karta tam není',
   `${sZ.rpc.some((r) => r[0] === 'mzdova_karta')} / ${sZ.html.includes('data-karta="mesic-v-cislech"')}`, 'false / false')
 ma('tabulka dnů je Zálohy', JSON.stringify(radek(sZ.html, '2026-05-04')), JSON.stringify(['700 Kč1 nepotvrzená', '900 Kč']))

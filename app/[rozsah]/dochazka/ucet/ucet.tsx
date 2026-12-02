@@ -2,6 +2,7 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 
 import { hodinyAMinuty, koruny, nazevMesice, sazbaZaHodinu } from "@/lib/mzdy";
+import { coJsouCastky, slovoMzdy, type SazbyJsou } from "@/lib/sazby-mzdy";
 import { pocet } from "@/lib/sklonovani";
 import { denZkraceny } from "@/lib/upozorneni-text";
 import { KpiKarta, PanelHlava } from "../../dnes/prvky";
@@ -17,7 +18,7 @@ import { KpiKarta, PanelHlava } from "../../dnes/prvky";
  * a zálohy“) jsou to dvě a tahle komponenta kreslí jednu z nich podle
  * `rezim`:
  *
- *   vydelek   odpracováno a hrubý výdělek po dnech, BEZ záloh
+ *   vydelek   odpracováno a výdělek podle sazby po dnech, BEZ záloh
  *   zalohy    zálohy po dnech, jejich součet a „zbývá k výplatě“ —
  *             co z toho, říká volba firmy (odečítat / jen ukázat /
  *             neukazovat)
@@ -41,7 +42,8 @@ import { KpiKarta, PanelHlava } from "../../dnes/prvky";
  * Pravidla ze zadání mezd (oddíl 6), každé s důvodem:
  *   * chybějící sazba NIKDY jako „0 Kč“ — nula vypadá jako výsledek;
  *     píše se „bez sazby“
- *   * všechno je HRUBÁ mzda a orientačně — lidé si čísla čtou jako slib
+ *   * všechno je mzda podle sazeb (hrubá, nebo čistá — volba firmy,
+ *     lib/sazby-mzdy.ts) a orientačně — lidé si čísla čtou jako slib
  *   * pod částkou, z čeho vyšla (hodiny a sazba ke dni)
  *
  * Mzdy a zálohy nikdy do jazykového modelu (CLAUDE.md, pravidlo 8).
@@ -83,6 +85,7 @@ export default function UcetZamestnance({
   rezim,
   radky,
   zobrazeni,
+  sazby,
   mesic,
   obdobi,
   predchozi,
@@ -96,6 +99,11 @@ export default function UcetZamestnance({
    * uplatnila), bez řádků hodnota z nastavení firmy — viz stránka.
    */
   zobrazeni: Zobrazeni;
+  /**
+   * Co znamená sazba: hrubá, nebo čistá mzda (volba firmy, 20261205100000).
+   * Mění jen nápisy — částky jsou pořád minuty × sazba.
+   */
+  sazby: SazbyJsou;
   /** První den měsíce, RRRR-MM-DD. */
   mesic: string;
   obdobi: ObdobiUctu;
@@ -203,7 +211,7 @@ export default function UcetZamestnance({
                 hodnota={s.dnuBezSazby > 0 && s.vydelano === 0 ? "bez sazby" : koruny(s.vydelano)}
                 popisy={[
                   s.minut > 0 ? `${hodinyAMinuty(s.minut)} uzavřené docházky` : "zatím žádná uzavřená docházka",
-                  "hrubá mzda, orientačně",
+                  `${slovoMzdy(sazby)}, orientačně`,
                 ]}
               >
                 <Varovani
@@ -236,7 +244,9 @@ export default function UcetZamestnance({
                     titulek="Zbývá k výplatě"
                     hodnota={zbyvaHodnota(s)}
                     popisy={[
-                      "hrubá mzda minus zálohy, před daněmi a odvody",
+                      sazby === "cista"
+                        ? "čistá mzda minus zálohy, na ruku"
+                        : "hrubá mzda minus zálohy, před daněmi a odvody",
                       // Karta Vyděláno je v záložce Výdělek; tady se aspoň
                       // řekne, od čeho se odečítá.
                       s.vydelano > 0 ? `vyděláno ${koruny(s.vydelano)}` : null,
@@ -311,8 +321,10 @@ export default function UcetZamestnance({
 
       <ul className="ds-vy-vysvetlivky">
         <li>
-          Všechny částky jsou <strong>hrubá mzda</strong>, orientačně — před
-          daněmi a odvody. Na výplatní pásce bude číslo jiné.
+          {coJsouCastky(sazby).pred}
+          <strong>{coJsouCastky(sazby).mzda}</strong>
+          {coJsouCastky(sazby).po}{" "}
+          {sazby === "cista" ? "Na výplatní pásce může být číslo jiné." : "Na výplatní pásce bude číslo jiné."}
         </li>
         {rezim === "vydelek" ? (
           <>
