@@ -16,9 +16,9 @@
 --      a evidence; párování bez faktury jen vykáže;
 --   5. čtení jen za celou firmu (faktury, evidence příjmu, přílohy) —
 --      člen jedné pobočky, člověk bez práva a cizí firma nic;
---   6. zápis po dokončení: id si přihlášený nevybírá, duplicita se
---      označí, převodní značku ani firmu nezmění, fakturu s párováním
---      nesmaže;
+--   6. zápis po dokončení: id si přihlášený nevybírá, stejné číslo
+--      s jinou částkou duplicita není (krok 7, krok117), převodní značku
+--      ani firmu nezmění, fakturu s párováním nesmaže;
 --   7. párování v jedné transakci (stav faktury), práva, cizí měna,
 --      stará cesta po dokončení zavřená; automatické párování a jeho zrušení;
 --   8. spoušť odkazu (text ↔ uuid) a složený cizí klíč (cizí firma);
@@ -566,8 +566,12 @@ insert into public.faktury (id, tenant_id, dodavatel, cislo_faktury, castka_hale
 values ('a0000000-0000-4000-8000-0000000000ff', :'tenant', 'Dodavatel s.r.o.', 'FV2026/0815', 1000)
 returning id as nova, stav as nova_stav, duplicita as nova_duplicita \gset
 select pg_temp.check('přihlášený si id nevybírá (dostal náhodné)', :'nova' <> 'a0000000-0000-4000-8000-0000000000ff');
-select pg_temp.check('stejný dodavatel + číslo: označená duplicita se stavem „Duplicitní - zkontrolovat (…)"',
-  :'nova_duplicita'::boolean and :'nova_stav' = 'Duplicitní - zkontrolovat (Ke kontrole úhrady)');
+-- Krok 7 (20261125100000, scénář krok117): duplicita = stejný soubor,
+-- nebo stejný dodavatel + číslo + částka + datum. Tady jiná částka a bez
+-- data — možná dobropis, ne duplicita; stav bez předpony.
+select pg_temp.check('stejný dodavatel + číslo, jiná částka a bez data: duplicita není, stav beze změny (krok 7) — naměřeno: '
+    || :'nova_duplicita' || ' / ' || :'nova_stav',
+  not :'nova_duplicita'::boolean and :'nova_stav' = 'Ke kontrole úhrady');
 select pg_temp.check('nová faktura je v auditu',
   exists (select 1 from public.audit_log where entity_type = 'faktura' and entity_id = :'nova' and action = 'faktura.insert'));
 -- Úpravu značky a firmy přihlášenému zavře už grant (jen 4 sloupce);
@@ -896,10 +900,12 @@ select set_config('test.user_id', '99990000-0000-0000-0000-000000000001', false)
 select pg_temp.check('majitel cizí firmy nezruší párování Foodtabu (pod svou firmou)',
   pg_temp.spadne_hlaskou(format($s$select public.zrusit_parovani_faktury(%L, %L, 'x')$s$, :'tenant_b', :'stare_parovani'),
     '23514', 'nepatří této firmě'));
--- Faktura cizí firmy se stejným dodavatelem a číslem jako u Foodtabu: duplicita
--- se hledá jen ve vlastní firmě (jinak by označení prozradilo cizí fakturu).
+-- Faktura cizí firmy se stejným dodavatelem, číslem i částkou (bez data)
+-- jako nová faktura Foodtabu výš — ve Foodtabu by podle kroku 7 duplicitou
+-- byla: duplicita se hledá jen ve vlastní firmě (jinak by označení
+-- prozradilo cizí fakturu).
 insert into public.faktury (tenant_id, dodavatel, cislo_faktury, castka_haleru)
-values (:'tenant_b', 'Dodavatel s.r.o.', 'FV2026/0815', 100) returning duplicita as cizi_dup, stav as cizi_stav \gset
+values (:'tenant_b', 'Dodavatel s.r.o.', 'FV2026/0815', 1000) returning duplicita as cizi_dup, stav as cizi_stav \gset
 reset role;
 select set_config('test.user_id', '', false);
 select pg_temp.check('… párování Foodtabu zůstalo potvrzené',

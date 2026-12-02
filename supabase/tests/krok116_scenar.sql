@@ -408,7 +408,7 @@ select f.id, f.cislo_faktury, f.stav, f.mena, f.castka_haleru, f.duplicita, f.ke
   from public.faktury f where f.tenant_id = :'firma';
 
 select pg_temp.check('zkouška 11: živé tvary prošly a uložily se tak, jak přišly',
-  (select stav || '|' || duplicita::text from k116_pred where id = :'m5') = 'Duplicitní - zkontrolovat (Ke kontrole úhrady)|true'
+  (select stav || '|' || duplicita::text from k116_pred where id = :'m5') = 'Ke kontrole úhrady|true'
   and (select stav from k116_pred where id = :'m3') = 'Upomínka - zkontrolovat'
   and (select stav || '|' || mena from k116_pred where id = :'p2') = 'Nutná ruční kontrola (chybí VS)|'
   and (select mena from k116_pred where id = :'m6') = '');
