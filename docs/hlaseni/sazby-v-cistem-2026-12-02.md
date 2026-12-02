@@ -49,11 +49,13 @@
   se přestavují ve vlastní větvi, sem nepatří (otázka 313). Oddíl
   v Nastavení to říká nahlas.
 - **Mzdy do AI nejdou.** Výpočet je čistá funkce na serveru stránky.
-- **Migrace `20261205100000_sazby_v_cistem.sql` čeká na „db push 195“.**
-  Bez ní aplikace funguje jako dnes: čte výchozí „v hrubém“
-  a v Nastavení se oddíl neukáže. Nenasazený sloupec se promíjí
-  (Postgres 42703), jiná chyba stránku shodí. Nesloučeno, nic
-  nenasazeno.
+- **Sloučeno a nasazeno 2. 12. 2026.** PR #195 sloučen na „sluč 195“
+  (merge `b1512ff`, Vercel produkce v pořádku). Migrace
+  `20261205100000_sazby_v_cistem.sql` nasazena na „db push 195“
+  a ověřena čtením: Šéfíkova firma má **„v čistém“** (viz „Nasazení“).
+  Kdyby migrace chyběla, aplikace čte výchozí „v hrubém“ a oddíl
+  v Nastavení se neukáže. Chybějící sloupec (Postgres 42703) se
+  promíjí, jiná chyba stránku shodí.
 
 ## Co je hotové
 
@@ -163,19 +165,66 @@ Snímky nic nového nenašly.
     odmítne (`has_access` bez přihlášení vrátí ne), takže jde o druhou
     linii.
 - **Otevřené PR na stejné soubory:** #189 mění jinou část
-  `docs/hlaseni/otazky.md` (296, 297); tahle větev jen přidává 311–313
-  na konec. #153 přidává krok101 do `run.sh` a `databaze.yml`; kdo se
-  slučuje druhý, dostane drobný konflikt v řádku se seznamem scénářů.
+  `docs/hlaseni/otazky.md` (296, 297); tahle změna jen přidala 311–313
+  na konec. #153 přidává krok101 do `run.sh` a `databaze.yml`. Teď, když
+  je #195 v `main`, dostane #153 při sloučení drobný konflikt v řádku
+  se seznamem scénářů.
+
+## Nasazení (2. 12. 2026)
+
+Na Šéfíkovy pokyny „sluč 195“ a „db push 195“:
+
+- **Sloučení:** merge `b1512ff`, Vercel produkce v pořádku. Kontroly
+  PR byly 5/5 zelené. Patří k nim i workflow Databáze, které pouští
+  migraci a scénáře proti PostgreSQL 16.
+- **Odkud:** nasazovací worktree `foodtab-nasazeni` posunutý na
+  `b1512ff`. CLI napojené na `spekntcsuroqhehmjssv` / `foodtab-test`.
+- **`migration list` před nasazením:** nenasazená jediná migrace
+  `20261205100000`, všechny starší v databázi.
+
+**Měření před nasazením** (jen čtení, jen počty a práva):
+
+- 1 firma, 1 řádek nastavení, 0 firem bez řádku,
+- sloupec `sazby_jsou` ani funkce `nastavit_sazby_jsou` ještě nebyly,
+- `authenticated` tabulku nastavení čte (výchozí práva Supabase), ale
+  měnit ani vkládat nesmí; `anon` ji nečte,
+- v auditu 0 záznamů `settings.sazby_jsou`.
+
+**Výpis `db push`:**
+
+```
+Initialising login role...
+Connecting to remote database...
+Do you want to push these migrations to the remote database?
+ • 20261205100000_sazby_v_cistem.sql
+ [Y/n] y
+Applying migration 20261205100000_sazby_v_cistem.sql...
+{"upToDate":false,"dryRun":false,"migrations":["20261205100000_sazby_v_cistem.sql"],"seeds":[],"roles":[],"message":"Finished supabase db push."}
+```
+
+**Ověření po nasazení** (jen čtení):
+
+| co | výsledek |
+|---|---|
+| řádky nastavení | 1 |
+| v čistém / v hrubém / jinak | **1 / 0 / 0** |
+| sloupec | výchozí `'hruba'`, NOT NULL, omezení na dvě hodnoty je |
+| sloupec `sazby_jsou` | čtení `authenticated` ano; zápis ani vložení ne; `anon` nečte |
+| `nastavit_sazby_jsou` | jediná verze, security definer, `search_path=""`; `anon` ne, `authenticated` ano |
+| audit `settings.sazby_jsou` | 0 (migrace nezapisuje, zapisuje až přepnutí v Nastavení) |
+| `schema_migrations` | `20261205100000` zapsaná |
+
+Čísla sedí s předpovědí. Jediná firma má „v čistém“ a žádný řádek nemá
+jinou hodnotu.
 
 ## Co NENÍ hotové / čeká
 
-- **Sloučení a `db push` — čeká na Šéfíkův pokyn** („sluč 195“, „db
-  push 195“, PR #195). Na pořadí vůči jiným PR nezáleží (migrace jen přidává sloupec
-  a funkci).
-- **Po `db push` ověřit čtením** (jen počty): kolik firem má `cista`
-  (čeká se 1 — Šéfíkova) a že žádný řádek nemá jinou hodnotu. Pak pod
-  skutečným účtem: Nastavení → Firma ukazuje „V čistém“, Výdělky
-  „Mzdy (čistě)“, karta blok „Čistá mzda“.
+- **Prohlédnout pod skutečným účtem** (Šéfík):
+  - Nastavení → Firma → Hodinové sazby ukazuje zaškrtnuté „V čistém“,
+  - Výdělky mají sloupec „Mzdy (čistě)“,
+  - osobní karta má blok „Čistá mzda“ a hrubou „dopočítanou z čisté“.
+
+  Za Šéfíka se nepřihlašuju a volbu za něj nepřepínám.
 - Odpovědi na 311–313.
 
 ## Otázky
