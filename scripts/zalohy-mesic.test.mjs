@@ -490,6 +490,9 @@ const SERVER_U = js(
 )
 const PRAVA_U = js('export default async function zalozkyDochazky() { return ["dochazka", "muj-vydelek", "moje-zalohy"] }\n')
 const AKCE_U = js('export async function potvrditMojiZalohu() {}\n')
+// Volba firmy „sazby v čistém / v hrubém“ (20261205100000) — tady výchozí
+// hrubá; čtení samo hlídá sazby-mzdy.test.mjs.
+const SAZBY_U = js('export async function nactiSazbyJsou() { return "hruba" }\n')
 const StrankaUctu = await nactiKomponentu('app/[rozsah]/dochazka/ucet/stranka.tsx', [
   ['next/navigation', NAVIGACE],
   ['next/link', ODKAZ],
@@ -500,6 +503,7 @@ const StrankaUctu = await nactiKomponentu('app/[rozsah]/dochazka/ucet/stranka.ts
   ['@/lib/supabase/server', SERVER_U],
   ['../zalozky-prava', PRAVA_U],
   ['../zalohy/akce', AKCE_U],
+  ['../nacti-sazby', SAZBY_U],
 ])
 async function strankaUctu(rezim, mesic) {
   globalThis.__db = { rpc: [] }

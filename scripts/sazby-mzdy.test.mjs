@@ -255,7 +255,8 @@ async function uloz({ hodnota = 'cista', rozsah = 'cerna-perla', pristup = { sta
   globalThis.__f = { tenant: 't1', pristup, volani: [], db: novaDatabaze({ rpc }) }
   const fd = new FormData()
   fd.set('rozsah', rozsah)
-  if (hodnota !== undefined) fd.set('sazby_jsou', hodnota)
+  // null = pole ve formuláři vůbec není (undefined by vzalo výchozí 'cista').
+  if (hodnota !== null) fd.set('sazby_jsou', hodnota)
   let adresa = null
   try {
     await akce.ulozitSazby(fd)
@@ -279,7 +280,8 @@ ma('„hruba“ projde taky', JSON.stringify((await uloz({ hodnota: 'hruba' })).
 const uSpatne = await uloz({ hodnota: 'polovicni' })
 ma('neznámá hodnota: zpět s chybou, databáze se nezeptá',
   `${uSpatne.adresa?.startsWith('/cerna-perla/nastaveni/firma?chyba=')} ${uSpatne.rpc.length}`, 'true 0')
-ma('chybějící hodnota: totéž', (await uloz({ hodnota: undefined })).rpc.length, 0)
+const uChybi = await uloz({ hodnota: null })
+ma('chybějící hodnota: totéž', `${uChybi.adresa?.startsWith('/cerna-perla/nastaveni/firma?chyba=')} ${uChybi.rpc.length}`, 'true 0')
 const uBezPrava = await uloz({ pristup: { stav: 'odepren' } })
 ma('bez settings.manage: pryč, databáze se nezeptá', `${uBezPrava.adresa} ${uBezPrava.rpc.length}`, '/ 0')
 const uChyba = await uloz({ rpc: () => ({ data: null, error: { code: '42501', message: 'Nastavení firmy mění jen ten, kdo na to má oprávnění.' } }) })

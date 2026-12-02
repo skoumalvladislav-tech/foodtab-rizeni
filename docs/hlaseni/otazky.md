@@ -2501,3 +2501,57 @@ zaměstnavatele na hrubou a čistou mzdu samozřejmě orientační“;
 - **Když to má být jinak:** měsíční mzda u člověka = nový sloupec
   a druhá cesta výpočtu hrubé (migrace). Ostatní slevy a příplatky =
   údaje, které dnes má jen mzdová účetní.
+
+## 311. Sazby v čistém, nebo v hrubém: výchozí volba pro nové firmy
+
+**Vzniklo:** 1. 12. 2026, „taxy u zaměstnanců jsou v čistém, oprav to“
+(`tenant_settings.sazby_jsou`, migrace `20261205100000`).
+
+- **Vybral jsem:** nová firma má **v hrubém** (dosavadní význam).
+  Šéfíkova firma (ke dni migrace jediná v ostré databázi) se migrací
+  přepne na **v čistém**. Přepnout jde v Nastavení → Firma → Hodinové
+  sazby (`settings.manage`, zapisuje se do auditu).
+- **Proč hrubá:** je to opatrnější směr vůči lidem. Firma se sazbami
+  v čistém, která volbu nenastaví, uvidí na kartě čistou **nižší**, než
+  lidé dostanou. Opačná chyba by slibovala víc, než přijde na účet.
+- **Když to má být jinak:** výchozí hodnota je jeden řádek migrace
+  (`default 'hruba'`); případně se volba může ptát při zakládání firmy.
+
+## 312. Sazby v čistém: opatrné předpoklady nafouknou hrubou a náklady
+
+**Vzniklo:** 1. 12. 2026, tamtéž (`hrubaZCiste` v
+`lib/mzda-orientacne.ts`).
+
+- **Vybral jsem:** u sazeb v čistém je čistá daná a karta k ní hledá
+  hrubou. Bere stejné opatrné předpoklady jako u hrubých sazeb (bez
+  prohlášení poplatníka, otázka 307; s doplatkem zdravotního, otázka
+  308). Z čisté tak vyjde **nejvyšší** hrubá a **nejvyšší** náklady
+  firmy. Karta v „Počítáno jako“ řekne, o kolik by firmu člověk stál
+  méně s prohlášením a bez doplatku.
+- **Proč se ptám:** u čistých sazeb je rozdíl velký. Příklad na DPP:
+  čistá 10 300 Kč → bez prohlášení přes limit 12 000 Kč, hrubá
+  15 344 Kč a náklady **20 531 Kč**; s prohlášením zůstane pod limitem
+  a náklady jsou **10 300 Kč**. U hrubých sazeb se stejné předpoklady
+  projeví jen o pár stovek čisté.
+- **Když to má být jinak:** zaškrtávátka u člověka „podepsal prohlášení
+  poplatníka“ a „doplatek neplatí (výjimka § 3 odst. 8)“ (otázky 307
+  a 308). Výpočet obojí už umí, chybí jen údaj u člověka (migrace,
+  zapisuje `payroll.manage`).
+
+## 313. Finance: Náklady na lidi u sazeb v čistém
+
+**Vzniklo:** 1. 12. 2026, tamtéž.
+
+- **Stav:** Finance (Náklady na lidi, `lib/naklady-lidi.ts`,
+  `lib/finance-kpi.ts`) berou výdělek podle sazeb jako mzdový náklad.
+  U sazeb v čistém je skutečný náklad vyšší o daň a odvody: u HPP
+  zhruba o 80 % (čistá 25 000 Kč → náklady 45 583 Kč, opatrně), u DPP
+  pod limitem o srážkovou daň (čistá 10 000 Kč → 11 764 Kč).
+- **Proč jsem to neměnil:** Finance se teď přestavují ve vlastní větvi
+  (Fáze 0) a do těch souborů tahle změna nesahá. Volba firmy je ale
+  v databázi a Finance ji mohou číst (`tenant_settings.sazby_jsou`).
+  Oddíl v Nastavení → Firma to říká: „Náklady na lidi ve Financích
+  s tím zatím nepočítají.“
+- **Návrh:** Finance při sazbách v čistém počítají náklad po lidech
+  přes `orientacniMzda({ …, sazby: 'cista' })`, tedy stejně jako karta.
+  Souvisí s otázkou 108 (koeficient odvodů).
