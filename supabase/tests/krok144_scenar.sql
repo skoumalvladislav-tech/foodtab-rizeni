@@ -66,10 +66,28 @@ exception when others then
   return false;
 end $$;
 
+-- Uložení, které smí spadnout: vrátí id, nebo '' a důvod do výpisu.
+-- Pro řádky, které funkce musí „opravit“ (rezervace s místem, pobočka
+-- s textem): bez opravy je odmítne omezení tabulky a výjimka by scénář
+-- zastavila dřív, než dojde na kontrolu, která to hlídá (\gset neumí
+-- NULL, proto '').
+create or replace function pg_temp.ulozeno(p_sql text)
+returns text language plpgsql as $$
+declare v_id uuid;
+begin
+  execute p_sql into v_id;
+  return v_id::text;
+exception when others then
+  raise notice '  (uložení neprošlo: % %)', sqlstate, sqlerrm;
+  return '';
+end $$;
+
 -- Místo konání řádku jako „misto|text“ — jedno porovnání na obě pole.
-create or replace function pg_temp.misto(p_rez uuid)
+-- Prázdné id (uložení neprošlo) dá NULL, a kontrola tedy spadne.
+create or replace function pg_temp.misto(p_rez text)
 returns text language sql as $$
-  select r.misto_konani || '|' || r.misto_konani_text from public.rezervace r where r.id = p_rez
+  select r.misto_konani || '|' || r.misto_konani_text from public.rezervace r
+   where r.id = nullif(p_rez, '')::uuid
 $$;
 
 -- Kolik upozornění daného druhu má člověk k rezervaci.
@@ -252,12 +270,12 @@ select public.rezervace_ulozit(:'tenant', null, :'perla',
   '{"druh":"akce","nazev":"Stánek Krok144","datum":"2099-09-15","od":"10:00","misto_konani":"stanek"}'::jsonb) as a_stan \gset
 select public.rezervace_ulozit(:'tenant', null, :'perla',
   '{"druh":"akce","nazev":"Jinde Krok144","datum":"2099-09-15","od":"17:00","misto_konani":"jine","misto_konani_text":"Zámecký sál"}'::jsonb) as a_jinde \gset
-select public.rezervace_ulozit(:'tenant', null, :'perla',
-  '{"druh":"akce","nazev":"Pobočka Krok144","datum":"2099-09-15","od":"19:00","pocet_osob":"25","misto_konani":"pobocka","misto_konani_text":"Salonek"}'::jsonb) as a_pob \gset
+select pg_temp.ulozeno(format('select public.rezervace_ulozit(%L, null, %L, %L::jsonb)', :'tenant', :'perla',
+  '{"druh":"akce","nazev":"Pobočka Krok144","datum":"2099-09-15","od":"19:00","pocet_osob":"25","misto_konani":"pobocka","misto_konani_text":"Salonek"}')) as a_pob \gset
 select public.rezervace_ulozit(:'tenant', null, :'perla',
   '{"druh":"akce","nazev":"Staré tělo Krok144","datum":"2099-09-15","od":"20:00"}'::jsonb) as a_stare \gset
-select public.rezervace_ulozit(:'tenant', null, :'perla',
-  '{"druh":"rezervace","jmeno_hosta":"Host2 Krok144","datum":"2099-09-15","od":"19:30","pocet_osob":"2","misto_konani":"catering","misto_konani_text":"Firma"}'::jsonb) as r_s_mistem \gset
+select pg_temp.ulozeno(format('select public.rezervace_ulozit(%L, null, %L, %L::jsonb)', :'tenant', :'perla',
+  '{"druh":"rezervace","jmeno_hosta":"Host2 Krok144","datum":"2099-09-15","od":"19:30","pocet_osob":"2","misto_konani":"catering","misto_konani_text":"Firma"}')) as r_s_mistem \gset
 reset role;
 select set_config('test.user_id', '', false);
 
