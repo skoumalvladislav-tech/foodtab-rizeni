@@ -1,4 +1,4 @@
-import { FILTR_KE_KONTROLE, STAV_ODMITNUTO } from './faktury-types.ts'
+import { FILTR_DUPLICITY, FILTR_KE_KONTROLE, STAV_ODMITNUTO } from './faktury-types.ts'
 
 /**
  * Sdílené filtry nad tabulkou `public.faktury` (česká jména sloupců; do
@@ -60,7 +60,9 @@ export function pouzitFiltry(dotaz: any, f: FakturyFiltry): any {
     const vzor = `%${escapovatHledani(f.hledat)}%`
     dotaz = dotaz.or(`dodavatel.ilike."${vzor}",cislo_faktury.ilike."${vzor}",variabilni_symbol.ilike."${vzor}",email_predmet.ilike."${vzor}"`)
   }
-  if (f.duplicity) dotaz = dotaz.eq('duplicita', true)
+  // Možné i potvrzené duplicity — příznak i stará předpona „Duplicitní…"
+  // (jedna definice, lib/faktury-types.ts; krok 7).
+  if (f.duplicity) dotaz = dotaz.or(FILTR_DUPLICITY)
 
   return dotaz
 }

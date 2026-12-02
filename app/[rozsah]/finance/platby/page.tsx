@@ -260,8 +260,11 @@ async function nactiParovani(
   const faktury: Faktura[] = []
   try {
     for (let strana = 0; strana < 10; strana++) {
+      // Nabídka k ručnímu párování = otevřené faktury podle jedné definice
+      // (jeNezaplacena, krok 7): bez duplicit (i možných) a upomínek. Výčet
+      // musí obsahovat SLOUPCE_OTEVRENYCH (hlídá finance-duplicity.test.mjs).
       const { data, error } = await fakturyFirmy(pristupFaktury,
-        'id, supplier:dodavatel, variable_symbol:variabilni_symbol, castka_haleru, currency:mena, due_date:splatnost, issue_date:datum_vystaveni, status:stav')
+        'id, supplier:dodavatel, variable_symbol:variabilni_symbol, castka_haleru, currency:mena, due_date:splatnost, issue_date:datum_vystaveni, status:stav, is_duplicate:duplicita, is_archived:archivovano')
         .eq('archivovano', false)
         .order('id', { ascending: true })
         .range(strana * STRANKA_FAKTUR, strana * STRANKA_FAKTUR + STRANKA_FAKTUR - 1)

@@ -10,11 +10,15 @@ import { barvaDodavatele } from '@/lib/faktury-color'
 import { formatCastku, formatDatum } from '@/lib/faktury-format'
 import {
   dniPoSplatnosti,
-  jeNezaplacena,
+  jeVeFronteKeSchvaleni,
+  rozpadOtevrenych,
   STAV_KE_SCHVALENI,
+  stavDuplicity,
   type Faktura,
   potrebujeKontrolu,
 } from '@/lib/faktury-types'
+import { castkyOtevrenychTextem, vetaNavic } from '@/lib/faktury-duplicity'
+import { doplnitRozhodnutiOznacenym } from '@/lib/faktury-duplicity-db'
 import {
   castkyTextem,
   odkazNaFakturyDodavatele,
@@ -32,10 +36,15 @@ export const dynamic = 'force-dynamic'
 /**
  * Faktury — přehled (dashboard).
  *
- * Přeneseno z faktury-app (src/app/page.tsx), beze změny logiky KPI —
- * jen zdroj dat (`pristupKFakturam()` místo přímého klienta) a rám
- * (Foodtabova `Nadpis`/`Sdeleni` a vnořená navigace v layout.tsx místo
- * vlastního `Shell.tsx`).
+ * Přeneseno z faktury-app (src/app/page.tsx) — zdroj dat
+ * (`pristupKFakturam()` místo přímého klienta) a rám (Foodtabova
+ * `Nadpis`/`Sdeleni` a vnořená navigace v layout.tsx místo vlastního
+ * `Shell.tsx`).
+ *
+ * Od kroku 7 (Finance Fáze 0): „Otevřeno k úhradě", „Po splatnosti"
+ * a fronta Ke schválení podle jedné definice (lib/faktury-types.ts) —
+ * duplicita „je" nikde, možné duplicity a upomínky jako věta „navíc …";
+ * součty po měnách (dřív se sčítalo dohromady v měně první faktury).
  */
 
 const karta = {
@@ -72,8 +81,12 @@ async function nactiFaktury(tenantId: string): Promise<{ faktury: (Faktura & Fak
   }
   // Dodavatel z registru (krok 6) se čte zvlášť — když migrace ještě není
   // nebo dotaz spadne, žebříček je podle textu názvu jako dřív.
-  const [odkazy, registr] = await Promise.all([odkazyDoRegistru(pristupFaktury), dodavateleRegistru(pristupFaktury)])
-  return { faktury: doplnitOdkazy(vse, odkazy), registr }
+  const [odkazy, registr, sRozhodnutim] = await Promise.all([
+    odkazyDoRegistru(pristupFaktury),
+    dodavateleRegistru(pristupFaktury),
+    doplnitRozhodnutiOznacenym(pristupFaktury, vse),
+  ])
+  return { faktury: doplnitOdkazy(sRozhodnutim, odkazy), registr }
 }
 
 function mesicKlic(datum: string): string {
@@ -103,19 +116,21 @@ export default async function FakturyPrehled({ params }: { params: Promise<{ roz
   }
 
   const { faktury, registr } = await nactiFaktury(tenantId)
-  const mena = faktury[0]?.currency ?? 'CZK'
 
-  const cekaNaSchvaleni = faktury.filter((f) => f.status === STAV_KE_SCHVALENI)
+  // Fronta Ke schválení bez (možných) duplicit — ty čekají v Možných duplicitách.
+  const cekaNaSchvaleni = faktury.filter(jeVeFronteKeSchvaleni)
+  const moznychDuplicit = faktury.filter((f) => stavDuplicity(f) === 'mozna').length
   // Dokumenty čekající na schválení se nepočítají do žádného přehledu ani
   // seznamu, dokud je člověk ručně nepotvrdí jako fakturu.
   const viditelne = faktury.filter((f) => f.status !== STAV_KE_SCHVALENI)
 
-  const nezaplacene = faktury.filter(jeNezaplacena)
-  const poSplatnosti = nezaplacene.filter((f) => dniPoSplatnosti(f.due_date) > 0)
+  const otevrene = rozpadOtevrenych(faktury)
+  const poSplatnostiRozpad = rozpadOtevrenych(faktury.filter((f) => dniPoSplatnosti(f.due_date) > 0))
+  const nezaplacene = otevrene.otevreno.faktury
+  const poSplatnosti = poSplatnostiRozpad.otevreno.faktury
+  const navicOtevreno = vetaNavic(otevrene, formatCastku)
+  const navicPoSplatnosti = vetaNavic(poSplatnostiRozpad, formatCastku)
   const kKontrole = faktury.filter(potrebujeKontrolu)
-
-  const celkemNezaplaceno = nezaplacene.reduce((s, f) => s + Number(f.amount || 0), 0)
-  const celkemPoSplatnosti = poSplatnosti.reduce((s, f) => s + Number(f.amount || 0), 0)
 
   const tentoMesic = mesicKlic(new Date().toISOString())
   const prijateTentoMesic = viditelne.filter((f) => mesicKlic(f.received_at) === tentoMesic)
@@ -171,6 +186,19 @@ export default async function FakturyPrehled({ params }: { params: Promise<{ roz
           </div>
         ) : null}
 
+        {moznychDuplicit > 0 ? (
+          <div style={{ ...karta, borderColor: 'var(--mosaz)' }}>
+            <strong style={{ fontSize: '15px' }}>
+              {moznychDuplicit === 1 ? '1 možná duplicita čeká' : `${moznychDuplicit} možných duplicit čeká`} na rozhodnutí
+            </strong>
+            <p style={{ margin: '4px 0 0', fontSize: '13px', color: 'var(--muted)' }}>
+              Stejný soubor, nebo stejný dodavatel, číslo, částka a datum. Do „Otevřeno k úhradě“ se nepočítají,
+              dokud nerozhodnete — nic se nemaže.{' '}
+              <Link href={`/${rozsah}/finance/faktury/duplicity`}>Rozhodnout →</Link>
+            </p>
+          </div>
+        ) : null}
+
         {kKontrole.length > 0 ? (
           <div style={{ ...karta, borderColor: 'var(--mosaz)' }}>
             <strong style={{ fontSize: '15px' }}>
@@ -187,15 +215,17 @@ export default async function FakturyPrehled({ params }: { params: Promise<{ roz
         <div style={{ display: 'grid', gap: '12px', gridTemplateColumns: 'repeat(auto-fit, minmax(min(170px, 100%), 1fr))' }}>
           <div style={karta}>
             <span style={{ fontSize: '13px', color: 'var(--muted)' }}>Otevřeno k úhradě</span>
-            <div style={{ fontSize: '22px', marginTop: '4px' }}>{formatCastku(celkemNezaplaceno, mena)}</div>
+            <div style={{ fontSize: '22px', marginTop: '4px' }}>{castkyOtevrenychTextem(otevrene.otevreno.castky, formatCastku)}</div>
             <span style={{ fontSize: '12px', color: 'var(--muted)' }}>{nezaplacene.length} faktur</span>
+            {navicOtevreno ? <span style={{ display: 'block', fontSize: '12px', color: 'var(--muted)' }}>{navicOtevreno}</span> : null}
           </div>
           <div style={{ ...karta, borderColor: poSplatnosti.length > 0 ? 'var(--mosaz)' : undefined }}>
             <span style={{ fontSize: '13px', color: 'var(--muted)' }}>Po splatnosti</span>
             <div style={{ fontSize: '22px', marginTop: '4px', color: poSplatnosti.length > 0 ? 'var(--mosaz)' : undefined }}>
-              {formatCastku(celkemPoSplatnosti, mena)}
+              {castkyOtevrenychTextem(poSplatnostiRozpad.otevreno.castky, formatCastku)}
             </div>
             <span style={{ fontSize: '12px', color: 'var(--muted)' }}>{poSplatnosti.length} faktur</span>
+            {navicPoSplatnosti ? <span style={{ display: 'block', fontSize: '12px', color: 'var(--muted)' }}>{navicPoSplatnosti}</span> : null}
           </div>
           <div style={karta}>
             <span style={{ fontSize: '13px', color: 'var(--muted)' }}>Přijato tento měsíc</span>

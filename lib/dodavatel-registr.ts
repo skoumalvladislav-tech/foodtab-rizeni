@@ -17,7 +17,16 @@
  */
 
 import { normalizovatIcoDodavatele, normalizovatNazevDodavatele } from './dodavatel-normalizace.ts'
-import { dniPoSplatnosti, jeNezaplacena, potrebujeKontrolu, STAV_KE_SCHVALENI, STAV_ODMITNUTO, type Faktura } from './faktury-types.ts'
+import {
+  dniPoSplatnosti,
+  jeNezaplacena,
+  PREDPONA_UPOMINKY,
+  potrebujeKontrolu,
+  STAV_KE_SCHVALENI,
+  STAV_ODMITNUTO,
+  stavDuplicity,
+  type Faktura,
+} from './faktury-types.ts'
 import { menaNeboCzk } from './finance-naklady-kategorie.ts'
 import { pocet } from './sklonovani.ts'
 
@@ -85,6 +94,7 @@ export function vybraneNazvy(hodnoty: readonly unknown[]): string[] | null {
 export type FakturaKarty = Pick<
   Faktura,
   'id' | 'supplier' | 'supplier_ico' | 'castka_haleru' | 'currency' | 'status' | 'is_duplicate' | 'received_at' | 'needs_review' | 'due_date'
+  | 'duplicita_rozhodnuti'
 > & {
   /** Dodavatel v registru (faktury.dodavatel_id), když ho faktura má. */
   supplier_id?: string | null
@@ -134,17 +144,18 @@ export function menaFaktury(mena: string | null | undefined): string {
 }
 
 /**
- * Počítá se faktura do karty dodavatele? Ne: archiv, duplicita (příznak
- * i předpona stavu „Duplicitní…"), upomínka („Upomínka…"), „Ke schválení",
- * „Odmítnuto". Doklad ke kontrole se počítá (je to faktura, jen čeká na
- * ruční kontrolu) a karta ho ukáže štítkem.
+ * Počítá se faktura do karty dodavatele? Ne: archiv, duplicita — možná
+ * i potvrzená, podle jedné definice (stavDuplicity v lib/faktury-types.ts:
+ * příznak, předpona stavu „Duplicitní…", rozhodnutí; „Není duplicita" se
+ * počítá) —, upomínka („Upomínka…"), „Ke schválení", „Odmítnuto". Doklad
+ * ke kontrole se počítá (je to faktura, jen čeká na ruční kontrolu)
+ * a karta ho ukáže štítkem.
  */
-export function pocitaSeDoKarty(f: Pick<FakturaKarty, 'status' | 'is_duplicate' | 'is_archived'>): boolean {
-  if (f.is_archived === true || f.is_duplicate === true) return false
+export function pocitaSeDoKarty(f: Pick<FakturaKarty, 'status' | 'is_duplicate' | 'is_archived' | 'duplicita_rozhodnuti'>): boolean {
+  if (f.is_archived === true || stavDuplicity(f) !== null) return false
   const stav = (f.status ?? '').trim()
   if (stav === STAV_KE_SCHVALENI || stav === STAV_ODMITNUTO) return false
-  const male = stav.toLocaleLowerCase('cs')
-  if (male.startsWith('duplicitní') || male.startsWith('upomínka')) return false
+  if (stav.toLocaleLowerCase('cs').startsWith(PREDPONA_UPOMINKY.toLocaleLowerCase('cs'))) return false
   return true
 }
 

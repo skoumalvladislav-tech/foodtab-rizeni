@@ -293,6 +293,7 @@ insert into k117_vnitrni (stav, ocekavano) values
   ('Duplicitní', null),
   ('Duplicitní - zkontrolovat ()', null),
   ('Duplicitní - zkontrolovat (Ke schválení', null),
+  ('Duplicitní - zkontrolovat Ke schválení)', null),
   ('duplicitní - zkontrolovat (Uhrazeno)', null),
   ('', null),
   (null, null)
@@ -813,5 +814,20 @@ select pg_temp.check('sloupce rozhodnutí přihlášený upravit nesmí (sloupco
   not has_column_privilege('authenticated', 'public.faktury', 'duplicita_rozhodnuti', 'update')
   and not has_column_privilege('authenticated', 'public.faktury', 'duplicita_original', 'update')
   and not has_column_privilege('authenticated', 'public.faktury', 'duplicita', 'update'));
+
+-- =====================================================================
+-- 6. Suchý běh převodu předpon (docs/hlaseni/krok7-duplicity-suchy-beh.sql)
+--    Jen SELECT: dotazy nad skutečným schématem a funkcemi migrace běží
+--    a v public.faktury nic nezmění. Co vrátí na ostrých datech, čte
+--    Šéfík po nasazení (návod v krok7-duplicity-suchy-beh.md).
+-- =====================================================================
+\echo '== 6. Suchý běh převodu předpon (jen SELECT) ================================'
+select md5(coalesce(string_agg(f::text, '|' order by f.id), '')) as k117_pred_suchym,
+       (select count(*) from public.faktury where stav ilike 'Duplicitní%') as k117_predpon
+  from public.faktury f \gset
+\ir ../../docs/hlaseni/krok7-duplicity-suchy-beh.sql
+select pg_temp.check('suchý běh převodu předpon proběhl a public.faktury nezměnil — předpon ve scénáři: ' || :'k117_predpon',
+  :'k117_pred_suchym' = (select md5(coalesce(string_agg(f::text, '|' order by f.id), '')) from public.faktury f)
+  and :'k117_predpon'::int >= 1);
 
 \echo '== KROK 117 HOTOV ========================================'

@@ -1,3 +1,4 @@
+import Link from 'next/link'
 import { redirect } from 'next/navigation'
 
 import { getCurrentTenantId, zkusPristup } from '@/lib/firma'
@@ -7,7 +8,9 @@ import { fakturyFirmy, pristupKFakturam } from '@/lib/faktury-pristup'
 import { naFaktury, SLOUPCE_FAKTURY, type RadekFaktury } from '@/lib/faktury-sloupce'
 import { barvaDodavatele, inicialyDodavatele } from '@/lib/faktury-color'
 import { formatCastku, formatDatum } from '@/lib/faktury-format'
-import { dniPoSplatnosti, jeNezaplacena, type Faktura } from '@/lib/faktury-types'
+import { dniPoSplatnosti, rozpadOtevrenych, type Faktura, type RozpadOtevrenych } from '@/lib/faktury-types'
+import { vetaNavic } from '@/lib/faktury-duplicity'
+import { doplnitRozhodnutiOznacenym } from '@/lib/faktury-duplicity-db'
 import Sdeleni from '@/app/sdeleni'
 import Nadpis from '../../../nadpis'
 import { oznacitUpominkuVyresenou } from '../akce'
@@ -22,7 +25,10 @@ const MIN_DNI_PO_SPLATNOSTI = 7
  * Přeneseno z faktury-app (src/app/upominky/page.tsx + actions.ts),
  * beze změny logiky — interní přehled faktur po splatnosti 7+ dní, bez
  * automatického odesílání dodavatelům. „Označit jako vyřešeno" jen
- * zapíše `reminder_sent_at`, nevyřadí fakturu ze seznamu.
+ * zapíše `reminder_sent_at`, nevyřadí fakturu ze seznamu. Od kroku 7
+ * (Finance Fáze 0) bez archivu a podle jedné definice otevřených
+ * (lib/faktury-types.ts): duplicita „je" nikde, možné duplicity
+ * a upomínky jen jako věta „navíc …".
  */
 
 const karta = {
@@ -32,14 +38,14 @@ const karta = {
   padding: '16px',
 } as const
 
-async function nactiPoSplatnosti(tenantId: string): Promise<Faktura[]> {
+async function nactiPoSplatnosti(tenantId: string): Promise<RozpadOtevrenych<Faktura>> {
   const pristupFaktury = await pristupKFakturam(tenantId)
-  if (pristupFaktury.stav !== 'ok') return []
+  if (pristupFaktury.stav !== 'ok') return rozpadOtevrenych<Faktura>([])
   const velikostStranky = 1000
   const vse: Faktura[] = []
   let od = 0
   for (;;) {
-    const { data, error } = await fakturyFirmy(pristupFaktury, SLOUPCE_FAKTURY).not('splatnost', 'is', null)
+    const { data, error } = await fakturyFirmy(pristupFaktury, SLOUPCE_FAKTURY).eq('archivovano', false).not('splatnost', 'is', null)
       .order('splatnost', { ascending: true }).order('id', { ascending: true })
       .range(od, od + velikostStranky - 1)
     if (error) { console.error(error); break }
@@ -48,7 +54,8 @@ async function nactiPoSplatnosti(tenantId: string): Promise<Faktura[]> {
     if (data.length < velikostStranky) break
     od += velikostStranky
   }
-  return vse.filter(jeNezaplacena).filter((f) => dniPoSplatnosti(f.due_date) >= MIN_DNI_PO_SPLATNOSTI)
+  const poSplatnosti = vse.filter((f) => dniPoSplatnosti(f.due_date) >= MIN_DNI_PO_SPLATNOSTI)
+  return rozpadOtevrenych(await doplnitRozhodnutiOznacenym(pristupFaktury, poSplatnosti))
 }
 
 export default async function FakturyUpominky({ params }: { params: Promise<{ rozsah: string }> }) {
@@ -68,7 +75,9 @@ export default async function FakturyUpominky({ params }: { params: Promise<{ ro
   }
   const smiSpravovat = (await zkusPristup(tenantId, 'faktury.manage', rozsah)).stav === 'ok'
 
-  const faktury = await nactiPoSplatnosti(tenantId)
+  const rozpad = await nactiPoSplatnosti(tenantId)
+  const faktury = rozpad.otevreno.faktury
+  const navic = vetaNavic(rozpad, formatCastku)
 
   return (
     <>
@@ -79,7 +88,13 @@ export default async function FakturyUpominky({ params }: { params: Promise<{ ro
         Po splatnosti {MIN_DNI_PO_SPLATNOSTI}+ dní
       </Nadpis>
 
-      <div style={{ padding: '16px', paddingBottom: '32px' }}>
+      <div style={{ padding: '16px', paddingBottom: '32px', display: 'grid', gap: '12px' }}>
+        {navic ? (
+          <p style={{ margin: 0, fontSize: '13px', color: 'var(--muted)' }}>
+            Po splatnosti {MIN_DNI_PO_SPLATNOSTI}+ dní {navic} — nepočítají se, dokud se o nich nerozhodne.{' '}
+            <Link href={`/${rozsah}/finance/faktury/duplicity`}>Možné duplicity</Link>
+          </p>
+        ) : null}
         {faktury.length === 0 ? (
           <div style={karta}>
             <p style={{ margin: 0, fontSize: '14px', color: 'var(--muted)' }}>Žádné faktury nevyžadují upomínku.</p>

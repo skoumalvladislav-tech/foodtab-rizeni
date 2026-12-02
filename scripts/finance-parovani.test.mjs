@@ -525,8 +525,14 @@ console.log('\n== Stav faktury, jisté shody a návrhy jdou přes databázi ==')
       && ostatni.length >= 3 && ostatni.every((h) => !re.test(h))
   })
   ok('Faktury: nikde přímý zápis stavu „Uhrazeno"', !/update\(\{\s*stav:\s*STAV_UHRAZENO/.test(fakturyAkce) && !/update\(\{\s*stav:\s*'Uhrazeno'/.test(fakturyAkce))
-  ok('Faktury: vyřazení souvisejících faktur nesahá na zaplacené',
-    /\.not\('stav', 'in', `\("\$\{STAV_UHRAZENO\}","\$\{STAV_CASTECNE\}"\)`\)/.test(fakturyAkce))
+  // Hromadné vyřazení souvisejících faktur („Není faktura – odmítnout
+  // a zapamatovat") od kroku 7 není — odmítá se jen vybraný doklad. Hromadně
+  // se jen přeřazuje na upomínku, a to jen dokumenty „Ke schválení" (nikdy
+  // zaplacené).
+  ok('Faktury: hromadné vyřazení zmizelo a přeřazení souvisejících sahá jen na „Ke schválení" (nikdy na zaplacené)', () => {
+    const volani = [...fakturyAkce.matchAll(/najitSouvisejiciFaktury\(([^)]*)\)/g)].map((m) => m[1]).filter((a) => !/^\s*p: /.test(a))
+    return !/vyradSouvisejiciFaktury/.test(fakturyAkce) && volani.length >= 1 && volani.every((a) => /, STAV_KE_SCHVALENI$/.test(a.trim()))
+  })
   ok('Faktury: upomínka jen z fronty ke schválení',
     /update\(\{ stav: 'Upomínka - zkontrolovat', poznamka_kontroly: null, archivovano: false \}\)\s*\.eq\('tenant_id', p\.tenantId\)\.eq\('id', id\)\.eq\('stav', STAV_KE_SCHVALENI\)/.test(fakturyAkce))
   const { STAVY_RUCNIHO_ZADANI } = await import('../lib/faktury-types.ts')

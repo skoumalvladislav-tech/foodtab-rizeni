@@ -1,3 +1,4 @@
+import Link from 'next/link'
 import { redirect } from 'next/navigation'
 
 import { getCurrentTenantId, zkusPristup } from '@/lib/firma'
@@ -7,7 +8,9 @@ import { fakturyFirmy, pristupKFakturam } from '@/lib/faktury-pristup'
 import { naFaktury, SLOUPCE_FAKTURY, type RadekFaktury } from '@/lib/faktury-sloupce'
 import { barvaDodavatele, inicialyDodavatele } from '@/lib/faktury-color'
 import { formatCastku, formatDatum } from '@/lib/faktury-format'
-import { dniPoSplatnosti, jeNezaplacena, type Faktura } from '@/lib/faktury-types'
+import { dniPoSplatnosti, rozpadOtevrenych, type Faktura, type RozpadOtevrenych } from '@/lib/faktury-types'
+import { castkyOtevrenychTextem, vetaNavic } from '@/lib/faktury-duplicity'
+import { doplnitRozhodnutiOznacenym } from '@/lib/faktury-duplicity-db'
 import Sdeleni from '@/app/sdeleni'
 import Nadpis from '../../../nadpis'
 import StavZnacka from '../stav-znacka'
@@ -17,9 +20,12 @@ export const dynamic = 'force-dynamic'
 /**
  * Faktury — kalendář splatností.
  *
- * Přeneseno z faktury-app (src/app/kalendar/page.tsx), beze změny
- * logiky — nezaplacené faktury s vyplněnou splatností, řazené podle
- * dodavatele a pak podle data.
+ * Přeneseno z faktury-app (src/app/kalendar/page.tsx) — nezaplacené
+ * faktury s vyplněnou splatností, řazené podle dodavatele a pak podle
+ * data. Od kroku 7 (Finance Fáze 0) bez archivu a podle jedné definice
+ * otevřených (lib/faktury-types.ts): duplicita „je" nikde, možné
+ * duplicity a upomínky jen jako věta „navíc …" pod součtem. Součty po
+ * měnách, nikdy dohromady.
  */
 
 const karta = {
@@ -29,14 +35,14 @@ const karta = {
   padding: '16px',
 } as const
 
-async function nactiNezaplacene(tenantId: string): Promise<Faktura[]> {
+async function nactiNezaplacene(tenantId: string): Promise<RozpadOtevrenych<Faktura>> {
   const pristupFaktury = await pristupKFakturam(tenantId)
-  if (pristupFaktury.stav !== 'ok') return []
+  if (pristupFaktury.stav !== 'ok') return rozpadOtevrenych<Faktura>([])
   const velikostStranky = 1000
   const vse: Faktura[] = []
   let od = 0
   for (;;) {
-    const { data, error } = await fakturyFirmy(pristupFaktury, SLOUPCE_FAKTURY).not('splatnost', 'is', null)
+    const { data, error } = await fakturyFirmy(pristupFaktury, SLOUPCE_FAKTURY).eq('archivovano', false).not('splatnost', 'is', null)
       .order('dodavatel', { ascending: true }).order('splatnost', { ascending: true }).order('id', { ascending: true })
       .range(od, od + velikostStranky - 1)
     if (error) { console.error(error); break }
@@ -45,7 +51,7 @@ async function nactiNezaplacene(tenantId: string): Promise<Faktura[]> {
     if (data.length < velikostStranky) break
     od += velikostStranky
   }
-  return vse.filter(jeNezaplacena)
+  return rozpadOtevrenych(await doplnitRozhodnutiOznacenym(pristupFaktury, vse))
 }
 
 export default async function FakturyKalendar({ params }: { params: Promise<{ rozsah: string }> }) {
@@ -64,9 +70,9 @@ export default async function FakturyKalendar({ params }: { params: Promise<{ ro
     return <Sdeleni nadpis="Na tohle nemáte oprávnění">Faktury vidí ten, kdo má právo „Vidět přijaté faktury“.</Sdeleni>
   }
 
-  const faktury = await nactiNezaplacene(tenantId)
-  const celkem = faktury.reduce((s, f) => s + Number(f.amount || 0), 0)
-  const mena = faktury[0]?.currency ?? 'CZK'
+  const rozpad = await nactiNezaplacene(tenantId)
+  const faktury = rozpad.otevreno.faktury
+  const navic = vetaNavic(rozpad, formatCastku)
   const poSplatnosti = faktury.filter((f) => dniPoSplatnosti(f.due_date) > 0).length
 
   return (
@@ -79,8 +85,13 @@ export default async function FakturyKalendar({ params }: { params: Promise<{ ro
         <div style={{ display: 'grid', gap: '12px', gridTemplateColumns: 'repeat(auto-fit, minmax(min(170px, 100%), 1fr))' }}>
           <div style={karta}>
             <span style={{ fontSize: '13px', color: 'var(--muted)' }}>Celkem neuhrazeno</span>
-            <div style={{ fontSize: '20px', marginTop: '4px' }}>{formatCastku(celkem, mena)}</div>
+            <div style={{ fontSize: '20px', marginTop: '4px' }}>{castkyOtevrenychTextem(rozpad.otevreno.castky, formatCastku)}</div>
             <span style={{ fontSize: '12px', color: 'var(--muted)' }}>{faktury.length} faktur</span>
+            {navic ? (
+              <span style={{ display: 'block', fontSize: '12px', color: 'var(--muted)' }}>
+                {navic} — <Link href={`/${rozsah}/finance/faktury/duplicity`}>Možné duplicity</Link>
+              </span>
+            ) : null}
           </div>
           <div style={karta}>
             <span style={{ fontSize: '13px', color: 'var(--muted)' }}>Počet faktur</span>

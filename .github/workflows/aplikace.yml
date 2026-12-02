@@ -108,7 +108,7 @@ jobs:
             qr ranni-prehled rezervace rezervace-choice rezervace-pobocky rozpis-desktop rozpis-export rozpis-mobil
             scenare sklonovani smeny-formular smeny-hoste smeny-potvrzeni smeny-ruseni svatky tabulka ucet ui-okna upozorneni vydelky
             web-push xlsx zalohy ziva-aktualizace
-            finance-dodavatele
+            finance-dodavatele finance-duplicity
           )
 
           # SERVEROVÉ. Testují moduly s `import 'server-only'`, který bez

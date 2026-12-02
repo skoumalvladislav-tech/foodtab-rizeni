@@ -1,3 +1,4 @@
+import Link from 'next/link'
 import { redirect } from 'next/navigation'
 
 import { getCurrentTenantId, zkusPristup } from '@/lib/firma'
@@ -7,7 +8,7 @@ import { fakturyFirmy, pristupKFakturam } from '@/lib/faktury-pristup'
 import { naFaktury, odkazNaPrilohu, SLOUPCE_FAKTURY, type RadekFaktury } from '@/lib/faktury-sloupce'
 import { barvaDodavatele, inicialyDodavatele } from '@/lib/faktury-color'
 import { formatCastku, formatDatum } from '@/lib/faktury-format'
-import { STAV_KE_SCHVALENI, type Faktura } from '@/lib/faktury-types'
+import { doFrontyKeSchvaleni, FILTR_KE_SCHVALENI_V_DUPLICITACH, type Faktura } from '@/lib/faktury-types'
 import Sdeleni from '@/app/sdeleni'
 import Nadpis from '../../../nadpis'
 import { odmitnoutAZapamatovat, odmitnoutFakturu, oznacitJakoUpominku, potvrditFakturu } from '../akce'
@@ -21,7 +22,13 @@ export const dynamic = 'force-dynamic'
  * ApprovalActions.tsx). Bez `confirm()` v prohlížeči a bez toastu
  * s počtem přeřazených/vyřazených — Foodtab tenhle vzor nemá, počet
  * se místo toho ukáže jako obyčejná zpráva po přesměrování
- * (`?prerazeno=`, stejně jako `?vyrazeno=` na seznamu).
+ * (`?prerazeno=`).
+ *
+ * Od kroku 7 (Finance Fáze 0) fronta podle jedné definice
+ * (`doFrontyKeSchvaleni`, lib/faktury-types.ts): bez archivu a bez
+ * (možných) duplicit — ty čekají v Možných duplicitách; „Není duplicita"
+ * je do fronty vrátí. „Není faktura – odmítnout a zapamatovat" odmítne jen
+ * vybraný dokument, ostatní dokumenty dodavatele nechá.
  */
 
 const karta = {
@@ -31,14 +38,14 @@ const karta = {
   padding: '16px',
 } as const
 
-async function nactiCekajici(tenantId: string): Promise<Faktura[]> {
+async function nactiCekajici(tenantId: string): Promise<{ cekajici: Faktura[]; vDuplicitach: number }> {
   const pristupFaktury = await pristupKFakturam(tenantId)
-  if (pristupFaktury.stav !== 'ok') return []
+  if (pristupFaktury.stav !== 'ok') return { cekajici: [], vDuplicitach: 0 }
   const velikostStranky = 1000
   const vse: Faktura[] = []
   let od = 0
   for (;;) {
-    const { data, error } = await fakturyFirmy(pristupFaktury, SLOUPCE_FAKTURY).eq('stav', STAV_KE_SCHVALENI)
+    const { data, error } = await doFrontyKeSchvaleni(fakturyFirmy(pristupFaktury, SLOUPCE_FAKTURY))
       .order('prijato_kdy', { ascending: false }).order('id', { ascending: true })
       .range(od, od + velikostStranky - 1)
     if (error) { console.error(error); break }
@@ -47,7 +54,9 @@ async function nactiCekajici(tenantId: string): Promise<Faktura[]> {
     if (data.length < velikostStranky) break
     od += velikostStranky
   }
-  return vse
+  const { count } = await fakturyFirmy(pristupFaktury, 'id', { count: 'exact', head: true })
+    .eq('archivovano', false).or(FILTR_KE_SCHVALENI_V_DUPLICITACH)
+  return { cekajici: vse, vDuplicitach: count ?? 0 }
 }
 
 export default async function FakturySchvaleni({
@@ -73,7 +82,7 @@ export default async function FakturySchvaleni({
     return <Sdeleni nadpis="Na tohle nemáte oprávnění">Schvalovat smí ten, kdo má právo „Zadávat, schvalovat a mazat faktury“.</Sdeleni>
   }
 
-  const cekajici = await nactiCekajici(tenantId)
+  const { cekajici, vDuplicitach } = await nactiCekajici(tenantId)
 
   return (
     <>
@@ -90,6 +99,13 @@ export default async function FakturySchvaleni({
         {sp.prerazeno ? (
           <p style={{ margin: 0, fontSize: '13px', color: 'var(--mosaz)' }}>
             Zároveň přeřazeno jako upomínka {sp.prerazeno} dalších dokumentů od stejného dodavatele.
+          </p>
+        ) : null}
+
+        {vDuplicitach > 0 ? (
+          <p style={{ margin: 0, fontSize: '13px', color: 'var(--muted)' }}>
+            {vDuplicitach === 1 ? '1 další dokument čeká' : `Další dokumenty (${vDuplicitach}) čekají`} v Možných duplicitách — po „Není duplicita“ se vrátí sem.{' '}
+            <Link href={`/${rozsah}/finance/faktury/duplicity`}>Možné duplicity →</Link>
           </p>
         ) : null}
 
@@ -165,8 +181,8 @@ export default async function FakturySchvaleni({
                 </form>
               </div>
               <small style={{ color: 'var(--faint)', fontSize: '11px' }}>
-                AI se z tohoto dokumentu příště poučí a podobné automaticky přeskočí; existující
-                faktury od stejného dodavatele se navíc rovnou vyřadí z aktivního přehledu.
+                „Odmítnout a zapamatovat“ odmítne jen tenhle dokument (zůstane v archivu) a AI se
+                z něj příště poučí; ostatní faktury od stejného dodavatele zůstávají, jak jsou.
               </small>
             </div>
           ))

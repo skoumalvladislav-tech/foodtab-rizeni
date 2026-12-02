@@ -3,7 +3,8 @@ import 'server-only'
 import { getServerSupabase } from '@/lib/supabase/server'
 import { fakturyFirmy, pristupKFakturam } from '@/lib/faktury-pristup'
 import { naFaktury, type RadekFaktury } from '@/lib/faktury-sloupce'
-import { potrebujeKontrolu, type Faktura } from '@/lib/faktury-types'
+import { potrebujeKontrolu, stavDuplicity, type Faktura } from '@/lib/faktury-types'
+import { doplnitRozhodnutiOznacenym } from '@/lib/faktury-duplicity-db'
 import { jeVKorunach, SLOUPCE_NAVRHU_POZORNOSTI } from '@/lib/finance-parovani'
 import { protistranaNeboUcet } from '@/lib/banka/ucet'
 import { prazdnoPozornosti } from '@/lib/faktury-brana'
@@ -65,8 +66,9 @@ export async function nactiPolozkyKPozornosti(
   const faktury: Faktura[] = []
   try {
     for (let strana = 0; strana < MAX_STRANEK; strana++) {
+      // Výčet obsahuje SLOUPCE_OTEVRENYCH (jedna definice duplicit, krok 7).
       const { data, error } = await fakturyFirmy(pristupFaktury,
-        'id, supplier:dodavatel, invoice_number:cislo_faktury, variable_symbol:variabilni_symbol, castka_haleru, currency:mena, due_date:splatnost, issue_date:datum_vystaveni, status:stav, needs_review:ke_kontrole')
+        'id, supplier:dodavatel, invoice_number:cislo_faktury, variable_symbol:variabilni_symbol, castka_haleru, currency:mena, due_date:splatnost, issue_date:datum_vystaveni, needs_review:ke_kontrole, status:stav, is_duplicate:duplicita, is_archived:archivovano')
         .eq('archivovano', false)
         .order('id', { ascending: true })
         .range(strana * STRANKA, strana * STRANKA + STRANKA - 1)
@@ -133,8 +135,9 @@ export async function nactiPolozkyKPozornosti(
   }
 
   // 2. Faktury, u kterých si zpracování nebylo jisté — jeden souhrnný řádek,
-  // ne stovky stejných (v provozu jich čeká přes 500).
-  const keKontrole = faktury.filter(potrebujeKontrolu)
+  // ne stovky stejných (v provozu jich čeká přes 500). (Možné) duplicity
+  // ne — mají vlastní řádek níž (jedna definice, lib/faktury-types.ts).
+  const keKontrole = faktury.filter((f) => potrebujeKontrolu(f) && stavDuplicity(f) === null)
   if (keKontrole.length > 0) {
     // Součet jen faktur v Kč (sloupec je v Kč) — cizí měnu jen vyjmenovat.
     const vCiziMene = keKontrole.filter((f) => !jeVKorunach(f.currency)).length
@@ -150,6 +153,25 @@ export async function nactiPolozkyKPozornosti(
       stav: 'nutne',
       akceHref: `/${rozsah}/finance/faktury/seznam?kontrola=1`,
       akceText: 'Zkontrolovat',
+    })
+  }
+
+  // 3. Možné duplicity čekající na rozhodnutí (krok 7) — „je" už rozhodnuté
+  // nejsou; rozhodnutí se čte zvlášť (bez migrace jsou označené „možná").
+  const mozne = (await doplnitRozhodnutiOznacenym(pristupFaktury, faktury.filter((f) => stavDuplicity(f) !== null)))
+    .filter((f) => stavDuplicity(f) === 'mozna')
+  if (mozne.length > 0) {
+    const vCiziMene = mozne.filter((f) => !jeVKorunach(f.currency)).length
+    polozky.push({
+      klic: 'faktury-mozne-duplicity',
+      typ: 'faktura_kontrola',
+      popis: `${mozne.length === 1 ? '1 možná duplicita faktury čeká' : `${mozne.length} možných duplicit faktur čeká`} na rozhodnutí`
+        + (vCiziMene > 0 ? ` (${vCiziMene} v cizí měně, částka bez nich)` : ''),
+      stredisko: '—',
+      castkaHaleru: mozne.filter((f) => jeVKorunach(f.currency)).reduce((soucet, f) => soucet + (f.castka_haleru ?? 0), 0),
+      stav: 'nutne',
+      akceHref: `/${rozsah}/finance/faktury/duplicity`,
+      akceText: 'Rozhodnout',
     })
   }
 

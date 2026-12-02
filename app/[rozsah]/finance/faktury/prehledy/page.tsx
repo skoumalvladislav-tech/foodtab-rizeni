@@ -8,7 +8,8 @@ import { fakturyFirmy, pristupKFakturam } from '@/lib/faktury-pristup'
 import { naFaktury, SLOUPCE_FAKTURY, type RadekFaktury } from '@/lib/faktury-sloupce'
 import { barvaDodavatele } from '@/lib/faktury-color'
 import { formatCastku } from '@/lib/faktury-format'
-import { STAV_KE_SCHVALENI, STAV_ODMITNUTO, type Faktura } from '@/lib/faktury-types'
+import { STAV_KE_SCHVALENI, STAV_ODMITNUTO, stavDuplicity, type Faktura } from '@/lib/faktury-types'
+import { doplnitRozhodnutiOznacenym } from '@/lib/faktury-duplicity-db'
 import {
   castkyTextem,
   odkazNaFakturyDodavatele,
@@ -57,8 +58,13 @@ async function nactiFaktury(tenantId: string): Promise<{ faktury: (Faktura & Fak
   }
   // Dodavatel z registru (krok 6) se čte zvlášť — když migrace ještě není
   // nebo dotaz spadne, žebříček je podle textu názvu jako dřív.
-  const [odkazy, registr] = await Promise.all([odkazyDoRegistru(pristupFaktury), dodavateleRegistru(pristupFaktury)])
-  return { faktury: doplnitOdkazy(vse, odkazy), registr }
+  // Rozhodnutí o duplicitách (krok 7) taky zvlášť — bez nich jsou označené „možná".
+  const [odkazy, registr, sRozhodnutim] = await Promise.all([
+    odkazyDoRegistru(pristupFaktury),
+    dodavateleRegistru(pristupFaktury),
+    doplnitRozhodnutiOznacenym(pristupFaktury, vse),
+  ])
+  return { faktury: doplnitOdkazy(sRozhodnutim, odkazy), registr }
 }
 
 function mesicZDuzp(duzp: string | null): string | null {
@@ -101,8 +107,9 @@ export default async function FakturyPrehledy({ params }: { params: Promise<{ ro
   const { faktury: vsechny, registr } = await nactiFaktury(tenantId)
   const cekaNaSchvaleni = vsechny.filter((f) => f.status === STAV_KE_SCHVALENI)
   // Dokumenty čekající na schválení a odmítnuté (AI vyhodnotila, že nejde
-  // o fakturu) se do přehledu nákladů nepočítají.
-  const faktury = vsechny.filter((f) => f.status !== STAV_KE_SCHVALENI && f.status !== STAV_ODMITNUTO)
+  // o fakturu) se do přehledu nákladů nepočítají; potvrzená duplicita
+  // („Je duplicita", krok 7) taky ne — jedna definice v lib/faktury-types.ts.
+  const faktury = vsechny.filter((f) => f.status !== STAV_KE_SCHVALENI && f.status !== STAV_ODMITNUTO && stavDuplicity(f) !== 'je')
   const mena = faktury[0]?.currency ?? 'CZK'
 
   const podleMesice = new Map<string, { celkem: number; pocet: number }>()
@@ -132,7 +139,8 @@ export default async function FakturyPrehledy({ params }: { params: Promise<{ ro
     { od: null, do: null },
   )
 
-  const duplicity = faktury.filter((f) => f.is_duplicate)
+  // Možné duplicity čekající na rozhodnutí (příznak i stará předpona, krok 7).
+  const duplicity = vsechny.filter((f) => stavDuplicity(f) === 'mozna')
 
   const exportZaklad = `/api/faktury/export?rozsah=${encodeURIComponent(rozsah)}`
 
@@ -171,7 +179,7 @@ export default async function FakturyPrehledy({ params }: { params: Promise<{ ro
             <span style={{ fontSize: '13px', color: 'var(--muted)' }}>Možné duplicity</span>
             <div style={{ fontSize: '20px', marginTop: '4px', color: duplicity.length > 0 ? 'var(--mosaz)' : undefined }}>{duplicity.length}</div>
             <span style={{ fontSize: '12px' }}>
-              {duplicity.length > 0 ? <Link href={`/${rozsah}/finance/faktury/seznam?duplicity=1`}>Zkontrolovat →</Link> : <span style={{ color: 'var(--muted)' }}>nic k řešení</span>}
+              {duplicity.length > 0 ? <Link href={`/${rozsah}/finance/faktury/duplicity`}>Rozhodnout →</Link> : <span style={{ color: 'var(--muted)' }}>nic k řešení</span>}
             </span>
           </div>
           <div style={{ ...karta, borderColor: cekaNaSchvaleni.length > 0 ? 'var(--mosaz)' : undefined }}>

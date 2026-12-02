@@ -14,7 +14,7 @@ import { odkazNaPrihlaseni } from "@/lib/prihlaseni-adresa";
 import { DotazSelhal, funkceNeexistuje, sloupecNeexistuje } from "@/lib/supabase/dotaz";
 import { fakturyFirmy, pristupKFakturam } from "@/lib/faktury-pristup";
 import { hlaskaBrany } from "@/lib/faktury-brana";
-import { FILTR_KE_KONTROLE, STAV_KE_SCHVALENI, STAV_UHRAZENO } from "@/lib/faktury-types";
+import { FILTR_KE_KONTROLE, jenOtevreneKUhrade } from "@/lib/faktury-types";
 import { getServerSupabase } from "@/lib/supabase/server";
 import { odkazNaSmenu, type TeloUpozorneni } from "@/lib/upozorneni-text";
 import Sdeleni from "@/app/sdeleni";
@@ -750,8 +750,8 @@ export default async function Dnes({
             const [keKontrole, poSplatnosti] = await Promise.all([
               fakturyFirmy(pristupFaktury, "id", { count: "exact", head: true })
                 .eq("archivovano", false).or(FILTR_KE_KONTROLE),
-              fakturyFirmy(pristupFaktury, "id", { count: "exact", head: true })
-                .eq("archivovano", false).neq("stav", STAV_UHRAZENO).neq("stav", STAV_KE_SCHVALENI)
+              // Po splatnosti = otevřené k úhradě podle jedné definice (krok 7).
+              jenOtevreneKUhrade(fakturyFirmy(pristupFaktury, "id", { count: "exact", head: true }))
                 .not("splatnost", "is", null).lt("splatnost", dnesniDatum),
             ]);
             // Chyba dotazu ≠ nula faktur: „nic po splatnosti" by lhalo.
