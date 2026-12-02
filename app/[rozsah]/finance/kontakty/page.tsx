@@ -4,6 +4,7 @@ import { getCurrentTenantId, zkusPristup } from '@/lib/firma'
 import { odkazNaPrihlaseni } from '@/lib/prihlaseni-adresa'
 import { getServerSupabase } from '@/lib/supabase/server'
 import { canSee } from '@/lib/authz'
+import { dodavateleSIcemFirmy, upozorneniDodavateluSIcemFirmy, upozorneniKontaktuNaIcoFirmy } from '@/lib/dodavatel-registr'
 import Sdeleni from '@/app/sdeleni'
 import Nadpis from '../../nadpis'
 import Navigace from '../navigace'
@@ -21,7 +22,12 @@ export const dynamic = 'force-dynamic'
  * potvrzeném návrhu sloučení (Faktury → Podle dodavatele → Návrhy
  * sloučení) a text dodavatele na faktuře se nikdy nepřepisuje. Hromadný
  * převod historie neexistuje. Aktivní dodavatelé nesmí mít stejné IČO
- * a IČO vaší firmy nejde zapsat jako IČO dodavatele.
+ * a IČO vaší firmy nejde zapsat jako IČO dodavatele — to databáze pozná
+ * jen při platném IČO firmy v nastavení, jinak stránka upozorní
+ * u formuláře. Dodavatele, kteří IČO firmy mají z dřívějška (IČO firmy se
+ * doplnilo nebo změnilo až po nich), stránka vyjmenuje.
+ * ROZHODNOUT (otázka 209): Kontakty nemají úpravu kontaktu, takže IČO
+ * takového dodavatele tady opravit nejde — jen upozornění.
  */
 
 type Kontakt = {
@@ -99,8 +105,29 @@ export default async function FinanceKontakty({
 
   if (dotaz) kontaktyDotaz = kontaktyDotaz.ilike('nazev', `%${dotaz}%`)
 
-  const { data } = await kontaktyDotaz
+  // IČO vaší firmy u dodavatele: spoušť v databázi ho odmítne, jen když je
+  // IČO firmy v nastavení platné. Bez něj upozornit u formuláře (ne tichý
+  // průchod); s ním upozornit na dodavatele, kteří ho mají z dřívějška.
+  const [{ data }, firmaDotaz, sIcemDotaz] = await Promise.all([
+    kontaktyDotaz,
+    supabase.from('tenants').select('ico').eq('id', tenantId).maybeSingle(),
+    supabase
+      .from('kontakty')
+      .select('nazev, ico, je_dodavatel')
+      .eq('tenant_id', tenantId)
+      .eq('je_dodavatel', true)
+      .is('deleted_at', null)
+      .not('ico', 'is', null),
+  ])
   const kontakty = (data ?? []) as Kontakt[]
+  const icoFirmy = (firmaDotaz.data as { ico?: string | null } | null)?.ico ?? null
+  const upozorneniIco = firmaDotaz.error
+    ? 'IČO firmy se nepodařilo načíst — nevíme, jestli Kontakty poznají IČO vaší firmy u dodavatele.'
+    : upozorneniKontaktuNaIcoFirmy(icoFirmy)
+  if (sIcemDotaz.error) console.error(sIcemDotaz.error)
+  const upozorneniSIcem = upozorneniDodavateluSIcemFirmy(
+    dodavateleSIcemFirmy((sIcemDotaz.data ?? []) as Pick<Kontakt, 'nazev' | 'ico' | 'je_dodavatel'>[], icoFirmy).map((k) => k.nazev),
+  )
 
   return (
     <Navigace rozsah={rozsah}>
@@ -110,6 +137,12 @@ export default async function FinanceKontakty({
 
       <div style={{ padding: '16px', paddingBottom: '32px', display: 'grid', gap: '16px', maxWidth: '900px' }}>
         {chyba ? <p style={{ margin: 0, fontSize: '13px', color: 'var(--bad)' }}>{chyba}</p> : null}
+
+        {upozorneniSIcem ? (
+          <p role="status" style={{ ...karta, margin: 0, fontSize: '13.5px', borderColor: 'var(--mosaz)' }}>
+            {upozorneniSIcem}
+          </p>
+        ) : null}
 
         <form action={`/${rozsah}/finance/kontakty`} method="get" style={{ maxWidth: '320px' }}>
           <input type="text" name="hledat" placeholder="Hledat kontakt…" defaultValue={dotaz} style={pole} />
@@ -154,6 +187,9 @@ export default async function FinanceKontakty({
           <form action={zalozitKontakt} style={{ ...karta, display: 'grid', gap: '14px' }}>
             <input type="hidden" name="rozsah" value={rozsah} />
             <h2 style={{ margin: 0, fontSize: '15px' }}>Nový kontakt</h2>
+            {upozorneniIco ? (
+              <p role="note" style={{ margin: 0, fontSize: '12.5px', color: 'var(--mosaz)' }}>{upozorneniIco}</p>
+            ) : null}
 
             <label>
               <span style={popisek}>Název *</span>

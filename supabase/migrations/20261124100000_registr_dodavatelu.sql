@@ -29,7 +29,8 @@
 --          nejde zapsat (otázky 103, 110) a kontakt nejde přesunout do
 --          jiné firmy ani mu změnit id (jinak by ho správce Faktur — a už
 --          dřív správce Financí — s vlastní druhou firmou odnesl i s tím,
---          co na něj ve firmě odkazuje);
+--          co na něj ve firmě odkazuje); totéž pro kontaktní osoby
+--          (kontakty_osoby — díra starší než krok 6, správa Financí);
 --        * čtení i pro „Vidět přijaté faktury" (faktury.read) za celou
 --          firmu a pro Nákup („Vidět objednávky a sklad", purchasing.read
 --          — audit nakup/page.tsx:117), zápis i pro „Zadávat, schvalovat
@@ -177,6 +178,32 @@ create trigger trg_kontakty_dodavatel_hlida
   before insert or update of ico, je_dodavatel, tenant_id, id on public.kontakty
   for each row execute function app.kontakty_dodavatel_hlida();
 
+-- Totéž pro kontaktní osoby (díra starší než krok 6, 20261003110000):
+-- politika kontakty_osoby_write pustí úpravu každému se správou Financí
+-- ve staré i nové firmě a app.hlida_firmu_kontaktu ověří jen to, že nový
+-- kontakt patří nové firmě. Osoba (jméno, telefon, e-mail) by tak odešla
+-- s kontaktem své druhé firmy a audit by ji zapsal pod tu druhou. Osobu
+-- jde dál přesunout k jinému kontaktu TÉŽE firmy; firmu ani id ne.
+-- Funkci nic nečte — stačí práva volajícího.
+create function app.kontakty_osoby_nepresouvat()
+returns trigger
+language plpgsql security invoker set search_path = ''
+as $$
+begin
+  if new.id is distinct from old.id or new.tenant_id is distinct from old.tenant_id then
+    raise exception 'Kontaktní osobu nejde přesunout do jiné firmy ani jí změnit id.'
+      using errcode = 'insufficient_privilege';
+  end if;
+  return new;
+end
+$$;
+
+revoke all on function app.kontakty_osoby_nepresouvat() from public, anon, authenticated, service_role;
+
+create trigger trg_kontakty_osoby_nepresouvat
+  before update of tenant_id, id on public.kontakty_osoby
+  for each row execute function app.kontakty_osoby_nepresouvat();
+
 -- Čtení a zápis registru i pro Faktury a Nákup. Politiky kontakty_read
 -- a kontakty_write (finance.*) zůstávají; nové se k nim přičítají (OR)
 -- a pouštějí JEN DODAVATELE (je_dodavatel) — odběratelé a partneři
@@ -212,13 +239,17 @@ create policy kontakty_registr_uprava on public.kontakty for update to authentic
 --   nazvy            potvrzené normalizované názvy ('' = doklady bez
 --                    čitelného názvu pod tímto IČO);
 --   kontakt_zalozen  dodavatel vznikl tímhle sloučením (návrat ho označí
---                    jako smazaný, když už na něj nic neodkazuje).
+--                    jako smazaný, když už na něj nic neodkazuje);
+--   oddeleno         člověk navržený cíl sporného IČO odmítl a názvy
+--                    oddělil do nového dodavatele (p_novy) — takové
+--                    sloučení cíl skupiny neurčuje (app.registr_cil_skupiny).
 
 create table public.dodavatel_slouceni (
   id              uuid primary key default gen_random_uuid(),
   tenant_id       uuid not null references public.tenants(id) on delete cascade,
   kontakt_id      uuid not null,
   kontakt_zalozen boolean not null,
+  oddeleno        boolean not null default false,
   skupina         text not null check (char_length(skupina) <= 310
                                        and skupina ~ '^(ico:[0-9]{8}|nazev:[a-z0-9]+( [a-z0-9]+)*)$'),
   nazvy           text[] not null check (cardinality(nazvy) between 1 and 500),
@@ -450,7 +481,15 @@ $$;
 --     jen když je to jediný dodavatel; dva různí = cíl není);
 --   u názvu ten, komu název patří.
 -- U sporného IČO je cíl jen návrh: potvrzení může místo něj založit
--- nového dodavatele (p_novy).
+-- nového dodavatele (p_novy). Takové sloučení je ODDĚLENÍ (oddeleno) —
+-- cíl skupiny neurčuje: po oddělení omylem přečteného názvu (Bidfood pod
+-- IČO MAKRO) zůstává cílem původní dodavatel a další zápisy MAKRO jdou
+-- sloučit do něj. Kdyby se oddělení počítalo, měla by skupina dva
+-- dodavatele, cíl by zmizel a zbytek by šel jen do třetího dodavatele
+-- (stejný název odmítne unikátní název kontaktů).
+-- ROZHODNOUT (otázka 210): ručně vybrat za cíl jiného dodavatele ze
+-- sloučení téže skupiny (třeba oddělený Bidfood pro další zápis Bidfoodu)
+-- obrazovka neumí — jde vrátit oddělení a oddělit znovu s oběma názvy.
 create function app.registr_cil_skupiny(p_tenant uuid, p_skupina text)
 returns uuid
 language sql stable security definer set search_path = ''
@@ -465,6 +504,7 @@ as $$
                   from public.dodavatel_slouceni s
                   join public.kontakty k on k.tenant_id = s.tenant_id and k.id = s.kontakt_id
                  where s.tenant_id = p_tenant and s.skupina = p_skupina and s.vraceno_kdy is null
+                   and not s.oddeleno
                    and k.je_dodavatel and k.deleted_at is null
                 having count(distinct s.kontakt_id) = 1))
            when p_skupina like 'nazev:%' then
@@ -643,6 +683,8 @@ $$;
 --              — jen u sporného IČO (pod IČO jsou různí dodavatelé, třeba
 --              IČO firmy přečtené z dokladů různých dodavatelů); jinde je
 --              cíl jistý (stejné IČO v Kontaktech nebo potvrzený název).
+--              Zapíše se jako oddělení (oddeleno): cílem skupiny zůstává
+--              navržený dodavatel.
 -- Přiřadí VŠECHNY dnes nepřiřazené faktury skupiny s vybranými názvy —
 -- rozhodnutí je „tenhle název pod tímhle IČO je tenhle dodavatel", ne
 -- konkrétní sada faktur. Název, který už patří JINÉMU dodavateli, se
@@ -675,6 +717,7 @@ declare
   v_kontakt  uuid;
   v_sporne   boolean := false;
   v_zalozen  boolean := false;
+  v_oddeleno boolean := false;
   v_nazev    text;
   v_slouceni uuid;
   v_vlastnik uuid;
@@ -757,6 +800,7 @@ begin
         using errcode = 'check_violation';
     end if;
     v_kontakt := null;
+    v_oddeleno := true;
   end if;
   -- Skupina podle názvu, jehož alias patří smazanému dodavateli (nebo
   -- kontaktu, který už není dodavatel): bez člověka se neví, komu název
@@ -799,8 +843,8 @@ begin
     v_zalozen := true;
   end if;
 
-  insert into public.dodavatel_slouceni (tenant_id, kontakt_id, kontakt_zalozen, skupina, nazvy, faktur, potvrdil)
-  values (p_tenant, v_kontakt, v_zalozen, p_skupina, v_nazvy, cardinality(v_ids), v_autor)
+  insert into public.dodavatel_slouceni (tenant_id, kontakt_id, kontakt_zalozen, oddeleno, skupina, nazvy, faktur, potvrdil)
+  values (p_tenant, v_kontakt, v_zalozen, v_oddeleno, p_skupina, v_nazvy, cardinality(v_ids), v_autor)
   returning id into v_slouceni;
 
   -- Aliasy zapisuje a maže jen potvrzení a návrat — oba pod zámkem
@@ -834,7 +878,17 @@ $$;
 -- vrátí na nepřiřazené. Dodavatel založený sloučením (tímhle nebo
 -- dřívějším) se označí jako smazaný, když na něj už nic neodkazuje
 -- (faktury, názvy, jiné nevrácené sloučení, objednávky, zakázky, Jiné
--- platby, kontaktní osoby) — jinak zůstane a výsledek to řekne.
+-- platby, kontaktní osoby) a když je to pořád ČISTÝ dodavatel — jinak
+-- zůstane a výsledek to řekne. Funkce běží s právy vlastníka (RLS v ní
+-- neplatí), takže hranici politik kontakty_registr_* drží sama: kontakt,
+-- ze kterého Finance mezitím udělala i odběratele nebo partnera (nebo už
+-- jen odběratele), zůstane — Zakázky a Jiné platby by o něj přišly
+-- a Kontakty smazaný kontakt obnovit neumí.
+-- ROZHODNOUT (otázka 208): čistého dodavatele, kterému Finance mezitím
+-- jen změnila název nebo poznámku, návrat dál odebere — Kontakty nemají
+-- spolehlivý čas poslední úpravy (updated_at nehlídá žádná spoušť). Kdyby
+-- měl zůstat každý kontakt, na který Finance sáhla, přibude spoušť na
+-- updated_at a podmínka níž.
 create function app.vratit_slouceni_dodavatelu(p_tenant uuid, p_slouceni uuid)
 returns table (faktur integer, dodavatel_odebran boolean)
 language plpgsql security definer set search_path = ''
@@ -901,7 +955,8 @@ begin
      and not exists (select 1 from public.kontakty_osoby o where o.kontakt_id = v_s.kontakt_id) then
     update public.kontakty k
        set deleted_at = now(), updated_at = now()
-     where k.tenant_id = p_tenant and k.id = v_s.kontakt_id and k.deleted_at is null;
+     where k.tenant_id = p_tenant and k.id = v_s.kontakt_id and k.deleted_at is null
+       and k.je_dodavatel and not k.je_odberatel and not k.je_partner;
     v_odebran := found;
   end if;
 

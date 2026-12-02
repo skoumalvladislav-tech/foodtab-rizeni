@@ -78,7 +78,7 @@ export async function potvrditSlouceni(formData: FormData): Promise<void> {
   const mistoNavrzeneho = formData.get('novy') === '1'
   if (mistoNavrzeneho && novy === '') chyba('Vyplňte název nového dodavatele.')
 
-  const { error } = await p.supabase.rpc('potvrdit_slouceni_dodavatelu', {
+  const { data, error } = await p.supabase.rpc('potvrdit_slouceni_dodavatelu', {
     p_tenant: p.tenantId,
     p_skupina: skupina,
     p_nazvy: nazvy,
@@ -89,7 +89,10 @@ export async function potvrditSlouceni(formData: FormData): Promise<void> {
 
   revalidatePath(NAVRHY)
   revalidatePath(DODAVATELE)
-  redirect(`${NAVRHY}?hotovo=${encodeURIComponent('Faktury jsou přiřazené dodavateli v registru. Sloučení jde vrátit dole na stránce.')}`)
+  // Hlášku píše stránka podle id sloučení — jmenuje dodavatele, ke kterému
+  // se faktury doopravdy přiřadily (hlaskaPotvrzeniSlouceni).
+  const idSlouceni = typeof data === 'string' && VZOR_UUID.test(data) ? data.toLowerCase() : ''
+  redirect(`${NAVRHY}?potvrzeno=${encodeURIComponent(idSlouceni)}`)
 }
 
 /**

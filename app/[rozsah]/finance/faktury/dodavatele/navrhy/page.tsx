@@ -9,10 +9,13 @@ import { upozorneniIcaFirmy } from '@/lib/finance-kategorie-navrh'
 import {
   castkyTextem,
   denPrijeti,
+  dodavateleSIcemFirmy,
+  hlaskaPotvrzeniSlouceni,
   MENA_ZAKLADNI,
   naNavrhy,
   navrhJmena,
   predvybranyNazev,
+  upozorneniDodavateluSIcemFirmy,
   upozorneniNavrhu,
   vychoziKategorieSkupiny,
   type CastkaVMene,
@@ -83,7 +86,8 @@ const SLOUCENI_NA_STRANCE = 50
 /** Kolik posledních vrácených sloučení ukázat. */
 const VRACENYCH = 20
 const STRANKA = 1000
-const SLOUPCE_SLOUCENI = 'id, kontakt_id, kontakt_zalozen, skupina, nazvy, faktur, potvrzeno_kdy, vraceno_kdy'
+const SLOUPCE_SLOUCENI = 'id, kontakt_id, kontakt_zalozen, oddeleno, skupina, nazvy, faktur, potvrzeno_kdy, vraceno_kdy'
+const VZOR_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 const faktur = (n: number) => pocet(n, 'faktura', 'faktury', 'faktur')
 
@@ -104,6 +108,7 @@ type Slouceni = {
   id: string
   kontakt_id: string
   kontakt_zalozen: boolean
+  oddeleno: boolean
   skupina: string
   nazvy: string[]
   faktur: number
@@ -140,7 +145,7 @@ export default async function NavrhySlouceni({
   searchParams,
 }: {
   params: Promise<{ rozsah: string }>
-  searchParams: Promise<{ vse?: string; slouceni?: string; chyba?: string; hotovo?: string }>
+  searchParams: Promise<{ vse?: string; slouceni?: string; chyba?: string; hotovo?: string; potvrzeno?: string }>
 }) {
   const { rozsah } = await params
   // Faktury pobočku nemají: na pobočce stránka nic nenačte (brána ve
@@ -160,7 +165,7 @@ export default async function NavrhySlouceni({
   if (p.stav !== 'ok') return null
 
   const sp = await searchParams
-  const [navrhyDotaz, smiDotaz, firmaDotaz, platna, vracenaDotaz, vychoziDotaz, kategorieDotaz] = await Promise.all([
+  const [navrhyDotaz, smiDotaz, firmaDotaz, platna, vracenaDotaz, vychoziDotaz, kategorieDotaz, sIcemDotaz] = await Promise.all([
     p.supabase.rpc('navrhy_slouceni_dodavatelu', { p_tenant: tenantId }),
     // Kdo slučuje, rozhoduje databáze (otázka 202) — tlačítka jen tomu,
     // komu to databáze dovolí; RPC to stejně ověří znovu.
@@ -176,6 +181,14 @@ export default async function NavrhySlouceni({
       .limit(VRACENYCH),
     p.supabase.from('dodavatel_kategorie').select('klic, kategorie').eq('tenant_id', tenantId),
     p.supabase.from('nakladove_kategorie').select('id, nazev, aktivni').eq('tenant_id', tenantId),
+    // Dodavatelé s IČO firmy (zapsaní, než IČO firmy v nastavení platilo).
+    p.supabase
+      .from('kontakty')
+      .select('nazev, ico, je_dodavatel')
+      .eq('tenant_id', tenantId)
+      .eq('je_dodavatel', true)
+      .is('deleted_at', null)
+      .not('ico', 'is', null),
   ])
 
   if (navrhyDotaz.error) {
@@ -187,9 +200,15 @@ export default async function NavrhySlouceni({
 
   const smi = smiDotaz.data === true
   // Prázdné nebo neplatné IČO firmy = upozornění, ne tichý průchod.
+  const icoFirmy = (firmaDotaz.data as { ico?: string | null } | null)?.ico ?? null
   const upozorneniFirmy = firmaDotaz.error
     ? 'IČO firmy se nepodařilo načíst — nevíme, jestli je v nastavení platné.'
-    : upozorneniIcaFirmy((firmaDotaz.data as { ico?: string | null } | null)?.ico ?? null)
+    : upozorneniIcaFirmy(icoFirmy)
+  if (sIcemDotaz.error) console.error(sIcemDotaz.error)
+  const upozorneniSIcem = upozorneniDodavateluSIcemFirmy(
+    dodavateleSIcemFirmy((sIcemDotaz.data ?? []) as { nazev: string; ico: string | null; je_dodavatel: boolean }[], icoFirmy)
+      .map((k) => k.nazev),
+  )
 
   const vsechny = naNavrhy(navrhyDotaz.data as unknown[])
   const navrhy = vsechny.filter((n) => n.skupina !== null)
@@ -203,7 +222,16 @@ export default async function NavrhySlouceni({
   const vsechnaSlouceni = sp.slouceni === 'vse'
   const ukazanaPlatna = (platna ?? []).slice(0, vsechnaSlouceni ? undefined : SLOUCENI_NA_STRANCE)
   const vracena = (vracenaDotaz.data ?? []) as Slouceni[]
-  const dodavatele = await dodavateleRegistru(p, [...new Set([...ukazanaPlatna, ...vracena].map((s) => s.kontakt_id))])
+  // Právě potvrzené sloučení (akce vrací jeho id): hláška jmenuje dodavatele,
+  // ke kterému se faktury přiřadily — platná sloučení jsou načtená všechna.
+  const idPotvrzeneho = typeof sp.potvrzeno === 'string' && VZOR_UUID.test(sp.potvrzeno) ? sp.potvrzeno.toLowerCase() : null
+  const potvrzene = idPotvrzeneho ? (platna ?? []).find((s) => s.id === idPotvrzeneho) ?? null : null
+  const dodavatele = await dodavateleRegistru(p, [
+    ...new Set([...ukazanaPlatna, ...vracena, ...(potvrzene ? [potvrzene] : [])].map((s) => s.kontakt_id)),
+  ])
+  const hotovo = typeof sp.potvrzeno === 'string'
+    ? hlaskaPotvrzeniSlouceni(potvrzene ? dodavatele.get(potvrzene.kontakt_id)?.nazev ?? null : null, potvrzene?.kontakt_zalozen === true)
+    : sp.hotovo ?? null
   const zaklad = `/${rozsah}/finance/faktury/dodavatele/navrhy`
   const adresa = (vse: boolean, slouceniVse: boolean) => {
     const q = new URLSearchParams()
@@ -224,11 +252,16 @@ export default async function NavrhySlouceni({
 
       <div style={{ padding: '16px', paddingBottom: '32px', display: 'grid', gap: '16px', maxWidth: '1000px' }}>
         {sp.chyba ? <p role="alert" style={{ margin: 0, fontSize: '13px', color: 'var(--bad)' }}>{sp.chyba}</p> : null}
-        {sp.hotovo ? <p role="status" style={{ margin: 0, fontSize: '13px', color: 'var(--dobre)' }}>{sp.hotovo}</p> : null}
+        {hotovo ? <p role="status" style={{ margin: 0, fontSize: '13px', color: 'var(--dobre)' }}>{hotovo}</p> : null}
 
         {upozorneniFirmy ? (
           <p role="status" style={{ ...karta, margin: 0, fontSize: '13.5px', borderColor: 'var(--mosaz)' }}>
             {upozorneniFirmy}
+          </p>
+        ) : null}
+        {upozorneniSIcem ? (
+          <p role="status" style={{ ...karta, margin: 0, fontSize: '13.5px', borderColor: 'var(--mosaz)' }}>
+            {upozorneniSIcem}
           </p>
         ) : null}
 
@@ -294,6 +327,13 @@ export default async function NavrhySlouceni({
 
                   {smi ? (
                     <form action={potvrditSlouceni} style={{ display: 'grid', gap: '8px' }}>
+                      {/* Enter v poli nového dodavatele odešle formulář PRVNÍM tlačítkem
+                          (HTML). Kdyby to bylo „Přiřadit k navrženému", sloučilo by se
+                          opačně, než člověk chtěl — zakázané skryté tlačítko jako první
+                          Enter vypne a rozhoduje jen kliknutí. */}
+                      {n.kontaktId && n.icoSporne ? (
+                        <button type="submit" disabled hidden aria-hidden="true" tabIndex={-1} />
+                      ) : null}
                       <input type="hidden" name="skupina" value={skupina} />
                       {podleIco ? (
                         <fieldset style={{ margin: 0, padding: 0, border: 0, display: 'grid', gap: '2px' }}>
@@ -376,6 +416,7 @@ export default async function NavrhySlouceni({
                     <div style={tlumene}>
                       {`${popisSkupiny(s.skupina)} · ${pocet(s.nazvy.length, 'název', 'názvy', 'názvů')} · při potvrzení ${faktur(s.faktur)} · ${denPrijeti(s.potvrzeno_kdy) ?? ''}`}
                       {s.kontakt_zalozen ? ' · dodavatele založilo sloučení' : ''}
+                      {s.oddeleno ? ' · oddělené od navrženého dodavatele' : ''}
                     </div>
                   </div>
                   {smi ? (

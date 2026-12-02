@@ -283,6 +283,40 @@ console.log('\n== Návrhy sloučení: co se předvybere a co se řekne nahlas ==
     JSON.stringify(R.vychoziKategorieSkupiny({ skupina: 'ico:12345679', nazvy: [{ alias: 'makro' }] }, vychozi)) === JSON.stringify({ kategorie: 'kat-a', konflikt: false })
     && JSON.stringify(R.vychoziKategorieSkupiny(navrhy[0], vychozi)) === JSON.stringify({ kategorie: null, konflikt: true })
     && JSON.stringify(R.vychoziKategorieSkupiny({ skupina: 'nazev:nic', nazvy: [] }, vychozi)) === JSON.stringify({ kategorie: null, konflikt: false }))
+
+  // Hláška po potvrzení jmenuje dodavatele, ke kterému se faktury přiřadily.
+  const hl = [R.hlaskaPotvrzeniSlouceni('Makro', false), R.hlaskaPotvrzeniSlouceni(' Bidfood ', true), R.hlaskaPotvrzeniSlouceni(null, false), R.hlaskaPotvrzeniSlouceni('  ', true)]
+  ok(`hláška po potvrzení jmenuje dodavatele, u nového řekne, že ho sloučení založilo; bez jména obecná — naměřeno: ${hl.join(' | ')}`,
+    hl[0].includes('dodavateli „Makro“') && !hl[0].includes('založilo')
+    && hl[1].includes('dodavateli „Bidfood“, kterého sloučení právě založilo')
+    && hl[2].includes('dodavateli v registru') && hl[3].includes('dodavateli v registru') && hl.every((t) => t.includes('jde vrátit')))
+}
+
+/* --- 5b. Kontakty a IČO vaší firmy -------------------------------------------- */
+
+console.log('\n== Kontakty: IČO vaší firmy u dodavatele — upozornění, ne tichý průchod ==')
+{
+  const u = (x) => R.upozorneniKontaktuNaIcoFirmy(x)
+  ok(`platné IČO firmy (i s CZ a mezerami): Kontakty neupozorňují — naměřeno: ${[u('21249946'), u('CZ 212 499 46')].map(String).join(' / ')}`,
+    u('21249946') === null && u('CZ 212 499 46') === null)
+  ok(`neplatné IČO firmy: upozornění, že Kontakty IČO firmy u dodavatele nepoznají — naměřeno: ${u('12345678')}`,
+    typeof u('12345678') === 'string' && u('12345678').startsWith('IČO firmy v nastavení je neplatné') && u('12345678').includes('nepoznají'))
+  ok('prázdné IČO firmy: upozornění, že ho firma nemá vyplněné',
+    [null, undefined, '', '   '].every((x) => typeof u(x) === 'string' && u(x).startsWith('Firma nemá v nastavení vyplněné IČO')))
+  const kontakty = [
+    { nazev: 'A', ico: '21249946', je_dodavatel: true },
+    { nazev: 'B', ico: 'CZ 212 499 46', je_dodavatel: true },
+    { nazev: 'C', ico: '21249946', je_dodavatel: false },
+    { nazev: 'D', ico: '12345679', je_dodavatel: true },
+    { nazev: 'E', ico: null, je_dodavatel: true },
+  ]
+  const sIcem = (ico) => R.dodavateleSIcemFirmy(kontakty, ico).map((k) => k.nazev).join(',')
+  ok(`dodavatelé s IČO firmy: jen dodavatelé a po normalizaci; neplatné nebo prázdné IČO firmy = nikdo — naměřeno: ${sIcem('21249946')} / ${sIcem('12345678') || '-'} / ${sIcem(null) || '-'}`,
+    sIcem('21249946') === 'A,B' && sIcem('12345678') === '' && sIcem(null) === '')
+  const d = (n) => R.upozorneniDodavateluSIcemFirmy(n)
+  ok(`upozornění na dodavatele s IČO firmy: nikdo = nic, jeden a víc skloňované — naměřeno: ${String(d([]))} / ${d(['A'])?.split(' v Kontaktech')[0]} / ${d(['A', 'B'])?.split(' v Kontaktech')[0]}`,
+    d([]) === null && d(['A']).startsWith('Dodavatel „A“ má v Kontaktech IČO vaší firmy') && d(['A']).includes('k němu')
+    && d(['A', 'B']).startsWith('Dodavatelé „A“, „B“ mají v Kontaktech IČO vaší firmy') && d(['A', 'B']).includes('k nim'))
 }
 
 /* --- 6. Migrace ---------------------------------------------------------------- */
@@ -351,6 +385,29 @@ console.log('\n== Migrace: jen přidává, role rozhoduje invoker, zápis jen RP
   const uprava = politika('kontakty_registr_uprava')
   ok(`zápis Faktur do Kontaktů jen u čistého dodavatele: vložení with check, úprava using i with check — naměřeno výskytů: ${(vlozeni.match(cisty) ?? []).length} / ${(uprava.match(cisty) ?? []).length}`,
     (vlozeni.match(cisty) ?? []).length === 1 && (uprava.match(cisty) ?? []).length === 2)
+
+  // Druhé kolo kontroly oprav: oddělení, návrat a kontaktní osoby.
+  const cil = bezSqlKomentaru(funkce('app.registr_cil_skupiny'))
+  ok('cíl skupiny IČO: oddělení se nepočítá, dva dodavatelé ze sloučení bez oddělení = cíl není',
+    /s\.vraceno_kdy is null\s+and not s\.oddeleno\s+and k\.je_dodavatel/.test(cil) && cil.includes('having count(distinct s.kontakt_id) = 1'))
+  const potvrdit = bezSqlKomentaru(funkce('app.potvrdit_slouceni_dodavatelu'))
+  ok('potvrzení: nový dodavatel místo navrženého (p_novy) se zapíše jako oddělení, jinak ne',
+    /if coalesce\(p_novy, false\) and v_kontakt is not null then[\s\S]*?v_kontakt := null;\s+v_oddeleno := true;\s+end if;/.test(potvrdit)
+    && potvrdit.includes('v_oddeleno boolean := false;')
+    && /insert into public\.dodavatel_slouceni \([^)]*\boddeleno\b[^)]*\)\s+values \([^)]*\bv_oddeleno\b/.test(potvrdit)
+    && (potvrdit.match(/v_oddeleno := true/g) ?? []).length === 1)
+  const vratit = bezSqlKomentaru(funkce('app.vratit_slouceni_dodavatelu'))
+  ok('návrat odebere jen čistého dodavatele: update kontaktu hlídá je_dodavatel, odběratele i partnera',
+    /update public\.kontakty k\s+set deleted_at = now\(\), updated_at = now\(\)\s+where k\.tenant_id = p_tenant and k\.id = v_s\.kontakt_id and k\.deleted_at is null\s+and k\.je_dodavatel and not k\.je_odberatel and not k\.je_partner;/.test(vratit)
+    && (vratit.match(/update public\.kontakty/g) ?? []).length === 1)
+  const osoby = funkce('app.kontakty_osoby_nepresouvat')
+  ok('kontaktní osoby: spoušť s právy volajícího odmítne změnu firmy i id (42501) a hlídá jen tyhle sloupce',
+    osoby.includes('security invoker') && !osoby.includes('security definer')
+    && osoby.includes('new.id is distinct from old.id') && osoby.includes('new.tenant_id is distinct from old.tenant_id')
+    && osoby.includes("errcode = 'insufficient_privilege'")
+    && /create trigger trg_kontakty_osoby_nepresouvat\s+before update of tenant_id, id on public\.kontakty_osoby\s+for each row execute function app\.kontakty_osoby_nepresouvat\(\);/.test(MIGRACE_KOD))
+  ok('nový sloupec oddeleno na nové tabulce sloučení s výchozí hodnotou false',
+    /create table public\.dodavatel_slouceni \([\s\S]*?\boddeleno\s+boolean not null default false,/.test(MIGRACE_KOD))
 }
 
 /* --- 7. Obrazovky a akce -------------------------------------------------------- */
@@ -411,6 +468,27 @@ console.log('\n== Obrazovky: přístup prvním řádkem, zápis jen RPC, seskupe
   ok('Návrhy: u sporného IČO s navrženým cílem jde založit nového dodavatele (tlačítko novy=1 s názvem)',
     navrhy.includes('{n.kontaktId && n.icoSporne ? (') && navrhy.includes('<button type="submit" name="novy" value="1"')
     && /n\.kontaktId && n\.icoSporne \? \([\s\S]*?name="nazev_noveho"[\s\S]*?name="novy" value="1"/.test(navrhy))
+  // Enter v poli nového dodavatele odešle formulář prvním odesílacím
+  // tlačítkem (HTML) — u sporného IČO s navrženým cílem to musí být
+  // zakázané skryté tlačítko, ne „Přiřadit k navrženému".
+  {
+    const iForm = navrhy.indexOf('<form action={potvrditSlouceni}')
+    const form = iForm < 0 ? '' : navrhy.slice(iForm, navrhy.indexOf('</form>', iForm))
+    const tlacitka = [...form.matchAll(/<button\b[^>]*>/g)].map((m) => m[0])
+    const iNovy = tlacitka.findIndex((t) => t.includes('name="novy" value="1"'))
+    const predPrvnim = form.slice(0, form.indexOf('<button'))
+    ok(`Návrhy: prvním odesílacím tlačítkem formuláře je u sporného IČO s cílem zakázané skryté — Enter nic nesloučí; naměřeno: ${tlacitka[0] ?? '-'}`,
+      tlacitka.length >= 3 && /^<button type="submit" disabled hidden\b/.test(tlacitka[0]) && iNovy > 1
+      && /\{n\.kontaktId && n\.icoSporne \? \(\s*$/.test(predPrvnim) && !/<input type="text"/.test(predPrvnim))
+  }
+  ok('akce: po potvrzení vrací id sloučení, stránka z něj hlášku se jménem dodavatele (hlaskaPotvrzeniSlouceni)',
+    akce.includes("const { data, error } = await p.supabase.rpc('potvrdit_slouceni_dodavatelu'")
+    && akce.includes('redirect(`${NAVRHY}?potvrzeno=${encodeURIComponent(idSlouceni)}`)')
+    && !akce.includes("'Faktury jsou přiřazené dodavateli v registru.")
+    && navrhy.includes('hlaskaPotvrzeniSlouceni(potvrzene ? dodavatele.get(potvrzene.kontakt_id)?.nazev ?? null : null')
+    && navrhy.includes('VZOR_UUID.test(sp.potvrzeno)'))
+  ok('Návrhy: upozornění na dodavatele s IČO vaší firmy (dodavateleSIcemFirmy)',
+    navrhy.includes('upozorneniDodavateluSIcemFirmy(') && navrhy.includes('dodavateleSIcemFirmy(') && navrhy.includes('{upozorneniSIcem}'))
   ok('Návrhy: platná sloučení VŠECHNA po stránkách, vrácená zvlášť a jen posledních pár — žádné posledních 100 všech',
     navrhy.includes(".is('vraceno_kdy', null)") && navrhy.includes('.range(od, od + STRANKA - 1)') && navrhy.includes('platnaSlouceni(p),')
     && navrhy.includes(".not('vraceno_kdy', 'is', null)") && navrhy.includes('.limit(VRACENYCH)') && !/\.limit\(100\)/.test(navrhy)
@@ -428,6 +506,15 @@ console.log('\n== Obrazovky: přístup prvním řádkem, zápis jen RPC, seskupe
     && MIGRACE.includes("raise exception 'IČO vaší firmy nejde zapsat jako IČO dodavatele.'"))
   ok('Kontakty: komentář už netvrdí, že se historie Faktur sem nikdy nepřipojí',
     !cistJestli('app/[rozsah]/finance/kontakty/page.tsx').includes('se sem nemigruje'))
+  {
+    const stranka = bezKomentaru(cistJestli('app/[rozsah]/finance/kontakty/page.tsx'))
+    const iPristup = stranka.indexOf("zkusPristup(tenantId, 'finance.read', rozsah)")
+    const iTenants = stranka.indexOf(".from('tenants').select('ico')")
+    ok('Kontakty: bez platného IČO firmy upozorní u formuláře nového kontaktu, s ním vyjmenuje dodavatele s IČO firmy — až po ověření přístupu',
+      stranka.includes('upozorneniKontaktuNaIcoFirmy(icoFirmy)') && stranka.includes('upozorneniDodavateluSIcemFirmy(')
+      && stranka.includes('dodavateleSIcemFirmy(') && /<form action=\{zalozitKontakt\}[\s\S]*?\{upozorneniIco \?/.test(stranka)
+      && stranka.includes('{upozorneniSIcem}') && iPristup > 0 && iTenants > iPristup)
+  }
 
   // Práva se v textech pro uživatele jmenují jako v katalogu.
   const SOUBORY = [

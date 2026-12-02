@@ -391,6 +391,55 @@ export function upozorneniNavrhu(navrh: Pick<NavrhSlouceni, 'icoSporne' | 'icoVl
 }
 
 /**
+ * Hláška po potvrzení návrhu — jmenuje dodavatele, ke kterému se faktury
+ * přiřadily (obrazovka ho dohledá podle id sloučení). Bez jména obecná.
+ */
+export function hlaskaPotvrzeniSlouceni(dodavatel: string | null, zalozen: boolean): string {
+  const komu = dodavatel && dodavatel.trim() !== ''
+    ? `dodavateli „${dodavatel.trim()}“${zalozen ? ', kterého sloučení právě založilo v Kontaktech' : ''}`
+    : 'dodavateli v registru'
+  return `Faktury jsou přiřazené ${komu}. Sloučení jde vrátit dole na stránce.`
+}
+
+/**
+ * Kontakty bez platného IČO firmy v nastavení: spoušť v databázi IČO vaší
+ * firmy u dodavatele odmítne jen tehdy, když ho zná. Bez něj projde — a AI
+ * ho občas přečte z faktury místo dodavatelova. `null` = IČO firmy platí.
+ */
+export function upozorneniKontaktuNaIcoFirmy(icoZNastaveni: string | null | undefined): string | null {
+  if (normalizovatIcoDodavatele(icoZNastaveni)) return null
+  const vyplneno = typeof icoZNastaveni === 'string' && icoZNastaveni.trim() !== ''
+  return `${vyplneno ? 'IČO firmy v nastavení je neplatné (neprojde kontrolní číslicí)' : 'Firma nemá v nastavení vyplněné IČO'}`
+    + ' — Kontakty proto nepoznají, když u dodavatele zapíšete IČO vaší firmy. Na fakturách ho AI občas přečte'
+    + ' místo dodavatelova; IČO dodavatele opisujte z jeho údajů, ne z faktury.'
+}
+
+/**
+ * Dodavatelé (aktivní, s rolí dodavatele), kteří mají v Kontaktech IČO
+ * vaší firmy — zapsané dřív, než bylo IČO firmy v nastavení platné, nebo
+ * před jeho změnou. Databáze jim faktury podle IČO nepřiřadí, jen o nich
+ * nikdo neví. Neplatné IČO firmy = nikdo (porovnat není s čím).
+ */
+export function dodavateleSIcemFirmy<T extends { nazev: string; ico: string | null; je_dodavatel: boolean }>(
+  kontakty: readonly T[],
+  icoZNastaveni: string | null | undefined,
+): T[] {
+  const vlastni = normalizovatIcoDodavatele(icoZNastaveni)
+  if (vlastni === null) return []
+  return kontakty.filter((k) => k.je_dodavatel && normalizovatIcoDodavatele(k.ico) === vlastni)
+}
+
+/** Upozornění na dodavatele s IČO vaší firmy; `null` = žádný. */
+export function upozorneniDodavateluSIcemFirmy(nazvy: readonly string[]): string | null {
+  if (nazvy.length === 0) return null
+  const jmena = nazvy.map((n) => `„${n}“`).join(', ')
+  const jeden = nazvy.length === 1
+  return `${jeden ? `Dodavatel ${jmena} má` : `Dodavatelé ${jmena} mají`} v Kontaktech IČO vaší firmy`
+    + ` — nejspíš je omylem opsané z faktury. Faktury s tímto IČO se ${jeden ? 'k němu' : 'k nim'} samy nepřiřadí.`
+    + ' Opravit IČO u kontaktu tady zatím nejde.'
+}
+
+/**
  * Výchozí kategorie z kroku 5 pro skupinu (dodavatel_kategorie podle
  * klíče): klíč skupiny a klíče jejích názvů ('nazev:…'). Registr je
  * nepřebírá — jen ukáže, co je potvrzené. Různé kategorie = konflikt.
