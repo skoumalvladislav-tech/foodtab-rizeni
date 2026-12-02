@@ -360,14 +360,16 @@ const funkce = (jmeno) => akce.match(new RegExp(`export async function ${jmeno}[
 {
   const eb = bezKomentaru(cist('app/api/integrace/enablebanking/vratit/route.ts'))
   const iZapis = eb.indexOf('const zapis = await zapsatSouhlasBanky(supabase, klientUlohy() as unknown as KlientSluzby | null, pripojeni.id as string, prihlaseni.user.id, {')
+  const iZapisChyba = eb.indexOf("if (zapis.stav === 'chyba') duvod = zapis.duvod")
   const iVyber = eb.indexOf('const vyber = await vybratBankovniUcet(supabase, tenantId, pripojeni.id as string, ucet.providerAccountId)')
+  const iVyberChyba = eb.indexOf("if (vyber.stav === 'chyba') duvod = vyber.duvod")
   const iChyba = eb.search(/if \(duvod \|\| !ucet\) \{[\s\S]*?\.update\(\{ stav: 'chyba', posledni_chyba: chyba,[\s\S]*?return cil\(\{ chyba \}\)/)
   const iZustatek = eb.indexOf("from('bankovni_zustatky')")
   ok('Enable Banking návrat: souhlas uloží služba, účet vybere funkce a odmítnutí skončí chybou dřív, než se zapíše zůstatek; prázdný seznam účtů nespadne',
-    iZapis > 0 && iVyber > iZapis && iChyba > iVyber && iZustatek > iChyba
+    iZapis > 0 && iZapisChyba > iZapis && iVyber > iZapisChyba && iVyberChyba > iVyber && iChyba > iVyberChyba && iZustatek > iChyba
     && /let duvod: string \| null = ucet \? null : 'Enable Banking nevrátil žádný účet/.test(eb)
     && !/update\(\{[^}]*externi_ucet/.test(eb) && !/account_uid: ucet/.test(eb),
-    `zápis ${iZapis}, výběr ${iVyber}, chyba ${iChyba}, zůstatek ${iZustatek}`)
+    `zápis ${iZapis}/${iZapisChyba}, výběr ${iVyber}/${iVyberChyba}, chyba ${iChyba}, zůstatek ${iZustatek}`)
 }
 {
   const webhook = bezKomentaru(cist('app/api/integrace/saltedge/webhook/route.ts'))
