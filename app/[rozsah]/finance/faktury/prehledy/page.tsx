@@ -9,7 +9,8 @@ import { naFaktury, SLOUPCE_FAKTURY, type RadekFaktury } from '@/lib/faktury-slo
 import { barvaDodavatele } from '@/lib/faktury-color'
 import { formatCastku } from '@/lib/faktury-format'
 import { STAV_KE_SCHVALENI, STAV_ODMITNUTO, stavDuplicity, type Faktura } from '@/lib/faktury-types'
-import { doplnitRozhodnutiOznacenym } from '@/lib/faktury-duplicity-db'
+import { doplnitRozhodnutiOznacenymSeStavem } from '@/lib/faktury-duplicity-db'
+import { doNakladuPrehledu } from '@/lib/faktury-duplicity'
 import {
   castkyTextem,
   odkazNaFakturyDodavatele,
@@ -40,9 +41,13 @@ const karta = {
   padding: '16px',
 } as const
 
-async function nactiFaktury(tenantId: string): Promise<{ faktury: (Faktura & FakturaKarty)[]; registr: Map<string, DodavatelRegistru> }> {
+async function nactiFaktury(tenantId: string): Promise<{
+  faktury: (Faktura & FakturaKarty)[]
+  registr: Map<string, DodavatelRegistru>
+  rozhodnutiNactena: boolean
+}> {
   const pristupFaktury = await pristupKFakturam(tenantId)
-  if (pristupFaktury.stav !== 'ok') return { faktury: [], registr: new Map() }
+  if (pristupFaktury.stav !== 'ok') return { faktury: [], registr: new Map(), rozhodnutiNactena: true }
   const velikostStranky = 1000
   const vse: Faktura[] = []
   let od = 0
@@ -58,13 +63,14 @@ async function nactiFaktury(tenantId: string): Promise<{ faktury: (Faktura & Fak
   }
   // Dodavatel z registru (krok 6) se čte zvlášť — když migrace ještě není
   // nebo dotaz spadne, žebříček je podle textu názvu jako dřív.
-  // Rozhodnutí o duplicitách (krok 7) taky zvlášť — bez nich jsou označené „možná".
+  // Rozhodnutí o duplicitách (krok 7) taky zvlášť — bez nich nejde potvrzenou
+  // duplicitu odlišit od možné (doNakladuPrehledu v lib/faktury-duplicity.ts).
   const [odkazy, registr, sRozhodnutim] = await Promise.all([
     odkazyDoRegistru(pristupFaktury),
     dodavateleRegistru(pristupFaktury),
-    doplnitRozhodnutiOznacenym(pristupFaktury, vse),
+    doplnitRozhodnutiOznacenymSeStavem(pristupFaktury, vse),
   ])
-  return { faktury: doplnitOdkazy(sRozhodnutim, odkazy), registr }
+  return { faktury: doplnitOdkazy(sRozhodnutim.faktury, odkazy), registr, rozhodnutiNactena: sRozhodnutim.rozhodnutiNactena }
 }
 
 function mesicZDuzp(duzp: string | null): string | null {
@@ -104,12 +110,14 @@ export default async function FakturyPrehledy({ params }: { params: Promise<{ ro
     return <Sdeleni nadpis="Na tohle nemáte oprávnění">Faktury vidí ten, kdo má právo „Vidět přijaté faktury“.</Sdeleni>
   }
 
-  const { faktury: vsechny, registr } = await nactiFaktury(tenantId)
+  const { faktury: vsechny, registr, rozhodnutiNactena } = await nactiFaktury(tenantId)
   const cekaNaSchvaleni = vsechny.filter((f) => f.status === STAV_KE_SCHVALENI)
   // Dokumenty čekající na schválení a odmítnuté (AI vyhodnotila, že nejde
   // o fakturu) se do přehledu nákladů nepočítají; potvrzená duplicita
   // („Je duplicita", krok 7) taky ne — jedna definice v lib/faktury-types.ts.
-  const faktury = vsechny.filter((f) => f.status !== STAV_KE_SCHVALENI && f.status !== STAV_ODMITNUTO && stavDuplicity(f) !== 'je')
+  // Bez načteného rozhodnutí se nepočítá žádná označená (a řekne se to).
+  const faktury = vsechny.filter((f) => f.status !== STAV_KE_SCHVALENI && f.status !== STAV_ODMITNUTO && doNakladuPrehledu(f, rozhodnutiNactena))
+  const vynechaneOznacene = rozhodnutiNactena ? 0 : vsechny.filter((f) => stavDuplicity(f) !== null).length
   const mena = faktury[0]?.currency ?? 'CZK'
 
   const podleMesice = new Map<string, { celkem: number; pocet: number }>()
@@ -159,6 +167,12 @@ export default async function FakturyPrehledy({ params }: { params: Promise<{ ro
           <Link href={`/${rozsah}/finance/faktury/dodavatele/kategorie`}>Kategorie dodavatelů →</Link>
           <Link href={`/${rozsah}/finance/faktury/dodavatele/navrhy`}>Návrhy sloučení dodavatelů →</Link>
         </p>
+        {vynechaneOznacene > 0 ? (
+          <p role="status" style={{ ...karta, margin: 0, fontSize: '13.5px', borderColor: 'var(--mosaz)' }}>
+            Rozhodnutí o duplicitách se nepodařilo načíst, takže nejde poznat potvrzenou duplicitu od možné.
+            Do nákladů se proto nepočítá žádná faktura označená jako duplicita ({vynechaneOznacene}) — zkuste stránku načíst znovu.
+          </p>
+        ) : null}
         <div style={{ display: 'grid', gap: '12px', gridTemplateColumns: 'repeat(auto-fit, minmax(min(170px, 100%), 1fr))' }}>
           <div style={karta}>
             <span style={{ fontSize: '13px', color: 'var(--muted)' }}>Celkem sledováno</span>

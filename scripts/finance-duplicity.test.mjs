@@ -375,9 +375,33 @@ const ZDE = (k) => `${S[k]}`
     /stavDuplicity\(f\) !== null/.test(karta) && !/duplicitn|is_duplicate === true/i.test(karta) && /jeNezaplacena\(f\)/.test(Z.registr))
   ok(`${ZDE('dodavatele')}: karty jen přes seskupitPodleDodavatele (lib/dodavatel-registr.ts), bez vlastního filtru duplicit`,
     /seskupitPodleDodavatele\(/.test(Z.dodavatele) && !/is_duplicate|duplicitn|Duplicitn/.test(Z.dodavatele))
-  ok(`${ZDE('prehledy')}: „je" mimo přehled nákladů, karta Možné duplicity přes stavDuplicity a odkaz na Možné duplicity`,
-    /stavDuplicity\(f\) !== 'je'/.test(Z.prehledy) && /stavDuplicity\(f\) === 'mozna'/.test(Z.prehledy)
+  ok(`${ZDE('prehledy')}: „je" mimo přehled nákladů (doNakladuPrehledu), karta Možné duplicity přes stavDuplicity a odkaz na Možné duplicity`,
+    /doNakladuPrehledu\(f, rozhodnutiNactena\)/.test(Z.prehledy) && /stavDuplicity\(f\) === 'mozna'/.test(Z.prehledy)
     && /finance\/faktury\/duplicity/.test(Z.prehledy) && !/f\.is_duplicate/.test(Z.prehledy))
+  // Nález kontroly 11: bez načteného rozhodnutí se „je" tvářilo jako „možná"
+  // a v Přehledech se započítalo do nákladů.
+  ok(`${ZDE('prehledy')}: stav načtení rozhodnutí jde z doplnitRozhodnutiOznacenymSeStavem až do filtru a nenačtené se ohlásí`,
+    /doplnitRozhodnutiOznacenymSeStavem\(pristupFaktury, vse\)/.test(Z.prehledy)
+    && /rozhodnutiNactena: sRozhodnutim\.rozhodnutiNactena/.test(Z.prehledy)
+    && /const \{ faktury: vsechny, registr, rozhodnutiNactena \} = await nactiFaktury\(tenantId\)/.test(Z.prehledy)
+    && /const vynechaneOznacene = rozhodnutiNactena \? 0 : vsechny\.filter\(\(f\) => stavDuplicity\(f\) !== null\)\.length/.test(Z.prehledy)
+    && /\{vynechaneOznacene > 0 \? \(\s*<p role="status"[^>]*>\s*Rozhodnutí o duplicitách se nepodařilo načíst/.test(Z.prehledy))
+  {
+    const seStavem = /export async function doplnitRozhodnutiOznacenymSeStavem[\s\S]*?\n\}/.exec(Z.db)?.[0] ?? ''
+    ok(`${ZDE('db')}: doplnitRozhodnutiOznacenymSeStavem hlásí nenačtené rozhodnutí (mapa null), bez označených faktur je načteno`,
+      /if \(oznacene\.length === 0\) return \{ faktury, rozhodnutiNactena: true \}/.test(seStavem)
+      && /rozhodnutiNactena: mapa !== null/.test(seStavem))
+  }
+  ok('doNakladuPrehledu: načtené — „je" ne, „možná" a „není" ano; nenačtené — žádná označená (příznak, předpona), neoznačená ano', () => {
+    const fa = (o) => ({ status: o.stav ?? 'Neuhrazeno', is_duplicate: o.dup ?? false, duplicita_rozhodnuti: o.roz })
+    return D.doNakladuPrehledu(fa({ dup: true, roz: 'je' }), true) === false
+      && D.doNakladuPrehledu(fa({ dup: true, roz: 'mozna' }), true) === true
+      && D.doNakladuPrehledu(fa({ roz: 'neni' }), true) === true
+      && D.doNakladuPrehledu(fa({}), true) === true
+      && D.doNakladuPrehledu(fa({ dup: true }), false) === false
+      && D.doNakladuPrehledu(fa({ stav: 'Duplicitní - zkontrolovat (Neuhrazeno)' }), false) === false
+      && D.doNakladuPrehledu(fa({}), false) === true
+  })
   ok(`${ZDE('sloupce')}: rozhodnutí NENÍ v SLOUPCE_FAKTURY (appka může předběhnout migraci)`,
     Z.sloupce.length > 0 && !/duplicita_rozhodnuti|duplicita_original/.test(Z.sloupce))
 
@@ -449,6 +473,10 @@ const telo = (zdroj, jmeno) => {
 
   ok(`${ZDE('seznam')}: „Není faktura" jen u faktury, která duplicitou není; duplicita má místo Smazat odkaz na rozhodnutí`,
     /stavDuplicity\(f\) === null/.test(Z.seznam) && /Rozhodnout o duplicitě/.test(Z.seznam) && /finance\/faktury\/duplicity/.test(Z.seznam))
+  // Nález kontroly 12: Možné duplicity ukazují jen nearchivované — odkaz
+  // u archivované duplicity vedl na stránku, kde není.
+  ok(`${ZDE('seznam')}: archivovaná duplicita má místo odkazu text „po Obnovit", odkaz Rozhodnout jen u nearchivované`,
+    /\{stavDuplicity\(f\) !== null && f\.is_archived \? \(\s*<span[^>]*>\s*V archivu — o duplicitě rozhodnete po Obnovit\s*<\/span>\s*\) : stavDuplicity\(f\) !== null \? \(\s*<Link href=\{`\/\$\{rozsah\}\/finance\/faktury\/duplicity`\}[^>]*>\s*Rozhodnout o duplicitě/.test(Z.seznam))
 
   const d = Z.duplicity
   ok(`${ZDE('duplicity')}: pobočku odmítá prvním řádkem, ptá se brány a práva, načte a seskupí, formuláře volají rozhodnoutDuplicitu`,
@@ -456,6 +484,13 @@ const telo = (zdroj, jmeno) => {
     && /pristupKFakturam\(tenantId\)/.test(d) && /zkusPristup\(tenantId, 'faktury\.manage', rozsah\)/.test(d)
     && /fakturyKDuplicitam\(pristupFaktury\)/.test(d) && /seskupitDuplicity\(/.test(d)
     && (d.match(/action=\{rozhodnoutDuplicitu\}/g) ?? []).length === 2)
+  // Nález kontroly 7: porovnání dodavatele stojí na IČO firmy — prázdné nebo
+  // neplatné se musí říct i tady, ne jen v Návrzích sloučení.
+  ok(`${ZDE('duplicity')}: načte IČO firmy a ukáže upozorneniIcaFirmy (i když se IČO nenačte)`,
+    /pristupFaktury\.supabase\.from\('tenants'\)\.select\('ico'\)\.eq\('id', tenantId\)\.maybeSingle\(\)/.test(d)
+    && /: upozorneniIcaFirmy\(\(firmaDotaz\.data as \{ ico\?: string \| null \} \| null\)\?\.ico \?\? null\)/.test(d)
+    && /const upozorneniFirmy = firmaDotaz\.error\s*\? 'IČO firmy se nepodařilo načíst/.test(d)
+    && /\{upozorneniFirmy \? \(\s*<p role="status"[^>]*>\s*\{upozorneniFirmy\}/.test(d))
   ok(`${ZDE('duplicity')}: „Není duplicita" má povinný důvod (required, minLength 5, maxLength 500)`,
     /name="rozhodnuti" value="neni"[\s\S]{0,400}name="vysvetleni" required minLength=\{5\} maxLength=\{500\}/.test(d))
 }

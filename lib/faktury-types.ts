@@ -88,10 +88,14 @@ export const STAV_ODMITNUTO = 'Odmítnuto'
  *
  * Databáze drží rozhodnutí v souladu se starými sloupci (CHECK
  * faktury_duplicita_souhlasi: 'mozna'/'je' ⇒ příznak, 'neni' ⇒ bez
- * příznaku i předpony). Proto stačí filtr nad starými sloupci
- * (bezDuplicit, jenOtevreneKUhrade) — platí i před nasazením migrace.
- * Sloupec rozhodnutí se čte zvlášť jen tam, kde je třeba odlišit „je" od
- * „možná" (lib/faktury-duplicity-db.ts).
+ * příznaku i předpony; NOT VALID — hlídá každý nový zápis, dnešní řádky
+ * rozhodnutí ještě nemají). Když převod ze staré databáze přepíše příznak
+ * nebo předponu tak, že s rozhodnutím nesouhlasí, rozhodnutí se zapomene
+ * (spoušť app.faktury_duplicita_hlida). Proto stačí filtr nad starými
+ * sloupci (bezDuplicit, jenOtevreneKUhrade) — platí i před nasazením
+ * migrace. Sloupec rozhodnutí se čte zvlášť jen tam, kde je třeba odlišit
+ * „je" od „možná" (lib/faktury-duplicity-db.ts); kde se nenačte, nejde
+ * potvrzenou duplicitu od možné odlišit (doNakladuPrehledu).
  * ------------------------------------------------------------------ */
 
 export const PREDPONA_DUPLICITY = 'Duplicitní'

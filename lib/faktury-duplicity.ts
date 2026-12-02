@@ -9,7 +9,7 @@
  * „originál + kopie" vedle sebe a upozornění, čím se liší.
  */
 
-import { stavDuplicity, type CastkaOtevrenych, type Faktura, type RozhodnutiDuplicity, type RozpadOtevrenych } from './faktury-types.ts'
+import { stavDuplicity, type CastkaOtevrenych, type Faktura, type FakturaDuplicity, type RozhodnutiDuplicity, type RozpadOtevrenych } from './faktury-types.ts'
 import { menaNeboCzk } from './finance-naklady-kategorie.ts'
 
 export type ShodaDuplicity = 'soubor' | 'udaje'
@@ -152,6 +152,17 @@ export function vetaNavic(
   if (d.faktury.length > 0) casti.push(`možné duplicity ${castky(d.castky)} (${d.faktury.length})`)
   if (u.faktury.length > 0) casti.push(`upomínky ${castky(u.castky)} (${u.faktury.length})`)
   return casti.length > 0 ? `navíc ${casti.join(', ')}` : null
+}
+
+/**
+ * Počítá se faktura do měsíčních nákladů v Přehledech (podle duplicity)?
+ * Potvrzená duplicita („je") ne, možná ano. Když se rozhodnutí nepodařilo
+ * načíst, potvrzená vypadá jako možná (příznak mají obě) — pak se
+ * nepočítá žádná označená, ať se potvrzená kopie nezapočítá podruhé.
+ */
+export function doNakladuPrehledu(f: FakturaDuplicity, rozhodnutiNactena: boolean): boolean {
+  const stav = stavDuplicity(f)
+  return rozhodnutiNactena ? stav !== 'je' : stav === null
 }
 
 /** Součty po měnách jako text (CZK první, nikdy dohromady); prázdné = 0 Kč. */

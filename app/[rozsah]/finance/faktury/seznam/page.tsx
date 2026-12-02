@@ -478,7 +478,13 @@ export default async function FakturySeznam({
                                 {f.is_archived ? 'Obnovit' : 'Archivovat'}
                               </button>
                             </form>
-                            {stavDuplicity(f) !== null ? (
+                            {stavDuplicity(f) !== null && f.is_archived ? (
+                              // Možné duplicity ukazují jen nearchivované faktury — odkaz by
+                              // vedl na stránku, kde tahle není. Rozhoduje se až po Obnovit.
+                              <span className="ft-kebab-polozka" style={{ color: 'var(--muted)', cursor: 'default' }}>
+                                V archivu — o duplicitě rozhodnete po Obnovit
+                              </span>
+                            ) : stavDuplicity(f) !== null ? (
                               // Duplicita se nemaže ani neodmítá — rozhoduje se o ní (krok 7).
                               <Link href={`/${rozsah}/finance/faktury/duplicity`} className="ft-kebab-polozka">
                                 Rozhodnout o duplicitě

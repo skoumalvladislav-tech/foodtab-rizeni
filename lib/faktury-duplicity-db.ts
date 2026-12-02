@@ -147,7 +147,20 @@ export async function fakturyKDuplicitam(p: Otevrene): Promise<{
  * něj: označené se ukážou jako „možná", nic se nezapočítá navíc.
  */
 export async function doplnitRozhodnutiOznacenym<T extends Faktura>(p: Otevrene, faktury: T[]): Promise<T[]> {
+  return (await doplnitRozhodnutiOznacenymSeStavem(p, faktury)).faktury
+}
+
+/**
+ * Totéž a navíc, jestli se rozhodnutí podařilo načíst. Kde se „možná"
+ * počítá jinak než „je" (Přehledy nákladů), bez rozhodnutí nejde potvrzenou
+ * duplicitu od možné odlišit — obrazovka pak musí být opatrná a říct to.
+ */
+export async function doplnitRozhodnutiOznacenymSeStavem<T extends Faktura>(
+  p: Otevrene,
+  faktury: T[],
+): Promise<{ faktury: T[]; rozhodnutiNactena: boolean }> {
   const oznacene = faktury.filter((f) => f.is_duplicate === true).map((f) => f.id)
-  if (oznacene.length === 0) return faktury
-  return doplnitRozhodnuti(faktury, await rozhodnutiDuplicit(p, oznacene))
+  if (oznacene.length === 0) return { faktury, rozhodnutiNactena: true }
+  const mapa = await rozhodnutiDuplicit(p, oznacene)
+  return { faktury: doplnitRozhodnuti(faktury, mapa), rozhodnutiNactena: mapa !== null }
 }

@@ -11,6 +11,7 @@ import { formatCastku, formatDatum } from '@/lib/faktury-format'
 import type { Faktura } from '@/lib/faktury-types'
 import { seskupitDuplicity, type KopieDuplicity, type ShodaDuplicity, type SkupinaDuplicit } from '@/lib/faktury-duplicity'
 import { fakturyKDuplicitam } from '@/lib/faktury-duplicity-db'
+import { upozorneniIcaFirmy } from '@/lib/finance-kategorie-navrh'
 import Sdeleni from '@/app/sdeleni'
 import Nadpis from '../../../nadpis'
 import { rozhodnoutDuplicitu } from '../akce'
@@ -185,10 +186,19 @@ export default async function FakturyDuplicity({
     return <Sdeleni nadpis={h.nadpis}>{h.text}</Sdeleni>
   }
 
-  const nactene = await fakturyKDuplicitam(pristupFaktury)
+  const [nactene, firmaDotaz] = await Promise.all([
+    fakturyKDuplicitam(pristupFaktury),
+    // Na IČO firmy stojí porovnání dodavatele (vlastní IČO na dokladu se
+    // jako IČO dodavatele nebere) — prázdné nebo neplatné = upozornění.
+    pristupFaktury.supabase.from('tenants').select('ico').eq('id', tenantId).maybeSingle(),
+  ])
   if (!nactene) {
     return <Sdeleni nadpis="Možné duplicity se nepodařilo načíst">Zkuste to za chvíli znovu.</Sdeleni>
   }
+  if (firmaDotaz.error) console.error(firmaDotaz.error)
+  const upozorneniFirmy = firmaDotaz.error
+    ? 'IČO firmy se nepodařilo načíst — nevíme, jestli je v nastavení platné.'
+    : upozorneniIcaFirmy((firmaDotaz.data as { ico?: string | null } | null)?.ico ?? null)
   const skupiny = seskupitDuplicity(nactene.duplicity, nactene.kandidati, nactene.rozhodnuti)
   const cekaji = skupiny.filter((s) => s.kopie.some((k) => k.stav === 'mozna'))
   const rozhodnute = skupiny.filter((s) => s.kopie.every((k) => k.stav === 'je'))
@@ -214,6 +224,11 @@ export default async function FakturyDuplicity({
         {!smiRozhodovat ? (
           <p style={{ margin: 0, fontSize: '13px', color: 'var(--muted)' }}>
             Rozhodovat smí ten, kdo má právo „Zadávat, schvalovat a mazat faktury“ za celou firmu.
+          </p>
+        ) : null}
+        {upozorneniFirmy ? (
+          <p role="status" style={{ ...karta, margin: 0, fontSize: '13.5px', borderColor: 'var(--mosaz)' }}>
+            {upozorneniFirmy}
           </p>
         ) : null}
 
