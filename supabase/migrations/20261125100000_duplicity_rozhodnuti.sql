@@ -422,19 +422,27 @@ revoke all on function app.faktury_oznacit_duplicitu() from public, anon, authen
 -- Zbývá VEDLE téhle faktury aspoň jeden doklad téže skupiny, který jako
 -- duplicita potvrzený není? false = všechny ostatní jsou 'je' — kdyby
 -- zmizela i tahle (rozhodnutím 'je' nebo smazáním), závazek by nebyl
--- v žádném součtu, ani mezi „možnými". Faktura bez potvrzených duplicit
--- kolem sebe → true.
--- Skupina: doklady spojené odkazem na originál (oběma směry, i přes víc
--- kroků; odkaz faktury s rozhodnutím 'neni' nespojuje), a protože staré
--- řádky s předponou odkaz nemají, i doklady se stejným textem dodavatele,
--- číslem a částkou v téže měně (jiná částka = dobropis, jiný závazek).
+-- v žádném součtu, ani mezi „možnými". Faktura, ke které nic jiného
+-- nepatří → true (rozhoduje člověk, databáze druhý doklad nezná).
+-- Skupina: faktura, doklady se stejným textem dodavatele, číslem a částkou
+-- v téže měně (staré řádky s předponou odkaz nemají; jiná částka = dobropis,
+-- jiný závazek) a všechno, co je s nimi spojené odkazem na originál — oběma
+-- směry, i přes víc kroků; odkaz faktury s rozhodnutím 'neni' nespojuje.
 -- SECURITY DEFINER bez práv volajícího: volají ji jen funkce databáze.
 create function app.faktura_zbyva_doklad(p_tenant uuid, p_faktura uuid)
 returns boolean
 language sql stable security definer set search_path = ''
 as $$
   with recursive skupina (id) as (
-    select p_faktura
+    select d.id
+      from public.faktury f
+      join public.faktury d on d.tenant_id = p_tenant
+       and (d.id = f.id
+            or (d.dodavatel = f.dodavatel
+                and app.faktura_cislo_klic(d.cislo_faktury) = app.faktura_cislo_klic(f.cislo_faktury)
+                and d.castka_haleru = f.castka_haleru
+                and app.mena_nebo_czk(d.mena) = app.mena_nebo_czk(f.mena)))
+     where f.tenant_id = p_tenant and f.id = p_faktura
     union
     select d.id
       from skupina s
@@ -444,20 +452,11 @@ as $$
              and app.faktura_duplicita(f.duplicita_rozhodnuti, f.duplicita, f.stav) is not null)
             or (d.duplicita_original = f.id
                 and app.faktura_duplicita(d.duplicita_rozhodnuti, d.duplicita, d.stav) is not null))
-  ),
-  ostatni as (
-    select app.faktura_duplicita(d.duplicita_rozhodnuti, d.duplicita, d.stav) as dup
-      from public.faktury d
-      join public.faktury f on f.tenant_id = p_tenant and f.id = p_faktura
-     where d.tenant_id = p_tenant and d.id <> p_faktura
-       and (d.id in (select s.id from skupina s)
-            or (d.dodavatel = f.dodavatel
-                and app.faktura_cislo_klic(d.cislo_faktury) = app.faktura_cislo_klic(f.cislo_faktury)
-                and d.castka_haleru = f.castka_haleru
-                and app.mena_nebo_czk(d.mena) = app.mena_nebo_czk(f.mena)))
   )
-  select not exists (select 1 from ostatni o where o.dup = 'je')
-      or exists (select 1 from ostatni o where o.dup is distinct from 'je')
+  select coalesce(bool_or(app.faktura_duplicita(d.duplicita_rozhodnuti, d.duplicita, d.stav) is distinct from 'je'), true)
+    from skupina s
+    join public.faktury d on d.tenant_id = p_tenant and d.id = s.id
+   where d.id <> p_faktura
 $$;
 
 revoke all on function app.faktura_zbyva_doklad(uuid, uuid) from public, anon, authenticated, service_role;
@@ -627,6 +626,8 @@ create trigger trg_faktury_duplicita_mazani
 --         ostatní potvrzené, poslední se odmítne (app.faktura_zbyva_doklad)
 --         — v kterémkoli pořadí. Rozhodnutí o duplicitách jedné firmy jdou
 --         po jednom (zámek), ať dva lidé naráz nepotvrdí originál i kopii.
+--         ROZHODNOUT (otázka 231): poslední doklad i fakturu s platbou
+--         databáze odmítne; povolit = závazek nebo platba mimo součty.
 -- 'neni': důvod aspoň 5 znaků; příznak pryč. Řádek s předponou se vrátí
 --         do vnitřního stavu (app.faktura_vnitrni_stav):
 --           * nejde přečíst → 'Ke schválení';

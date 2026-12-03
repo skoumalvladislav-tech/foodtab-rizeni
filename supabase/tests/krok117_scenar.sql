@@ -892,12 +892,15 @@ select pg_temp.check('CHECK a cizí klíč: neplatná hodnota, odkaz sám na seb
 
 -- Soubory s vlastními otisky: dvojice spojuje JEN odkaz (dodavatel, číslo
 -- i částka se liší), staré řádky naopak JEN text (odkaz nemají).
-select repeat('a7', 32) as g1, repeat('b8', 32) as g2, repeat('c9', 32) as g3 \gset
+select repeat('a7', 32) as g1, repeat('b8', 32) as g2, repeat('c9', 32) as g3, repeat('d0', 32) as g4, repeat('e1', 32) as g5 \gset
 set role service_role;
 -- (1) a (2): originál má starou předponu (je sám „možná"), kopie odkaz na něj.
 select pg_temp.faktura(:'firma', 'K117 Zbývá Jedna', null, 'ZB-1', 5100, p_stav => 'Duplicitní - zkontrolovat (Ke kontrole úhrady)',
   p_cesta => :'firma' || '/' || :'g1' || '.pdf') as zo1 \gset
 select pg_temp.faktura(:'firma', 'K117 Zbývá Jedna kopie', null, 'ZB-1K', 5200, p_cesta => :'firma' || '/' || :'g1' || '.pdf') as zk1 \gset
+-- Třetí doklad se stejným souborem, o kterém člověk řekne „není" — jiný
+-- závazek, za originál ani kopii nezaskočí.
+select pg_temp.faktura(:'firma', 'K117 Zbývá Jedna jiná', null, 'ZB-1J', 5150, p_cesta => :'firma' || '/' || :'g1' || '.pdf') as zj1 \gset
 select pg_temp.faktura(:'firma', 'K117 Zbývá Dva', null, 'ZB-2', 5300, p_stav => 'Duplicitní - zkontrolovat (Ke kontrole úhrady)',
   p_cesta => :'firma' || '/' || :'g2' || '.pdf') as zo2 \gset
 select pg_temp.faktura(:'firma', 'K117 Zbývá Dva kopie', null, 'ZB-2K', 5400, p_cesta => :'firma' || '/' || :'g2' || '.pdf') as zk2 \gset
@@ -909,16 +912,24 @@ select pg_temp.faktura(:'firma', 'K117 Kroky druhý', null, 'KR-2', 6200, p_cest
 select pg_temp.faktura(:'firma', 'K117 Staré', null, 'ST-1', 7100, null, 'Duplicitní - zkontrolovat (Ke kontrole úhrady)') as so1 \gset
 select pg_temp.faktura(:'firma', 'K117 Staré', null, 'ST-1', 7100, null, 'Duplicitní - zkontrolovat (Neuhrazeno)') as so2 \gset
 select pg_temp.faktura(:'firma', 'K117 Staré', null, 'ST-1', -7100, null) as so3 \gset
--- (5) Starý řádek s předponou a jeho (neoznačený) originál.
-select pg_temp.faktura(:'firma', 'K117 Starý originál', null, 'SA-1', 7200, null) as sa1 \gset
+-- (5) Starý řádek s předponou a jeho originál sa1; ten má „není" k jinému
+-- dokladu sa0 (stejný soubor) — sa0 je jiný závazek, za sa1 nezaskočí.
+select pg_temp.faktura(:'firma', 'K117 Jiný závazek', null, 'SA-0', 7300, p_cesta => :'firma' || '/' || :'g5' || '.pdf') as sa0 \gset
+select pg_temp.faktura(:'firma', 'K117 Starý originál', null, 'SA-1', 7200, null, p_cesta => :'firma' || '/' || :'g5' || '.pdf') as sa1 \gset
 select pg_temp.faktura(:'firma', 'K117 Starý originál', null, 'SA-1', 7200, null, 'Duplicitní - zkontrolovat (Neuhrazeno)') as sa2 \gset
+-- (6) Starý řádek se stejnými údaji jako kopie mo2; ta má odkaz na mo1.
+select pg_temp.faktura(:'firma', 'K117 Most originál', null, 'MO-0', 8000, p_cesta => :'firma' || '/' || :'g4' || '.pdf') as mo1 \gset
+select pg_temp.faktura(:'firma', 'K117 Most', null, 'MO-1', 8100, p_cesta => :'firma' || '/' || :'g4' || '.pdf') as mo2 \gset
+select pg_temp.faktura(:'firma', 'K117 Most', null, 'MO-1', 8100, p_stav => 'Duplicitní - zkontrolovat (Neuhrazeno)') as mo3 \gset
 reset role;
 -- Staré řádky (před krokem 7) rozhodnutí ani odkaz nemají.
 update public.faktury set duplicita_rozhodnuti = null, duplicita_original = null, duplicita_shoda = null
- where id in (:'so1', :'so2', :'sa2');
+ where id in (:'so1', :'so2', :'sa2', :'mo3');
 set role authenticated;
 select set_config('test.user_id', :'spr', false);
 select pg_temp.rozhodni(:'firma', :'w2', 'neni', 'Jiná dodávka, přiložený cizí soubor') as r_w2n \gset
+select pg_temp.rozhodni(:'firma', :'zj1', 'neni', 'Jiná dodávka, přiložený cizí soubor') as r_zj1 \gset
+select pg_temp.rozhodni(:'firma', :'sa1', 'neni', 'Jiná dodávka, přiložený cizí soubor') as r_sa1 \gset
 reset role;
 select set_config('test.user_id', '', false);
 set role service_role;
@@ -930,7 +941,9 @@ select pg_temp.check('příprava: kopie souboru s odkazem na originál, w3 s odk
   and :'r_w2n' = 'ok:Ke kontrole úhrady' and pg_temp.dup(:'w2') = 'neni|false|' || :'w1' || '|soubor'
   and pg_temp.dup(:'w3') = 'mozna|true|' || :'w2' || '|udaje'
   and pg_temp.dup(:'so1') = '-|false|-|-' and pg_temp.dup(:'so2') like '-|%|-|-' and pg_temp.dup(:'sa2') like '-|%|-|-'
-  and pg_temp.dup(:'so3') = '-|false|-|-');
+  and pg_temp.dup(:'so3') = '-|false|-|-'
+  and :'r_zj1' = 'ok:Ke kontrole úhrady' and pg_temp.dup(:'zj1') = 'neni|false|' || :'zo1' || '|soubor'
+  and :'r_sa1' = 'ok:Ke kontrole úhrady' and pg_temp.dup(:'sa1') = 'neni|false|' || :'sa0' || '|soubor');
 
 set role authenticated;
 select set_config('test.user_id', :'spr', false);
@@ -944,6 +957,9 @@ select pg_temp.rozhodni(:'firma', :'zk2', 'je', 'Taky duplicita') as r_zk2 \gset
 select pg_temp.rozhodni(:'firma', :'w3', 'je', 'Kopie druhého dokladu') as r_w3 \gset
 select pg_temp.rozhodni(:'firma', :'w2', 'je', 'Přece jen kopie prvního') as r_w2 \gset
 select pg_temp.rozhodni(:'firma', :'w3', 'je', 'Doplněná poznámka') as r_w3b \gset
+-- (6) starý řádek → stejné údaje mo2 → odkaz mo1 (mo1 zůstává)
+select pg_temp.rozhodni(:'firma', :'mo2', 'je', 'Tentýž soubor') as r_mo2 \gset
+select pg_temp.rozhodni(:'firma', :'mo3', 'je', 'Stará kopie') as r_mo3 \gset
 -- (4) staré řádky bez odkazu
 select pg_temp.rozhodni(:'firma', :'so1', 'je', 'Dvakrát poslaný doklad') as r_so1 \gset
 select pg_temp.rozhodni(:'firma', :'so2', 'je', 'Taky duplicita') as r_so2 \gset
@@ -963,6 +979,9 @@ select pg_temp.check('zbývá doklad přes víc kroků (w3 → w2 → w1): „je
   :'r_w3' = 'ok:Ke kontrole úhrady' and :'r_w2' = 'ok:Ke kontrole úhrady' and :'r_w3b' = 'ok:Ke kontrole úhrady'
   and pg_temp.dup(:'w1') = '-|false|-|-' and pg_temp.dup(:'w2') = 'je|true|' || :'w1' || '|soubor'
   and pg_temp.dup(:'w3') = 'je|true|' || :'w2' || '|udaje');
+select pg_temp.check('starý řádek bez odkazu: zbývá originál jeho dvojníka, „je" projde — naměřeno: ' || :'r_mo2' || ' / ' || :'r_mo3',
+  :'r_mo2' = 'ok:Ke kontrole úhrady' and :'r_mo3' = 'ok:Duplicitní - zkontrolovat (Neuhrazeno)'
+  and pg_temp.dup(:'mo3') = 'je|true|-|-' and pg_temp.dup(:'mo1') = '-|false|-|-');
 select pg_temp.check('staré řádky bez odkazu (stejný dodavatel, číslo, částka): druhý „je" neprojde, dobropis se stejným číslem ho nezachrání — naměřeno: '
     || :'r_so1' || ' / ' || :'r_so2',
   :'r_so1' = 'ok:Duplicitní - zkontrolovat (Ke kontrole úhrady)' and :'r_so2' like 'chyba 23514:%jeden musí zůstat%');
