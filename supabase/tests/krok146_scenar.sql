@@ -188,6 +188,20 @@ select pg_temp.check('Jana se směnou na B za 3 dny: A (domovská) i B (zaskakuj
 select pg_temp.check('člověk z cizí firmy: nic',
   (select count(*) from public.vyplaceni_na_karte(:'firma', :'hana')) = 0);
 
+-- Vypnutý modul: formulář by se nabídl a výplata ho pak odmítla.
+reset role;
+update public.tenant_modules tm set valid_until = now() - interval '1 day'
+ where tm.tenant_id = :'firma'
+   and tm.module_key = (select p.module_key from public.permissions p where p.key = 'advances.manage');
+set role authenticated;
+select pg_temp.check('firma bez modulu se zálohami: majiteli se nenabídne nic',
+  (select count(*) from public.vyplaceni_na_karte(:'firma', :'jana')) = 0);
+reset role;
+update public.tenant_modules tm set valid_until = null
+ where tm.tenant_id = :'firma'
+   and tm.module_key = (select p.module_key from public.permissions p where p.key = 'advances.manage');
+set role authenticated;
+
 select set_config('test.user_id', :'u_reditel', false);
 select pg_temp.check('ředitel se všemi právy na zálohy, ale NE majitel: nic',
   (select count(*) from public.vyplaceni_na_karte(:'firma', :'jana')) = 0);
