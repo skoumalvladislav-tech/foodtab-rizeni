@@ -68,7 +68,10 @@ export function rozdilyOdOriginalu(kopie: Faktura, original: Faktura | null): st
   if (!original) return ['Originál se nenašel (smazaný, archivovaný nebo z jiného zápisu) — porovnejte s ostatními fakturami dodavatele.']
   const vety: string[] = []
   // Databáze nepustí „je" u posledního dokladu (app.faktura_zbyva_doklad).
-  if (stavDuplicity(original) === 'je') vety.push('Originál už je sám potvrzený jako duplicita — jeden z dokladů téhle faktury musí zůstat.')
+  if (stavDuplicity(original) === 'je') {
+    vety.push('Originál už je sám potvrzený jako duplicita — jeden z dokladů téhle faktury musí zůstat.'
+      + (original.is_archived ? ' Je v archivu, rozhodnout o něm jinak jde až po Obnovit.' : ''))
+  }
   if (menaNeboCzk(kopie.currency) !== menaNeboCzk(original.currency)) vety.push('Jiná měna.')
   else if (kopie.castka_haleru !== original.castka_haleru) {
     vety.push(cisloKlic(kopie.invoice_number) !== null && cisloKlic(kopie.invoice_number) === cisloKlic(original.invoice_number)
@@ -128,7 +131,14 @@ export function seskupitDuplicity(
       s = { klic: klicSkupiny, original, kopie: [] }
       skupiny.set(klicSkupiny, s)
     }
-    s.kopie.push({ faktura: f, stav, shoda: r?.shoda ?? null, vysvetleni: r?.vysvetleni ?? null, upozorneni: rozdilyOdOriginalu(f, original ? sRozhodnutim(original) : null) })
+    const upozorneni = rozdilyOdOriginalu(f, original ? sRozhodnutim(original) : null)
+    // Originál, o kterém člověk řekl „není duplicita": může to být jiná
+    // faktura se stejnými údaji — důvod musí být vidět, než kopii potvrdí.
+    const rOriginalu = original ? rozhodnuti?.get(original.id) : null
+    if (stav === 'mozna' && rOriginalu?.rozhodnuti === 'neni') {
+      upozorneni.push(`U originálu jste zvolili „Není duplicita"${rOriginalu.vysvetleni ? ` (${rOriginalu.vysvetleni})` : ''} — „Je duplicita" tady potvrďte, jen když je tohle jeho kopie.`)
+    }
+    s.kopie.push({ faktura: f, stav, shoda: r?.shoda ?? null, vysvetleni: r?.vysvetleni ?? null, upozorneni })
   }
 
   const cekaNaRozhodnuti = (s: SkupinaDuplicit) => s.kopie.some((k) => k.stav === 'mozna')

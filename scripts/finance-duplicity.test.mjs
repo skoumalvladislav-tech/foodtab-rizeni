@@ -523,6 +523,10 @@ const telo = (zdroj, jmeno) => {
     /nejde smazat — rozhodněte o ní v Možných duplicitách \(z archivu ji nejdřív obnovte\)/.test(MIGRACE)
     && /Rozhodněte o nich v Možných duplicitách \(ty v archivu nejdřív obnovte\)/.test(MIGRACE)
     && /const JE_DUPLICITA = '[^']*\(z archivu ji nejdřív obnovte\)\.'/.test(Z.akce))
+  // Třetí kolo kontroly: ostatní potvrzené doklady můžou být v archivu, kde
+  // tlačítka nemají.
+  ok('hláška „jeden musí zůstat" radí i u archivovaných dokladů: předtím obnovit',
+    /jeden musí zůstat, jinak by závazek zmizel ze součtů\. Nechte tenhle \(„Není duplicita"\), nebo u ostatních nejdřív zvolte „Přece jen není duplicita" \(z archivu je předtím obnovte\)\./.test(MIGRACE))
 
   const d = Z.duplicity
   ok(`${ZDE('duplicity')}: pobočku odmítá prvním řádkem, ptá se brány a práva, načte a seskupí, formuláře volají rozhodnoutDuplicitu`,
@@ -595,6 +599,55 @@ const roz = (id, r, original, shoda = 'udaje', vysvetleni = null) => [id, { id, 
     .find((s) => s.klic === 'oj')?.kopie.find((k) => k.faktura.id === 'kj')?.upozorneni.join(' ') ?? '(kopie chybí)'
   ok('kopie, jejíž originál je „je", to řekne; u „možná" originálu ne',
     /Originál už je sám potvrzený jako duplicita/.test(sJe('je')) && sJe('mozna') === '')
+  // Originál, u kterého člověk řekl „není": může to být jiná faktura.
+  const oNe = faktura({ id: 'on', cislo: 'F-8' })
+  const kNe = faktura({ id: 'kn', dup: true, cislo: 'F-8' })
+  const sNe = (rOrig, rKopie) => D.seskupitDuplicity([kNe], [oNe], new Map([roz('on', rOrig, null, null, 'Jiná dodávka'), roz('kn', rKopie, 'on')]))
+    .find((s) => s.klic === 'on')?.kopie[0]?.upozorneni.join(' ') ?? '(kopie chybí)'
+  ok('možná duplicita dokladu, u kterého je „není", ukáže to i s důvodem; potvrzená kopie ani originál bez rozhodnutí ne',
+    /zvolili „Není duplicita" \(Jiná dodávka\) — „Je duplicita" tady potvrďte, jen když je tohle jeho kopie/.test(sNe('neni', 'mozna'))
+    && sNe('neni', 'je') === '' && sNe(null, 'mozna') === '')
+  {
+    // Archivovaný originál není mezi duplicitami (ty jsou nearchivované),
+    // jeho rozhodnutí se musí načíst zvlášť. Skutečné fakturyKDuplicitam
+    // a seskupitDuplicity; podstrčený je jen dotaz pod nimi.
+    const js = (kod) => 'data:text/javascript;base64,' + Buffer.from(kod, 'utf8').toString('base64')
+    const radek = (id, archiv) => ({
+      id, supplier: 'Makro', invoice_number: 'AR-1', castka_haleru: 10000, currency: 'CZK', issue_date: '2026-11-01',
+      status: 'Neuhrazeno', is_duplicate: true, is_archived: archiv, created_at: '2026-11-01T10:00:00Z', received_at: '2026-11-01T10:00:00Z',
+    })
+    const zkus = async (archiv) => {
+      const p = { faktury: [radek('ao', archiv), radek('ak', false)], rozhodnuti: [
+        { id: 'ao', duplicita_rozhodnuti: 'je', duplicita_original: null }, { id: 'ak', duplicita_rozhodnuti: 'mozna', duplicita_original: 'ao' }] }
+      try {
+        const db = await nactiModul('lib/faktury-duplicity-db.ts', [
+          ['server-only', js('')],
+          ['./supabase/dotaz.ts', adresaModulu('lib/supabase/dotaz.ts', [['server-only', js('')]])],
+          ['./faktury-pristup.ts', js(`export function fakturyFirmy(p, sloupce) {
+            let radky = /duplicita_rozhodnuti/.test(sloupce) ? p.rozhodnuti : p.faktury
+            const d = {
+              eq: (s, h) => { if (s === 'archivovano') radky = radky.filter((r) => r.is_archived === h); return d },
+              in: (s, h) => { radky = radky.filter((r) => h.includes(s === 'id' ? r.id : r.invoice_number)); return d },
+              not: () => d, or: () => d, order: () => d, range: () => d,
+              then: (ok, ne) => Promise.resolve({ data: radky, error: null }).then(ok, ne),
+            }
+            return d
+          }`)],
+        ])
+        const n = await db.fakturyKDuplicitam(p)
+        return D.seskupitDuplicity(n.duplicity, n.kandidati, n.rozhodnuti)
+          .flatMap((s) => s.kopie).find((k) => k.faktura.id === 'ak')?.upozorneni.join(' ') ?? '(kopie chybí)'
+      } catch (e) {
+        return `výjimka ${e?.message ?? e}`
+      }
+    }
+    const vArchivu = await zkus(true)
+    const mimoArchiv = await zkus(false)
+    ok(`kopie, jejíž originál je „je" a v archivu, to řekne a poradí Obnovit — naměřeno: ${vArchivu}`,
+      /Originál už je sám potvrzený jako duplicita/.test(vArchivu) && /Je v archivu, rozhodnout o něm jinak jde až po Obnovit/.test(vArchivu))
+    ok(`… u nearchivovaného originálu o archivu nemluví — naměřeno: ${mimoArchiv}`,
+      /Originál už je sám potvrzený jako duplicita/.test(mimoArchiv) && !/archivu/.test(mimoArchiv))
+  }
   ok('nečitelné rozhodnutí z řádku → null hodnoty, ne výjimka',
     D.rozhodnutiZRadku({ id: 'x', duplicita_rozhodnuti: 'snad', duplicita_shoda: 'obsah' })?.rozhodnuti === null
     && D.rozhodnutiZRadku({ id: 'x', duplicita_rozhodnuti: 'snad', duplicita_shoda: 'obsah' })?.shoda === null

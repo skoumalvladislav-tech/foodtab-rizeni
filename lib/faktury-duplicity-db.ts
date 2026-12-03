@@ -87,7 +87,9 @@ export function doplnitRozhodnuti<T extends Faktura>(faktury: T[], mapa: Readonl
  * Faktury pro obrazovku Možné duplicity: nearchivované s příznakem nebo
  * starou předponou (možné i potvrzené) a k nim originály — podle odkazu
  * z rozhodnutí, u starých řádků bez odkazu faktury se stejným textem
- * dodavatele a číslem (podle staré spouště). `null` = nepodařilo se načíst.
+ * dodavatele a číslem (podle staré spouště). Rozhodnutí se čtou i k originálům
+ * (archivovaný originál mezi duplicitami není, ale může být potvrzený jako
+ * duplicita — obrazovka to musí říct). `null` = nepodařilo se načíst.
  */
 export async function fakturyKDuplicitam(p: Otevrene): Promise<{
   duplicity: Faktura[]
@@ -136,6 +138,11 @@ export async function fakturyKDuplicitam(p: Otevrene): Promise<{
         return null
       }
       for (const f of naFaktury(data as unknown as RadekFaktury[])) kandidati.set(f.id, f)
+    }
+    if (rozhodnuti) {
+      const znami = new Set(duplicity.map((f) => f.id))
+      const originaly = await rozhodnutiDuplicit(p, [...kandidati.keys()].filter((id) => !znami.has(id)))
+      for (const [id, r] of originaly ?? []) rozhodnuti.set(id, r)
     }
     return { duplicity, kandidati: [...kandidati.values()], rozhodnuti }
   } catch (e) {
