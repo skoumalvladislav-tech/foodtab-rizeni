@@ -51,6 +51,7 @@ export async function GET(request: NextRequest) {
     .select('id, tenant_id, platebni_ucet_id, externi_ucet')
     .eq('id', pripojeniId)
     .eq('stav', 'pripojuje_se')
+    .is('odpojeno_kdy', null)
     .maybeSingle()
 
   if (!pripojeni) {
@@ -69,6 +70,7 @@ export async function GET(request: NextRequest) {
       .from('integrace_pripojeni')
       .update({ stav: 'chyba', posledni_chyba: vysledek.duvod, posledni_test_kdy: new Date().toISOString(), posledni_test_ok: false })
       .eq('id', pripojeni.id)
+      .is('odpojeno_kdy', null)
     return cil({ chyba: vysledek.duvod })
   }
 
@@ -102,6 +104,7 @@ export async function GET(request: NextRequest) {
       .from('integrace_pripojeni')
       .update({ stav: 'chyba', posledni_chyba: chyba, posledni_test_kdy: ted, posledni_test_ok: false })
       .eq('id', pripojeni.id)
+      .is('odpojeno_kdy', null)
     return cil({ chyba })
   }
 

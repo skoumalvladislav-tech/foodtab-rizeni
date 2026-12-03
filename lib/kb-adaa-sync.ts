@@ -53,7 +53,7 @@ export async function synchronizovatKbPripojeni(pripojeniId: string): Promise<Vy
   if (ucet.prostredi && ucet.prostredi !== konf.prostredi) {
     // Opraví jen člověk (odpojit a připojit znovu) — „Vyžaduje pozornost", ať to úloha nezkouší potichu dokola.
     const duvod = `Připojení vzniklo v prostředí KB „${ucet.prostredi}", server je nastavený na „${konf.prostredi}" — odpojte ho a připojte znovu.`
-    await supabase.from('integrace_pripojeni').update({ stav: 'vyzaduje_pozornost', posledni_chyba: duvod, posledni_test_kdy: new Date().toISOString(), posledni_test_ok: false }).eq('id', pripojeniId)
+    await supabase.from('integrace_pripojeni').update({ stav: 'vyzaduje_pozornost', posledni_chyba: duvod, posledni_test_kdy: new Date().toISOString(), posledni_test_ok: false }).eq('id', pripojeniId).is('odpojeno_kdy', null)
     return { stav: 'chyba', duvod }
   }
 
@@ -94,7 +94,7 @@ export async function synchronizovatKbPripojeni(pripojeniId: string): Promise<Vy
    */
   const nahlasit = async (chyba: ChybaKb) => {
     const pokus = { posledni_chyba: chyba.duvod, posledni_test_kdy: new Date().toISOString(), posledni_test_ok: false }
-    await supabase.from('integrace_pripojeni').update(chyba.druh === 'pristup' || chyba.druh === 'zasah' ? { stav: 'vyzaduje_pozornost', ...pokus } : pokus).eq('id', pripojeniId)
+    await supabase.from('integrace_pripojeni').update(chyba.druh === 'pristup' || chyba.druh === 'zasah' ? { stav: 'vyzaduje_pozornost', ...pokus } : pokus).eq('id', pripojeniId).is('odpojeno_kdy', null)
     return dokoncit({ stav: 'chyba', duvod: chyba.duvod })
   }
 
@@ -136,14 +136,17 @@ export async function synchronizovatKbPripojeni(pripojeniId: string): Promise<Vy
 
     // Postup se zapisuje do čerstvě přečteného `externi_ucet` (obnova
     // souhlasu nebo výběr účtu mohly mezitím změnit jiná pole). Když se
-    // mezitím změnil vybraný účet, postup starého účtu se nezapíše.
-    const { data: cerstve } = await supabase.from('integrace_pripojeni').select('externi_ucet').eq('id', pripojeniId).maybeSingle()
+    // mezitím změnil vybraný účet, postup starého účtu se nezapíše;
+    // když někdo připojení mezitím odpojil, stahování skončí.
+    const { data: cerstve } = await supabase.from('integrace_pripojeni').select('externi_ucet').eq('id', pripojeniId).is('odpojeno_kdy', null).maybeSingle()
+    if (!cerstve) return { stav: 'chyba', druh: 'jina', duvod: 'Připojení někdo během stahování odpojil.' }
     const aktualni = (cerstve?.externi_ucet ?? {}) as ExterniUcetKb
     if (aktualni.account_id !== ucet.account_id) return { stav: 'chyba', druh: 'jina', duvod: 'Účet v Komerční bance se během stahování změnil — stáhne se při další synchronizaci.' }
     const { error: chybaPostupu } = await supabase
       .from('integrace_pripojeni')
       .update({ externi_ucet: { ...aktualni, stazeno_do: stazenoDo.toISOString() } satisfies ExterniUcetKb })
       .eq('id', pripojeniId)
+      .is('odpojeno_kdy', null)
     if (chybaPostupu) return { stav: 'chyba', druh: 'jina', duvod: 'Postup stahování se nepodařilo uložit.' }
     return null
   }
@@ -212,7 +215,7 @@ export async function synchronizovatKbPripojeni(pripojeniId: string): Promise<Vy
     posledni_test_kdy: ted,
     posledni_test_ok: true,
     posledni_chyba: poznamky.length > 0 ? poznamky.join(' ') : null,
-  }).eq('id', pripojeniId)
+  }).eq('id', pripojeniId).is('odpojeno_kdy', null)
 
   return dokoncit({ stav: 'ok', pocetNovychRadku: pocetNovych })
 }

@@ -484,7 +484,11 @@ function text(x: unknown): string | null {
  *   * obnoví stav jen tehdy, když ho zná právě jedno, živé připojení
  *     Salt Edge (bez času odpojení A ne ve stavu odpojeno); jinak nic;
  *   * spojení, které nezná nikdo, nepřiděluje nikomu — ani jedinému
- *     čekajícímu připojení firmy.
+ *     čekajícímu připojení firmy;
+ *   * chyba banky přepne na „chyba" jen připojení, které se teprve
+ *     připojuje. Fungující nechá běžet a jen zapíše důvod: úloha bere jen
+ *     „připojeno", po jediné přechodné chybě by se už nesynchronizovalo
+ *     (stejné pravidlo jako lib/integrace-saltedge-sync.ts).
  */
 export async function zpracovatCallbackSaltEdge(sluzba: KlientSluzby, data: CallbackSaltEdge | undefined): Promise<VysledekCallbacku> {
   const connectionId = text(data?.connection_id)
@@ -522,7 +526,7 @@ export async function zpracovatCallbackSaltEdge(sluzba: KlientSluzby, data: Call
   const ted = new Date().toISOString()
   const chybaBanky = text(data?.error_message) ?? text(data?.error_class)
   const zmena = chybaBanky
-    ? { stav: 'chyba', posledni_chyba: chybaBanky, posledni_test_kdy: ted, posledni_test_ok: false }
+    ? { ...(r.stav === 'pripojuje_se' ? { stav: 'chyba' } : {}), posledni_chyba: chybaBanky, posledni_test_kdy: ted, posledni_test_ok: false }
     : data?.stage === 'finish'
       ? { stav: 'pripojeno', posledni_chyba: null, posledni_test_kdy: ted, posledni_test_ok: true }
       : null

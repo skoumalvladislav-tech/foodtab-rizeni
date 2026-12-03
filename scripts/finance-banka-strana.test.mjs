@@ -186,19 +186,31 @@ await okAsync('webhook: spojení hledá napříč poskytovateli i stavy — jen 
     namereno: f,
   }
 })
-await okAsync('webhook: známé živé připojení Salt Edge obnoví — konec = připojeno, chyba = chyba, jen ten řádek té firmy, bankovní stranu nemění', async () => {
+await okAsync('webhook: známé živé připojení Salt Edge obnoví — konec = připojeno, jen ten řádek té firmy, bankovní stranu nemění', async () => {
   const zive = { ...firmaOdpojena, stav: 'chyba', odpojeno_kdy: null }
   const s = falesnaSluzba([zive, baryCeka])
   const v = await zpracovatCallbackSaltEdge(s, { connection_id: 'SE-FIRMA', customer_id: FIRMA, stage: 'finish', consent_id: 'JINY' })
   const z = s.zapisy[0]
-  const s2 = falesnaSluzba([{ ...zive, stav: 'pripojeno' }])
-  const v2 = await zpracovatCallbackSaltEdge(s2, { connection_id: 'SE-FIRMA', customer_id: FIRMA, error_class: 'InvalidCredentials' })
   return {
     ok: v.zpracovano === true && s.zapisy.length === 1 && z.zmena.stav === 'pripojeno' && !('externi_ucet' in z.zmena)
       && JSON.stringify(z.filtry) === JSON.stringify([['eq', 'id', C_FIRMA], ['eq', 'tenant_id', FIRMA], ['is', 'odpojeno_kdy', null]])
-      && baryNedotcena(s)
-      && v2.zpracovano === true && s2.tabulka[0].stav === 'chyba' && s2.tabulka[0].posledni_chyba === 'InvalidCredentials',
-    namereno: `${JSON.stringify(z?.zmena ?? null)} / ${s2.tabulka[0].stav}`,
+      && baryNedotcena(s),
+    namereno: JSON.stringify(z?.zmena ?? null),
+  }
+})
+await okAsync('webhook: chyba banky nechá fungující připojení Salt Edge „připojeno" (dál se stahuje) a zapíše jen důvod; připojující se skončí chybou — kontrola 3. 12., nález 4', async () => {
+  const po = async (stav) => {
+    const s = falesnaSluzba([{ ...firmaOdpojena, stav, odpojeno_kdy: null }])
+    const v = await zpracovatCallbackSaltEdge(s, { connection_id: 'SE-FIRMA', customer_id: FIRMA, error_class: 'InvalidCredentials' })
+    return { v, r: s.tabulka[0] }
+  }
+  const ziva = await po('pripojeno')
+  const pozornost = await po('vyzaduje_pozornost')
+  const ceka = await po('pripojuje_se')
+  return {
+    ok: [ziva, pozornost, ceka].every((x) => x.v.zpracovano === true && x.r.posledni_chyba === 'InvalidCredentials' && x.r.posledni_test_ok === false)
+      && ziva.r.stav === 'pripojeno' && pozornost.r.stav === 'vyzaduje_pozornost' && ceka.r.stav === 'chyba',
+    namereno: [ziva, pozornost, ceka].map((x) => x.r.stav).join(' / '),
   }
 })
 await okAsync('webhook: připojení odpojené časem (stav chyba, odpojeno_kdy vyplněné) neobnoví a nic nezapíše', async () => {
@@ -310,6 +322,11 @@ await okAsync('souhlas: návrat z banky, který by vybral bankovní účet nebo 
     namereno: [v, v2, v3, v4, v5].map((x) => x.stav).join(' / '),
   }
 })
+await okAsync('souhlas: návrat z banky, který by změnil bankovní účet, neuloží ani nový přístup k bance — kontrola 3. 12., nález 12', async () => {
+  const s = falesnaSluzba([kbCeka])
+  const v = await zapsatSouhlasBanky(pravo(), s, C_BARA, BARA, 'p1', { ...zapisKb({ pokus: 'p1', account_id: 'FIRMA' }), tajemstvi: TAJ })
+  return { ok: v.stav === 'chyba' && s.volani.length === 0 && s.zapisy.length === 0, namereno: `volání služby ${s.volani.length}, zápisů ${s.zapisy.length}` }
+})
 await okAsync('souhlas: obnova se stejným účtem a spojením projde (klíče beze změny, i s mezerami)', async () => {
   const s = falesnaSluzba([{ ...kbCeka, stav: 'pripojeno', externi_ucet: { account_id: 'A', souhlas_dal: 'x', pokus: 'p2', zahajil: BARA } }])
   const v = await zapsatSouhlasBanky(pravo(), s, C_BARA, BARA, 'p2', { ...zapisKb({ account_id: ' A ', pokus: 'p2', ucty: [{ account_id: 'A' }] }), stav: 'pripojeno', posledniChyba: null })
@@ -379,6 +396,11 @@ await okAsync('pokus: služba zapíše pokus a kdo ho zahájil (vždy přihláš
     namereno: JSON.stringify(s.tabulka[0].externi_ucet),
   }
 })
+await okAsync('pokus: obnova (bez „znovu") nechá fungující připojení „připojeno" i s jeho poznámkou — kontrola 3. 12., nález 12', async () => {
+  const s = falesnaSluzba([{ ...ebPrazdne, stav: 'pripojeno', posledni_chyba: 'poznámka' }])
+  const v = await zahajitPokusBanky(pravo(), s, C_BARA, BARA, { provoz: { pokus: 'p9' } })
+  return { ok: v.stav === 'ok' && s.tabulka[0].stav === 'pripojeno' && s.tabulka[0].posledni_chyba === 'poznámka' && s.tabulka[0].externi_ucet.pokus === 'p9', namereno: s.tabulka[0].stav }
+})
 await okAsync('pokus: zahájení s klíčem účtu nebo souhlasu (zahajil, souhlas_dal, ucty, account_id, cislo_uctu) nebo bez pokusu neuloží nic', async () => {
   const pokusy = [
     { pokus: 'p', zahajil: MAJ }, { pokus: 'p', souhlas_dal: MAJ }, { pokus: 'p', ucty: [] },
@@ -414,6 +436,12 @@ await okAsync('registrace: přístup z registrace KB uloží služba jen zahajit
       && v2.stav === 'chyba' && v3.stav === 'chyba' && s2.volani.length + s3.volani.length === 0,
     namereno: `${v.stav} / ${v2.stav} / ${v3.stav}`,
   }
+})
+await okAsync('registrace: zahajiteli, kterému mezitím zmizelo právo k připojení, služba přístup neuloží — kontrola 3. 12., nález 12', async () => {
+  const bez = falesnyPrihlaseny({ integrace_overit_spravu: { data: null, error: { code: '42501', message: 'x' } } })
+  const s = falesnaSluzba([kbCeka])
+  const v = await ulozitTajemstviPokusu(bez, s, C_BARA, BARA, 'p1', TAJ)
+  return { ok: v.stav === 'chyba' && s.volani.length === 0 && s.cteni.length === 0, namereno: `${v.stav}, volání služby ${s.volani.length}` }
 })
 
 // ---------------------------------------------------------------------
@@ -552,7 +580,7 @@ const funkce = (jmeno) => akce.match(new RegExp(`export async function ${jmeno}[
   const iInsert = fio.indexOf(".from('integrace_pripojeni')\n    .insert({")
   const telo = fio.slice(iInsert, fio.indexOf('.select(', iInsert))
   const iDokonceni = fio.indexOf('const dokonceni = await dokoncitPripojeniFio(supabase, sluzbaBanky(), pripojeni.id as string, prihlaseni.user.id, {')
-  const iChyba = fio.search(/if \(dokonceni\.stav === 'chyba'\) \{[\s\S]*?\.update\(\{ stav: 'odpojeno', odpojeno_kdy: [^}]*\}\)[\s\S]*?redirect\([^\n]*dokonceni\.duvod/)
+  const iChyba = fio.search(/if \(dokonceni\.stav === 'chyba'\) \{\s*await odpojitRozdelane\(supabase, tenantId, pripojeni\.id as string, dokonceni\.duvod\)\s*redirect\([^\n]*dokonceni\.duvod/)
   const iZustatek = fio.indexOf("from('bankovni_zustatky')")
   ok('stránka Banka, Fio: připojení založí čekající s prázdnou bankovní stranou, číslo účtu a token zapíše služba; nedokončené odpojí dřív, než se zapíše zůstatek — kolo 4, nález 0',
     iInsert > 0 && /stav: 'pripojuje_se',/.test(telo) && /externi_ucet: \{\},/.test(telo) && !/cislo_uctu|kod_banky|mena:/.test(telo)
@@ -562,7 +590,7 @@ const funkce = (jmeno) => akce.match(new RegExp(`export async function ${jmeno}[
 {
   const eb = funkce('zahajitPripojeniEnableBanking')
   const iPokus = eb.indexOf('? await zahajitPokusBanky(supabase, sluzbaBanky(), pripojeni.id as string, prihlaseni.user.id, { provoz: { pokus, pokus_kdy: new Date().toISOString() } })')
-  const iChyba = eb.search(/if \(zahajeni\.stav === 'chyba'\) \{[\s\S]*?redirect\(/)
+  const iChyba = eb.search(/if \(zahajeni\.stav === 'chyba'\) \{[^{}]*\{[^{}]*\}[^{}]*\n    redirect\([^\n]*zahajeni\.duvod/)
   const iBanka = eb.indexOf("await enableBankingProvider.zahajitPripojeni!(navratovaAdresa, aspspNazev, vytvoritStavKb(pripojeni.id as string, rozsah, 'enablebanking', pokus))")
   ok('stránka Banka, Enable Banking: pokus a zahajitele zapíše služba dřív, než se jde do banky; id a pokus nese podepsaný state, ne adresa — kolo 4, nález 1',
     iPokus > 0 && iChyba > iPokus && iBanka > iChyba && !/pripojeni=/.test(eb),
@@ -572,13 +600,14 @@ const funkce = (jmeno) => akce.match(new RegExp(`export async function ${jmeno}[
   const kb = funkce('zahajitPripojeniKb')
   const obnova = funkce('obnovitSouhlasKb')
   const iPokus = kb.indexOf('const zahajeni = await zahajitPokusBanky(supabase, sluzbaBanky(), pripojeni.id, prihlaseni.user.id, {')
-  const iChyba = kb.search(/if \(zahajeni\.stav === 'chyba'\) \{[\s\S]*?redirect\(/)
+  const iChyba = kb.search(/if \(zahajeni\.stav === 'chyba'\) \{[^{}]*\{[^{}]*\}[^{}]*\n    redirect\([^\n]*zahajeni\.duvod/)
+  const iObnovaChyba = obnova.indexOf("if (zahajeni.stav === 'chyba') redirect(cestaBanky(rozsah, { chyba: zahajeni.duvod }))")
   const iBanka = kb.indexOf("redirect(adresaRegistrace(konf, { klicSifrovani, navratUri, state: vytvoritStavKb(pripojeni.id as string, rozsah, 'registrace', pokus) }))")
   const iObnovaPokus = obnova.indexOf('const zahajeni = await zahajitPokusBanky(supabase, sluzbaBanky(), pripojeni.id as string, prihlaseni.user.id, {')
   const iObnovaBanka = obnova.indexOf("state: vytvoritStavKb(pripojeni.id as string, rozsah, 'souhlas', pokus)")
   ok('stránka Banka, KB: pokus, zahajitele a klíč registrace zapíše služba, i u obnovy souhlasu; přímo do připojení klíče nepíše — kolo 4, nález 1',
     iPokus > 0 && /tajemstvi: \{ sifra, otisk \}/.test(kb) && iChyba > iPokus && iBanka > iChyba
-    && iObnovaPokus > 0 && iObnovaBanka > iObnovaPokus && !/\.update\(\{[^}]*externi_ucet/.test(kb),
+    && iObnovaPokus > 0 && iObnovaChyba > iObnovaPokus && iObnovaBanka > iObnovaChyba && !/\.update\(\{[^}]*externi_ucet/.test(kb),
     `pokus ${iPokus}, chyba ${iChyba}, banka ${iBanka}; obnova ${iObnovaPokus}/${iObnovaBanka}`)
 }
 {

@@ -75,9 +75,9 @@ export async function GET(request: NextRequest) {
   // nic nezapisuje (připojení dál běží na starém souhlasu), jinak jen hlásí.
   const nahlasit = async (duvod: string) => {
     if (pripojeni.stav === 'pripojuje_se') {
-      await supabase.from('integrace_pripojeni').update({ stav: 'chyba', posledni_chyba: duvod }).eq('id', pripojeni.id)
+      await supabase.from('integrace_pripojeni').update({ stav: 'chyba', posledni_chyba: duvod }).eq('id', pripojeni.id).is('odpojeno_kdy', null)
     } else if (pripojeni.stav !== 'pripojeno') {
-      await supabase.from('integrace_pripojeni').update({ posledni_chyba: duvod }).eq('id', pripojeni.id)
+      await supabase.from('integrace_pripojeni').update({ posledni_chyba: duvod }).eq('id', pripojeni.id).is('odpojeno_kdy', null)
     }
     return cil({ chyba: duvod })
   }

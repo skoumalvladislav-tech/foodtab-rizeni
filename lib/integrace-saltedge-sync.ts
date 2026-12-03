@@ -90,7 +90,7 @@ export async function synchronizovatSaltEdgePripojeni(integracePripojeniId: stri
       // „vyzaduje_pozornost" — a protože výběr pro úlohu bere jen
       // „pripojeno", po jediné přechodné chybě API se už nikdy znovu
       // nesynchronizovalo (nález 11. 10. 2026). Další běh to zkusí sám.
-      await supabase.from('integrace_pripojeni').update({ posledni_chyba: vysledekStranky.duvod }).eq('id', integracePripojeniId)
+      await supabase.from('integrace_pripojeni').update({ posledni_chyba: vysledekStranky.duvod }).eq('id', integracePripojeniId).is('odpojeno_kdy', null)
       return dokoncit({ stav: 'chyba', duvod: vysledekStranky.duvod })
     }
 
@@ -141,7 +141,7 @@ export async function synchronizovatSaltEdgePripojeni(integracePripojeniId: stri
     posledni_sync_kdy: new Date().toISOString(),
     posledni_sync_pocet_radku: pocetCelkem,
     posledni_chyba: poznamkaZustatku,
-  }).eq('id', integracePripojeniId)
+  }).eq('id', integracePripojeniId).is('odpojeno_kdy', null)
 
   return dokoncit({ stav: 'ok', pocetNovychRadku: pocetCelkem })
 }

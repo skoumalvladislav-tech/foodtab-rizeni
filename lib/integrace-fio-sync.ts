@@ -98,7 +98,7 @@ export async function synchronizovatFioPripojeni(integracePripojeniId: string): 
     .maybeSingle()
 
   if (!tajemstvi) {
-    await supabase.from('integrace_pripojeni').update({ stav: 'chyba', posledni_chyba: 'Chybí uložený token.' }).eq('id', integracePripojeniId)
+    await supabase.from('integrace_pripojeni').update({ stav: 'chyba', posledni_chyba: 'Chybí uložený token.' }).eq('id', integracePripojeniId).is('odpojeno_kdy', null)
     return dokoncit({ stav: 'chyba', duvod: 'Chybí uložený token.' })
   }
 
@@ -106,14 +106,14 @@ export async function synchronizovatFioPripojeni(integracePripojeniId: string): 
   try {
     token = rozsifrovat(tajemstvi.sifra).token
   } catch {
-    await supabase.from('integrace_pripojeni').update({ stav: 'chyba', posledni_chyba: 'Uložený token se nepodařilo rozšifrovat.' }).eq('id', integracePripojeniId)
+    await supabase.from('integrace_pripojeni').update({ stav: 'chyba', posledni_chyba: 'Uložený token se nepodařilo rozšifrovat.' }).eq('id', integracePripojeniId).is('odpojeno_kdy', null)
     return dokoncit({ stav: 'chyba', duvod: 'Uložený token se nepodařilo rozšifrovat.' })
   }
 
   const vysledekFio = await nactiPosledniPohybyFio(token)
 
   if (vysledekFio.stav === 'chyba') {
-    await supabase.from('integrace_pripojeni').update({ stav: 'vyzaduje_pozornost', posledni_chyba: vysledekFio.duvod }).eq('id', integracePripojeniId)
+    await supabase.from('integrace_pripojeni').update({ stav: 'vyzaduje_pozornost', posledni_chyba: vysledekFio.duvod }).eq('id', integracePripojeniId).is('odpojeno_kdy', null)
     return dokoncit({ stav: 'chyba', duvod: vysledekFio.duvod })
   }
 
@@ -146,7 +146,7 @@ export async function synchronizovatFioPripojeni(integracePripojeniId: string): 
     posledni_sync_kdy: new Date().toISOString(),
     posledni_sync_pocet_radku: pocetNovych,
     posledni_chyba: null,
-  }).eq('id', integracePripojeniId)
+  }).eq('id', integracePripojeniId).is('odpojeno_kdy', null)
 
   return dokoncit({ stav: 'ok', pocetNovychRadku: pocetNovych })
 }

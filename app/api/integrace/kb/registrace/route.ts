@@ -125,7 +125,7 @@ export async function GET(request: NextRequest) {
   const cil = (parametry: Record<string, string>) =>
     NextResponse.redirect(new URL(rozsah ? `/${rozsah}/finance/integrace/banka?${new URLSearchParams(parametry)}` : '/', request.url))
   const oznacitChybu = async (duvod: string) => {
-    await supabase.from('integrace_pripojeni').update({ stav: 'chyba', posledni_chyba: duvod }).eq('id', pripojeni.id)
+    await supabase.from('integrace_pripojeni').update({ stav: 'chyba', posledni_chyba: duvod }).eq('id', pripojeni.id).is('odpojeno_kdy', null)
     return cil({ chyba: duvod })
   }
 
@@ -152,7 +152,7 @@ export async function GET(request: NextRequest) {
   if (ulozeni.stav === 'chyba') return oznacitChybu('Registraci u KB se nepodařilo uložit — začněte připojení znovu.')
 
   const navratUri = ucet.navrat_uri ?? `${new URL(request.url).origin}/api/integrace/kb/vratit`
-  await supabase.from('integrace_pripojeni').update({ externi_ucet: { ...ucet, client_id: registrace.clientId, navrat_uri: navratUri } satisfies ExterniUcetKb }).eq('id', pripojeni.id)
+  await supabase.from('integrace_pripojeni').update({ externi_ucet: { ...ucet, client_id: registrace.clientId, navrat_uri: navratUri } satisfies ExterniUcetKb }).eq('id', pripojeni.id).is('odpojeno_kdy', null)
 
   return NextResponse.redirect(adresaAutorizace(konf, { clientId: registrace.clientId, navratUri, state: vytvoritStavKb(pripojeni.id, rozsah, 'souhlas', ucet.pokus) }))
 }

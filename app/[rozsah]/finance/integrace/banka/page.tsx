@@ -10,6 +10,7 @@ import { jeNakonfigurovano as enableBankingNakonfigurovano, nactiBanky } from '@
 import { jeNakonfigurovano as saltEdgeNakonfigurovano, nactiBankyCz, nactiUctySaltEdge } from '@/lib/integrace-saltedge'
 import { konfiguraceKb, type ExterniUcetKb } from '@/lib/kb-adaa'
 import { posunoutDen } from '@/lib/pokladna-cas'
+import { volbaUctu, type VolbaUctu } from '@/lib/finance-ucty-pobocek'
 import Sdeleni from '@/app/sdeleni'
 import Nadpis from '../../../nadpis'
 import Navigace from '../../navigace'
@@ -101,7 +102,7 @@ type Pripojeni = {
   interval_synchronizace_minut: number | null
   externi_ucet: (ExterniUcetKb & { connection_id?: string }) | null
 }
-type Ucet = { id: string; nazev: string }
+type Ucet = { id: string; nazev: string; branch_id: string | null }
 type Zustatek = { platebni_ucet_id: string; typ: string; castka_haleru: number; platny_k: string }
 
 export default async function FinanceIntegraceBanka({
@@ -132,7 +133,7 @@ export default async function FinanceIntegraceBanka({
   const smiPsat = canSee(pristup.ctx, 'integrace.manage')
   const supabase = await getServerSupabase()
 
-  const [pripojeniRes, uctyRes] = await Promise.all([
+  const [pripojeniRes, uctyRes, pobockyRes] = await Promise.all([
     supabase
       .from('integrace_pripojeni')
       .select('id, nazev, poskytovatel, stav, posledni_sync_kdy, posledni_sync_pocet_radku, posledni_chyba, platebni_ucet_id, interval_synchronizace_minut, externi_ucet')
@@ -140,13 +141,18 @@ export default async function FinanceIntegraceBanka({
       .eq('oblast', 'banka')
       .is('odpojeno_kdy', null)
       .order('nazev'),
-    supabase.from('platebni_ucty').select('id, nazev').eq('tenant_id', tenantId).eq('aktivni', true).order('nazev'),
+    supabase.from('platebni_ucty').select('id, nazev, branch_id').eq('tenant_id', tenantId).eq('aktivni', true).order('nazev'),
+    supabase.from('branches').select('id, name, active').eq('tenant_id', tenantId).is('deleted_at', null),
   ])
 
   const pripojeni = (pripojeniRes.data ?? []) as Pripojeni[]
   const ucty = (uctyRes.data ?? []) as Ucet[]
   const propojeneUctyId = new Set(pripojeni.map((p) => p.platebni_ucet_id).filter(Boolean))
-  const volneUcty = ucty.filter((u) => !propojeneUctyId.has(u.id))
+  // U každého účtu i pobočka: banka připojená k účtu pobočky dá její platby
+  // schvalovat tomu, kdo schvaluje na té pobočce (lib/finance-ucty-pobocek.ts).
+  const pobocky = (pobockyRes.data ?? []) as { id: string; name: string; active: boolean }[]
+  const volbaPodleId = new Map<string, VolbaUctu>(ucty.map((u) => [u.id, volbaUctu(u, pobocky)]))
+  const volneUcty = ucty.filter((u) => !propojeneUctyId.has(u.id)).map((u) => volbaUctu(u, pobocky))
 
   let zustatky: Zustatek[] = []
   if (pripojeni.length > 0) {
@@ -163,7 +169,7 @@ export default async function FinanceIntegraceBanka({
     return zustatky.find((z) => z.platebni_ucet_id === ucetId && z.typ === typ) ?? null
   }
 
-  const nazevUctu = (id: string | null) => ucty.find((u) => u.id === id)?.nazev ?? '—'
+  const nazevUctu = (id: string | null) => (id ? volbaPodleId.get(id)?.popis : undefined) ?? '—'
 
   /*
     Seznam bank se natáhne jen když je appka nakonfigurovaná — appka ho
@@ -276,6 +282,7 @@ export default async function FinanceIntegraceBanka({
                       rozsah={rozsah}
                       pripojeni={p}
                       nazevPlatebnihoUctu={nazevUctu(p.platebni_ucet_id)}
+                      volbaPlatebnihoUctu={(p.platebni_ucet_id ? volbaPodleId.get(p.platebni_ucet_id)?.hodnota : undefined) ?? null}
                       smiPsat={smiPsat}
                       prostrediServeru={konfKb?.prostredi ?? null}
                       dnesIso={dnesIso}
@@ -347,7 +354,7 @@ export default async function FinanceIntegraceBanka({
                 <label>
                   <span style={popisek}>Platební účet *</span>
                   <select name="platebni_ucet_id" required style={pole}>
-                    {volneUcty.map((u) => <option key={u.id} value={u.id}>{u.nazev}</option>)}
+                    {volneUcty.map((u) => <option key={u.hodnota} value={u.hodnota}>{u.popis}</option>)}
                   </select>
                 </label>
                 <label>
@@ -417,8 +424,8 @@ export default async function FinanceIntegraceBanka({
                         <span style={popisek}>Platební účet *</span>
                         <select name="platebni_ucet_id" required style={pole}>
                           {volneUcty.map((u) => (
-                            <option key={u.id} value={u.id}>
-                              {u.nazev}
+                            <option key={u.hodnota} value={u.hodnota}>
+                              {u.popis}
                             </option>
                           ))}
                         </select>
@@ -484,8 +491,8 @@ export default async function FinanceIntegraceBanka({
                         <span style={popisek}>Platební účet *</span>
                         <select name="platebni_ucet_id" required style={pole}>
                           {volneUcty.map((u) => (
-                            <option key={u.id} value={u.id}>
-                              {u.nazev}
+                            <option key={u.hodnota} value={u.hodnota}>
+                              {u.popis}
                             </option>
                           ))}
                         </select>

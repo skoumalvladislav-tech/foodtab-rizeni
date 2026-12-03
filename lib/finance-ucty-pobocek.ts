@@ -172,6 +172,56 @@ export function popisUctuPlatby(
   return { ucet: nazev, kam: pobocka.active ? pobocka.name : `${pobocka.name} (vypnutá)` }
 }
 
+/**
+ * Volba platebního účtu u připojení banky (Finance → Integrace → Banka).
+ * Popis říká i pobočku: dva účty se smí jmenovat stejně nebo podobně
+ * a platby účtu pobočky schvaluje, kdo schvaluje na té pobočce — banka
+ * připojená k nesprávnému účtu mu dá schvalovat platby firmy (Fáze 0,
+ * krok 4, otázka 167). Hodnota nese i pobočku, kterou člověk viděl:
+ * účet, který se mezitím přesunul jinam, server nepřipojí
+ * (`ucetZustalNaPobocce`).
+ */
+export type VolbaUctu = { hodnota: string; popis: string }
+
+export function volbaUctu(
+  ucet: { id: string; nazev: string; branch_id: string | null },
+  pobocky: readonly Pobocka[],
+): VolbaUctu {
+  const { ucet: nazev, kam } = popisUctuPlatby(ucet, pobocky)
+  return { hodnota: `${ucet.id}::${ucet.branch_id ?? FIREMNI_VOLBA}`, popis: `${nazev} — ${kam}` }
+}
+
+export type VybranyUcet = { ucetId: string; pobocka: string | null }
+
+/** Účet a pobočka z hodnoty volby; hodnota bez pobočky (nebo rozbitá) = nic nevybráno. */
+export function ucetZVolby(hodnota: unknown): VybranyUcet | null {
+  const casti = String(hodnota ?? '').split('::')
+  if (casti.length !== 2 || !casti[0] || !casti[1]) return null
+  return { ucetId: casti[0], pobocka: casti[1] === FIREMNI_VOLBA ? null : casti[1] }
+}
+
+export const UCET_SE_PRESUNUL = 'Platební účet mezitím někdo přesunul na jinou pobočku (nebo na celou firmu), takže se banka nepřipojila. Zkontrolujte, kam účet patří, a vyberte ho znovu.'
+
+/**
+ * Patří účet pořád tam, kde ho člověk při výběru viděl? Ptá se až PO
+ * založení připojení: od té chvíle účet přesune jen ten, kdo smí udělovat
+ * schvalování (migrace 20261122100000, 14a). Chyba dotazu = ne.
+ */
+export async function ucetZustalNaPobocce(klient: KlientUctu, tenantId: string, vybrany: VybranyUcet): Promise<boolean> {
+  try {
+    const { data, error } = await klient
+      .from('platebni_ucty')
+      .select('branch_id')
+      .eq('id', vybrany.ucetId)
+      .eq('tenant_id', tenantId)
+      .maybeSingle()
+    if (error || !data) return false
+    return ((data as { branch_id: string | null }).branch_id ?? null) === vybrany.pobocka
+  } catch {
+    return false
+  }
+}
+
 export type UcetMimoPobocky = { id: string; nazev: string; duvod: 'vypnuta' | 'mimo_seznam'; pobocka: string | null }
 
 /**
