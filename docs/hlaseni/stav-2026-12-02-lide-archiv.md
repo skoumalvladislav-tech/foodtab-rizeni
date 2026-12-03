@@ -41,6 +41,7 @@
 | Scénář `krok145`, testy `prava-osob` (oddíly 10–11) a `lide-archiv` | `4586343`, `a049f9c`, `3ef9fe3` | — |
 | Otázka 321 | `39b940f`, `830f777` | — |
 | Hlášení a snímky | `df55e24` | — |
+| Opravy dvou cizích scénářů, které shodily CI (3. 12.): `krok140` a `krok9` | `88afad0`, `a88e79f`, `d9f9beb` | — |
 
 Větev `zamestnanci-archiv` je přeskládaná na `main` po PR #197
 (`ca35ef8`).
@@ -69,7 +70,11 @@ z nich neodmítla — nikdo nemá budoucí směnu.
 
 ### Testy
 
-Všechno nad `HEAD` po přeskládání na `main` (`830f777`), postupně.
+**Rozhodující běh: workflow Databáze proti PostgreSQL 16 (3. 12., commit
+`d9f9beb`) — 4 975 kontrol, všechny prošly**, z toho 27 v `krok145`.
+Zelené jsou i Testy aplikace, „Migrace jen přibývají“ a Vercel.
+
+Tabulka je z 2. 12. z tohohle počítače (`830f777`), postupně.
 
 | sada | výsledek | z čeho to číslo je |
 |---|---|---|
@@ -86,8 +91,7 @@ Všechno nad `HEAD` po přeskládání na `main` (`830f777`), postupně.
 
 **PGlite neověří RLS ani granty** — běží jako superuživatel. Že
 přihlášený nesmaže člověka napřímo (`DELETE`) a že obě nové funkce
-nezavolá přihlášený ani anon, rozhodne až workflow **Databáze** proti
-PostgreSQL 16 na tomhle PR.
+nezavolá přihlášený ani anon, potvrdil až PostgreSQL 16 na CI.
 
 ### Schválná rozbití
 
@@ -167,6 +171,37 @@ v „Na co jsem narazil“ — nejsou z přihlášené aplikace.
 
 ## Na co jsem narazil a nešlo to
 
+- **CI bylo třikrát červené (2.–3. 12.). Chyba v Archivu to nebyla ani
+  jednou, ale jednou ji nová pojistka způsobila nepřímo.**
+  1. **`krok140` (rezervace) padal náhodou.** Hledal začátek telefonu
+     „777“ v celém textu upozornění, a ten obsahuje i náhodná čísla
+     záznamů, ve kterých „777“ občas vyjde samo. Podle výpočtu asi jeden
+     běh ze 36, na kterékoli větvi. `krok144` pak spadl jen na datech,
+     která po něm zůstala. Oprava ta náhodná pole vynechá. Ověřeno na
+     čtyřech variantách: pád jde zopakovat, oprava s týmiž čísly projde
+     a skutečný únik telefonu shodí kontrolu na obou místech.
+  2. **`krok9` (poslední majitel) spadl jen ráno.** Přesouval do Archivu
+     člověka, kterému jiný scénář založil směnu na dnešek v 8:00. CI
+     běželo v 7:57, směna ještě nezačala a pojistka ho odmítla — právem.
+     Můj večerní běh 2. 12. to nemohl ukázat. Pojistku jsem neměnil,
+     scénář dostal vlastního člověka bez směn. Ověřeno s posunutými
+     hodinami databáze: starý scénář v 7:30 spadne stejnou hláškou, nový
+     projde v 7:30, 0:30 i 23:15.
+     **Žádný další scénář na hodině nezávisí:** celý řetěz prošel i se
+     spouští zpřísněnou tak, že každá směna a příchod od včerejška „visí“
+     v kteroukoli hodinu (4 912 kontrol, PGlite; spadl jen známý
+     `krok101` a podle očekávání `krok145`, který měří spoušť samotnou).
+     Že by to závislost chytlo, potvrdil starý `krok9` — s ní spadl.
+     V aplikaci `deleted_at` u lidí zapisuje jen „Do archivu“ a „Vrátit
+     zpět“; jiná cesta, která by pojistku potkala nečekaně, není.
+  3. **Třetí pád byl můj úklid v `krok9`** — účet uživatele nejde smazat
+     kvůli tabulce sazeb, která je jen na přidávání. Účet teď zůstává
+     jako v ostatních scénářích.
+- **Jednou spadl i Vercel** (`a88e79f`): nestáhlo se písmo z Google
+  Fonts. Stejná náhodná chyba jako 10. 11., další build prošel.
+- **Po sloučení #197 se na `main` nespustily Databáze ani Testy
+  aplikace** (`ca35ef8`), proč, nevím. Tentýž kód prověřil běh na téhle
+  PR, která z `ca35ef8` vychází.
 - **Jedno rozbití napoprvé prošlo — kontrola byla slabá.** Když Archiv
   místo práva „Spravovat lidi“ kontroloval „Vidět docházku“, test to
   nepoznal. Měřil to na číšníkovi, který má jen pobočku, a na úrovni
