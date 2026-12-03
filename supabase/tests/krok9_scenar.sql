@@ -296,11 +296,12 @@ select pg_temp.check('obnovený číšník je zase aktivním členem firmy',
             and m.tenant_id = current_setting('test.tenant')::uuid
             and m.status = 'active'));
 
--- Uklidit po sobě, ať ho další scénáře nepočítají mezi lidi firmy.
+-- Uklidit po sobě, ať ho další scénáře nepočítají mezi lidi firmy. Účet
+-- zůstává: smazat ho nejde (cizí klíč ze sazeb chce přepsat employee_rates
+-- a ta je jen na přidávání), ostatní scénáře ho taky nechávají.
 select set_config('test.user_id', '', false);
 delete from public.memberships where user_id = '99900000-0000-4000-8000-000000000009';
 delete from public.employees   where user_id = '99900000-0000-4000-8000-000000000009';
-delete from auth.users         where id      = '99900000-0000-4000-8000-000000000009';
 
 
 \echo ''
