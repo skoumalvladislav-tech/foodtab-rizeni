@@ -434,8 +434,8 @@ revoke all on function app.faktury_oznacit_duplicitu() from public, anon, authen
 --   * stejný text dodavatele, číslo, částka v téže měně a datum vystavení
 --     (staré řádky s předponou odkaz nemají). Jiná částka = dobropis, jiné
 --     datum = jiný měsíc (nájem pod číslem smlouvy) — jiný závazek. Datum,
---     které na jedné straně chybí, se bere jako stejné (doklad bez data tak
---     patří ke dvěma měsícům — proto app.faktura_co_zbyva nehodnotí jen ten);
+--     které na jedné straně chybí, se bere jako stejné. Doklad bez data tak
+--     patří ke dvěma měsícům, ale nespojuje je (hlídá app.faktura_co_zbyva);
 --   * a všechno spojené odkazem na originál, oběma směry a přes víc kroků.
 --     Odkaz faktury s „není" nespojuje. Odkaz bez shody (duplicita_shoda
 --     NULL — člověk potvrdil kopii dokladu s jinou částkou nebo datem)
