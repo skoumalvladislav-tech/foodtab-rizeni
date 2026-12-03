@@ -470,9 +470,12 @@ select pg_temp.check('tělo upozornění: den, čas, osoby, číslo v Choice, po
     'zmena_id', :'z1', 'rezervace_id', :'r1', 'den', '2099-05-14', 'cas', '18:00', 'osob', 4,
     'cislo', '1401', 'pobocka_slug', 'cerna-perla', 'poskytovatel', 'krok140',
     'co_zmenit', '["od"]'::jsonb));
+-- Bez obou id: jsou to náhodná UUID a „777“ v nich občas vyjde samo
+-- (na CI to 2. 12. 2026 shodilo správný kód). Že v nich je opravdu jen
+-- id změny a rezervace, drží kontrola nad tímhle.
 select pg_temp.check('v těle (push na zamčený telefon) není jméno hosta, telefon ani e-mail',
   pg_temp.telo(:'olga', :'z1')::text not like '%Jana%'
-  and pg_temp.telo(:'olga', :'z1')::text not like '%777%'
+  and (pg_temp.telo(:'olga', :'z1') - array['zmena_id', 'rezervace_id'])::text not like '%777%'
   and pg_temp.telo(:'olga', :'z1')::text not like '%jana140%'
   and not (pg_temp.telo(:'olga', :'z1') ?| array['jmeno_hosta', 'telefon', 'email', 'zmeny']));
 
@@ -648,12 +651,15 @@ select pg_temp.check('obsluha vidí změnu i NOVÝ telefon, který má do Choice
 select pg_temp.check('obsluha smí „Hotovo“, ne „Odvolat“',
   ((:'cte_olga'::jsonb) ->> 'smi_hotovo')::boolean
   and not ((:'cte_olga'::jsonb) ->> 'smi_odvolat')::boolean);
+-- „608“ se hledá všude kromě UUID a časů s mikrosekundami — v těch vyjde
+-- občas samo a telefon se do nich nevejde.
 select pg_temp.check('čtenář změnu vidí, ale telefon ne (ani nový, ani dosavadní)',
   (:'cte_karel'::jsonb) -> 'zmeny' ? 'telefon'
   and (:'cte_karel'::jsonb) -> 'zmeny' -> 'telefon' = 'null'::jsonb
   and (:'cte_karel'::jsonb) -> 'aktualni' -> 'telefon' = 'null'::jsonb
   and (:'cte_karel'::jsonb) -> 'aktualni' -> 'email' = 'null'::jsonb
-  and :'cte_karel' not like '%608%'
+  and ((:'cte_karel'::jsonb)
+       - array['id', 'rezervace_id', 'branch_id', 'zadano_kdy', 'vyrizeno_kdy'])::text not like '%608%'
   and not ((:'cte_karel'::jsonb) ->> 'kontakt')::boolean
   and not ((:'cte_karel'::jsonb) ->> 'smi_hotovo')::boolean);
 select pg_temp.check('čtenář vidí, co se splnilo (bez vzkazu) — jen ne hodnoty kontaktu',
