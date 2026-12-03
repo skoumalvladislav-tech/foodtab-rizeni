@@ -2202,7 +2202,7 @@ declare
   v_ozilo     boolean := false;  -- odpojené připojení znovu živé
   v_oziveni   boolean := false;  -- … a míří na platební účet
   v_ucet      boolean := false;  -- změnilo se, který bankovní účet připojení čte
-  v_pul       boolean := false;  -- nově odpojené jen napůl (stav bez času, nebo naopak)
+  v_pul       boolean := false;  -- odpojené jen napůl (stav bez času, nebo naopak)
   v_klic      text;
 begin
   if tg_op = 'INSERT' then
@@ -2212,9 +2212,7 @@ begin
   end if;
 
   if v_banka then
-    v_pul := (new.stav = 'odpojeno') is distinct from (new.odpojeno_kdy is not null)
-             and (tg_op = 'INSERT'
-                  or (old.stav = 'odpojeno') is not distinct from (old.odpojeno_kdy is not null));
+    v_pul := (new.stav = 'odpojeno') is distinct from (new.odpojeno_kdy is not null);
     if tg_op = 'UPDATE' then
       v_posk := new.poskytovatel is distinct from old.poskytovatel;
       v_ozilo := not app.schvalovani_pripojeni_zive(old.stav, old.odpojeno_kdy)
