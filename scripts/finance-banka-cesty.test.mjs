@@ -504,10 +504,13 @@ for (const [jmeno, sync, zaklad, udaje, odpovediBanky] of SYNCHRONIZACE) {
       // Protizkouška: bez odpojení se zapisuje (jinak by kontrola níž měřila běh, který k zápisu vůbec nedošel).
       const bez = await beh(() => {})
       const zapsalo = zapisyPripojeni().some((z) => z.pocet === 1)
+      const dotazu = sit.length
       const s = await beh(odpojit)
+      // I odpojení při posledním dotazu do banky, těsně před závěrečným zápisem.
+      const pozde = await beh(() => sit.length === dotazu && odpojit())
       ok(`synchronizace ${jmeno}, ${popis}: připojení odpojené během stahování zůstane odpojené a pozdní zápis do něj nic nezapíše`,
-        zapsalo && sit.length > 0 && s.r.stav === 'odpojeno' && s.r.odpojeno_kdy === '2026-12-03T10:00:00Z' && s.r.posledni_chyba === null && s.r.posledni_sync_kdy === null,
-        `bez odpojení ${bez.vysledek.stav}/${bez.r.stav}, s odpojením ${s.r.stav} ${s.r.posledni_chyba ?? ''}`)
+        zapsalo && dotazu > 0 && [s.r, pozde.r].every((r) => r.stav === 'odpojeno' && r.odpojeno_kdy === '2026-12-03T10:00:00Z' && r.posledni_chyba === null && r.posledni_sync_kdy === null),
+        `bez odpojení ${bez.vysledek.stav}/${bez.r.stav}, při prvním dotazu ${s.r.stav}, při posledním (${dotazu}.) ${pozde.r.stav}`)
     })
   }
 }
