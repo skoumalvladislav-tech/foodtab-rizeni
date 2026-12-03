@@ -178,7 +178,7 @@ select pg_temp.check('majitel, Bára bez pobočky: obě živé pobočky, zrušen
 
 reset role;
 insert into public.shifts (tenant_id, branch_id, employee_id, shift_date, starts_at, ends_at, status)
-values (:'firma', :'pob_b', :'jana', :'dnes'::date + 3, '10:00', '18:00', 'published');
+values (:'firma', :'pob_b', :'jana', :'dnes'::date + 3, '10:00', '18:00', 'planned');
 set role authenticated;
 
 select pg_temp.check('Jana se směnou na B za 3 dny: A (domovská) i B (zaskakuje)',
