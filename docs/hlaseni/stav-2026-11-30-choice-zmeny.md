@@ -107,12 +107,15 @@
 
 ## Co čeká na Šéfíka
 
-1. **Rozhodnout otázky 296 a 297** (`docs/hlaseni/otazky.md`):
-   - 296 — kdo má nové právo, vidí na stránce úkolu i telefon a e-mail
-     hosta, když se mění. Právo jsem nedal jako „citlivé“.
-   - 297 — úkol k rezervaci, jejíž den už proběhl, se nikomu nepošle,
-     ale ten, který už odešel, zůstane otevřený, dokud ho někdo
-     nepotvrdí nebo neodvolá.
+Nic. Otázky 296 a 297 jsou rozhodnuté:
+
+> **ROZHODNUTÍ ŠÉFÍKA (1. 12.): „296 a 297 ano."** Zůstává, jak je.
+> 296 — kdo má nové právo, vidí na stránce úkolu i telefon a e-mail
+> hosta, když se mění; právo není „citlivé“. 297 — úkol k rezervaci,
+> jejíž den už proběhl, se nikomu nepošle, a ten, který už odešel,
+> zůstane otevřený, dokud ho někdo nepotvrdí nebo neodvolá. Kód ani
+> databáze se tím nemění.
+
 Sloučení, CI na `main`, `db push` i zaškrtnutí práva jsou hotové (viz
 „Nasazení“ a „Zaškrtnuté právo“).
 
@@ -120,6 +123,7 @@ Sloučení, CI na `main`, `db push` i zaškrtnutí práva jsou hotové (viz
 
 Dvě nové, 296 a 297, v `docs/hlaseni/otazky.md`. U obou jsem vybral
 opatrnější variantu a napsal, co se změní, když to má být jinak.
+Šéfík 1. 12. obě potvrdil, jak jsou („296 a 297 ano“).
 
 ## Na co jsem narazil a nešlo to
 
@@ -177,8 +181,8 @@ opatrnější variantu a napsal, co se změní, když to má být jinak.
 
 Krok je celý a nasazený: databáze, aplikace, testy, dokumentace,
 sloučení do `main` (`a10ccf1`), CI na `main` zelené včetně opraveného
-`krok64`, `db push` do `foodtab-test`, právo zaškrtnuté. Zbývají jen
-otázky 296–297 výš u Šéfíka.
+`krok64`, `db push` do `foodtab-test`, právo zaškrtnuté, otázky 296–297
+rozhodnuté (1. 12., zůstává, jak je). Nezbývá nic.
 
 ## Nasazení (30. 11. 2026)
 
