@@ -67,7 +67,7 @@ function cisloKlic(c: string | null | undefined): string | null {
 export function rozdilyOdOriginalu(kopie: Faktura, original: Faktura | null): string[] {
   if (!original) return ['Originál se nenašel (smazaný, archivovaný nebo z jiného zápisu) — porovnejte s ostatními fakturami dodavatele.']
   const vety: string[] = []
-  // Databáze nepustí „je" u posledního dokladu (app.faktura_zbyva_doklad).
+  // Databáze nepustí „je" u posledního dokladu (app.faktura_co_zbyva).
   if (stavDuplicity(original) === 'je') {
     vety.push('Originál už je sám potvrzený jako duplicita — jeden z dokladů téhle faktury musí zůstat.'
       + (original.is_archived ? ' Je v archivu, rozhodnout o něm jinak jde až po Obnovit.' : ''))
