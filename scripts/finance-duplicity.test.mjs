@@ -35,6 +35,7 @@ import { join } from 'node:path'
 const T = await import('../lib/faktury-types.ts')
 const D = await import('../lib/faktury-duplicity.ts')
 const R = await import('../lib/dodavatel-registr.ts')
+const { adresaModulu, nactiModul } = await import('./vykreslit.mjs')
 
 let chyb = 0
 /** Kontrola s pevným jménem; výjimka v ní je selhání TÉTO kontroly, ne konec běhu. */
@@ -387,10 +388,46 @@ const ZDE = (k) => `${S[k]}`
     && /const vynechaneOznacene = rozhodnutiNactena \? 0 : vsechny\.filter\(\(f\) => stavDuplicity\(f\) !== null\)\.length/.test(Z.prehledy)
     && /\{vynechaneOznacene > 0 \? \(\s*<p role="status"[^>]*>\s*Rozhodnutí o duplicitách se nepodařilo načíst/.test(Z.prehledy))
   {
-    const seStavem = /export async function doplnitRozhodnutiOznacenymSeStavem[\s\S]*?\n\}/.exec(Z.db)?.[0] ?? ''
-    ok(`${ZDE('db')}: doplnitRozhodnutiOznacenymSeStavem hlásí nenačtené rozhodnutí (mapa null), bez označených faktur je načteno`,
-      /if \(oznacene\.length === 0\) return \{ faktury, rozhodnutiNactena: true \}/.test(seStavem)
-      && /rozhodnutiNactena: mapa !== null/.test(seStavem))
+    // Skutečný lib/faktury-duplicity-db.ts; podstrčený je jen dotaz pod ním.
+    const js = (kod) => 'data:text/javascript;base64,' + Buffer.from(kod, 'utf8').toString('base64')
+    let db = null
+    try {
+      db = await nactiModul('lib/faktury-duplicity-db.ts', [
+        ['server-only', js('')],
+        ['./supabase/dotaz.ts', adresaModulu('lib/supabase/dotaz.ts', [['server-only', js('')]])],
+        ['./faktury-pristup.ts', js(`export function fakturyFirmy(p) {
+          p.dotazu += 1
+          const d = { in: () => d, not: () => d, then: (ok, ne) => Promise.resolve(p.odpoved).then(ok, ne) }
+          return d
+        }`)],
+      ])
+    } catch (e) {
+      console.log(`        (modul se nenačetl: ${e?.message ?? e})`)
+    }
+    const puvodniVypis = console.error
+    const zkus = async (odpoved, faktury = [{ id: 'a', status: 'Neuhrazeno', is_duplicate: true }, { id: 'b', status: 'Neuhrazeno', is_duplicate: false }]) => {
+      const p = { odpoved, dotazu: 0 }
+      console.error = () => {}
+      try {
+        const r = await db.doplnitRozhodnutiOznacenymSeStavem(p, faktury)
+        return `${r.rozhodnutiNactena}|${r.faktury.map((f) => f.duplicita_rozhodnuti ?? '-').join(',')}|dotazů ${p.dotazu}`
+      } catch (e) {
+        return `výjimka ${e?.message ?? e}`
+      } finally {
+        console.error = puvodniVypis
+      }
+    }
+    const radek = { id: 'a', duplicita_rozhodnuti: 'je', duplicita_original: null, duplicita_shoda: 'soubor', duplicita_vysvetleni: null, duplicita_rozhodnuto_kdy: null }
+    const nactene = await zkus({ data: [radek], error: null })
+    const chyba = await zkus({ data: null, error: { code: '57014', message: 'canceling statement due to statement timeout' } })
+    const bezSloupce = await zkus({ data: null, error: { code: '42703', message: 'column faktury.duplicita_rozhodnuti does not exist' } })
+    const bezSloupceRest = await zkus({ data: null, error: { code: 'PGRST204', message: 'Could not find the column' } })
+    const bezOznacenych = await zkus({ data: null, error: { code: '57014', message: 'x' } }, [{ id: 'b', status: 'Neuhrazeno', is_duplicate: false }])
+    ok('rozhodnutí o označených: načtené se doplní; chyba dotazu = nenačteno (ne „žádná rozhodnutí")',
+      nactene === 'true|je,-|dotazů 1' && chyba === 'false|-,-|dotazů 1')
+    ok('rozhodnutí před nasazením migrace (42703, PGRST204): sloupec není, tedy žádná rozhodnutí — načteno, Přehledy nic nevynechají',
+      bezSloupce === 'true|-,-|dotazů 1' && bezSloupceRest === 'true|-,-|dotazů 1')
+    ok('bez označených faktur se na rozhodnutí neptá a platí za načtené', bezOznacenych === 'true|-|dotazů 0')
   }
   ok('doNakladuPrehledu: načtené — „je" ne, „možná" a „není" ano; nenačtené — žádná označená (příznak, předpona), neoznačená ano', () => {
     const fa = (o) => ({ status: o.stav ?? 'Neuhrazeno', is_duplicate: o.dup ?? false, duplicita_rozhodnuti: o.roz })

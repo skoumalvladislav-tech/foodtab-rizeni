@@ -4,6 +4,7 @@ import { fakturyFirmy, type PristupKFakturam } from './faktury-pristup.ts'
 import { naFaktury, SLOUPCE_FAKTURY, type RadekFaktury } from './faktury-sloupce.ts'
 import { FILTR_DUPLICITY, type Faktura } from './faktury-types.ts'
 import { rozhodnutiZRadku, type RozhodnutiFaktury } from './faktury-duplicity.ts'
+import { sloupecNeexistuje } from './supabase/dotaz.ts'
 
 /**
  * Čtení rozhodnutí o duplicitách (Finance Fáze 0, krok 7).
@@ -11,10 +12,10 @@ import { rozhodnutiZRadku, type RozhodnutiFaktury } from './faktury-duplicity.ts
  * Sloupce rozhodnutí (duplicita_rozhodnuti, duplicita_original, …) se čtou
  * ZVLÁŠŤ, ne v SLOUPCE_FAKTURY: kdyby se appka nasadila dřív než migrace
  * 20261125100000, sloupce by chyběly a spadl by každý seznam faktur.
- * Takhle spadne jen tenhle dotaz — obrazovka dostane `null` a duplicity
- * ukáže podle příznaku a staré předpony (jedna definice v
- * lib/faktury-types.ts na rozhodnutí nezávisí: databáze drží rozhodnutí
- * v souladu se starými sloupci).
+ * Takhle spadne jen tenhle dotaz — chybějící sloupce znamenají „zatím
+ * žádná rozhodnutí" a duplicity se ukážou podle příznaku a staré předpony
+ * (jedna definice v lib/faktury-types.ts na rozhodnutí nezávisí: databáze
+ * drží rozhodnutí v souladu se starými sloupci).
  */
 
 type Otevrene = Extract<PristupKFakturam, { stav: 'ok' }>
@@ -32,8 +33,9 @@ function pridat(mapa: Map<string, RozhodnutiFaktury>, data: unknown) {
 /**
  * Faktura → rozhodnutí o duplicitě (jen faktury, které nějaké mají).
  * `jenFaktury` = jen tyhle faktury (stránka seznamu); bez něj všechny
- * faktury firmy s rozhodnutím. `null` = nepodařilo se (migrace ještě není
- * nasazená nebo dotaz spadl).
+ * faktury firmy s rozhodnutím. Prázdná mapa i tehdy, když migrace ještě
+ * není nasazená (sloupce nejsou, tedy ani žádné rozhodnutí). `null` =
+ * nepodařilo se načíst — rozhodnutí být můžou, jen je neznáme.
  */
 export async function rozhodnutiDuplicit(p: Otevrene, jenFaktury?: readonly string[]): Promise<Map<string, RozhodnutiFaktury> | null> {
   const mapa = new Map<string, RozhodnutiFaktury>()
@@ -43,6 +45,7 @@ export async function rozhodnutiDuplicit(p: Otevrene, jenFaktury?: readonly stri
         const { data, error } = await fakturyFirmy(p, 'id, duplicita_rozhodnuti, duplicita_original, duplicita_shoda, duplicita_vysvetleni, duplicita_rozhodnuto_kdy')
           .in('id', jenFaktury.slice(i, i + DAVKA_ID))
           .not('duplicita_rozhodnuti', 'is', null)
+        if (sloupecNeexistuje(error)) return mapa
         if (error) {
           console.error(error)
           return null
@@ -56,6 +59,7 @@ export async function rozhodnutiDuplicit(p: Otevrene, jenFaktury?: readonly stri
         .not('duplicita_rozhodnuti', 'is', null)
         .order('id', { ascending: true })
         .range(od, od + STRANKA - 1)
+      if (sloupecNeexistuje(error)) return mapa
       if (error) {
         console.error(error)
         return null
