@@ -349,6 +349,11 @@ export default async function FakturySeznam({
                         <span title="Potvrzená duplicita — nepočítá se do součtů, párování ani upomínek" style={{ marginLeft: '4px', fontSize: '11px', padding: '2px 6px', borderRadius: 'var(--radius-full)', background: 'var(--bad-bg)', color: 'var(--bad)' }}>
                           Duplicita
                         </span>
+                      ) : stavDuplicity(f) === 'mozna' && f.is_archived ? (
+                        // Bez odkazu: Možné duplicity archivované faktury neukazují.
+                        <span title="Možná duplicita v archivu — rozhodnete o ní po Obnovit" style={{ marginLeft: '4px', fontSize: '11px', padding: '2px 6px', borderRadius: 'var(--radius-full)', background: 'var(--bad-bg)', color: 'var(--bad)' }}>
+                          Možná duplicita
+                        </span>
                       ) : stavDuplicity(f) === 'mozna' ? (
                         <Link href={`/${rozsah}/finance/faktury/duplicity`} title="Možná duplicita — rozhodněte v Možných duplicitách" style={{ marginLeft: '4px', fontSize: '11px', padding: '2px 6px', borderRadius: 'var(--radius-full)', background: 'var(--bad-bg)', color: 'var(--bad)', textDecoration: 'none' }}>
                           Možná duplicita

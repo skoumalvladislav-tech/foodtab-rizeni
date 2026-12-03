@@ -1111,11 +1111,13 @@ select set_config('test.user_id', :'maj', false);
 select pg_temp.projde(format($s$insert into public.faktury (tenant_id, dodavatel, cislo_faktury, castka_haleru, mena, stav)
                                 values (%L, 'Živý tvar s.r.o.', 'K112-Z11D', 1000, '', 'Upomínka - zkontrolovat')$s$, :'firma'))
   and pg_temp.projde(format($s$insert into public.faktury (tenant_id, dodavatel, cislo_faktury, castka_haleru, mena, stav)
-                                values (%L, 'Živý tvar s.r.o.', 'K112-Z11E', 0, 'CZK', 'Nutná ruční kontrola (chybí VS)')$s$, :'firma'))
-  and pg_temp.projde(format($s$update public.faktury set stav = 'Duplicitní - zkontrolovat (Neuhrazeno)' where id = %L$s$, :'f_u2')) as v \gset
+                                values (%L, 'Živý tvar s.r.o.', 'K112-Z11E', 0, 'CZK', 'Nutná ruční kontrola (chybí VS)')$s$, :'firma')) as v \gset
 reset role;
 select set_config('test.user_id', '', false);
-select pg_temp.check('zkouška 11 (přihlášený): živé tvary založí i přepne beze změny',
+-- Předponu „Duplicitní…" zapisuje jen služba (stará spoušť, převod) —
+-- přihlášenému ji od kroku 7 databáze odmítne (krok117).
+update public.faktury set stav = 'Duplicitní - zkontrolovat (Neuhrazeno)' where id = :'f_u2';
+select pg_temp.check('zkouška 11 (přihlášený a služba): živé tvary založí i přepne beze změny',
   :'v'
   and (select stav || '|' || mena from public.faktury where tenant_id = :'firma' and cislo_faktury = 'K112-Z11D') = 'Upomínka - zkontrolovat|'
   and (select stav from public.faktury where tenant_id = :'firma' and cislo_faktury = 'K112-Z11E') = 'Nutná ruční kontrola (chybí VS)'

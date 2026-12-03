@@ -75,7 +75,7 @@ const VZOR_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}
  * (spoušť trg_faktury_duplicita_mazani, i pro REST); tahle kontrola jen
  * řekne větu dřív, i před nasazením migrace.
  */
-const JE_DUPLICITA = 'Faktura je označená jako duplicita nebo možná duplicita — nemaže se ani neodmítá. Rozhodněte o ní ve Fakturách → Možné duplicity.'
+const JE_DUPLICITA = 'Faktura je označená jako duplicita nebo možná duplicita — nemaže se ani neodmítá. Rozhodněte o ní ve Fakturách → Možné duplicity (z archivu ji nejdřív obnovte).'
 
 /** Je faktura (možná) duplicita? Podle jedné definice (lib/faktury-types.ts). Chyba čtení = nevíme → null. */
 async function duplicitaFaktury(p: OtevreneFaktury, id: string): Promise<boolean | null> {

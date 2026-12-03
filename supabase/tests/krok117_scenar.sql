@@ -27,12 +27,17 @@
 --      neprojde; rozhodnutí jde změnit; audit;
 --   4. nic se nemaže: (možnou) duplicitu, starou předponu, „je" ani
 --      originál přihlášený nesmaže; spárovanou nesmaže cizí klíč;
---      předponu neodstraní ani nepřidá kolem zaplaceného stavu; sloupce
+--      předponu neodstraní ani nezapíše (nezměněnou nechá); sloupce
 --      rozhodnutí nezapíše (grant — CI); CHECK (NOT VALID) drží
 --      rozhodnutí v souladu s příznakem a stavem;
---   4b. návrat převodu: vrácení vynuluje odkazy na originál, převod
---      z „probiha" smaže originál a přepíše příznak i stav — rozhodnutí,
---      které tomu odporuje, se zapomene, souhlasné zůstane;
+--   4a. jeden doklad faktury musí zůstat: „je" neprojde u posledního, když
+--      jsou ostatní potvrzené (originál po kopii, kopie po originálu, staré
+--      řádky bez odkazu), a projde, když zbývá doklad i přes víc kroků;
+--      poslední doklad vedle potvrzených nejde ani smazat;
+--   4b. návrat převodu: odkazy na originál ho přežijí a po novém dokončení
+--      originál dál chrání; převod z „probiha" smaže originál, který ve
+--      staré databázi není (kopie „je" je zase „možná"), a přepíše příznak
+--      i stav — rozhodnutí, které tomu odporuje, se zapomene;
 --   5. katalog: spouště (pořadí z pg_trigger), práva funkcí, sloupce,
 --      omezení; jeden filtr nad starými sloupci souhlasí s definicí u všech
 --      faktur firem.
@@ -797,7 +802,7 @@ select set_config('test.user_id', :'maj', false);
 select pg_temp.spadne_hlaskou(format('delete from public.faktury where id = %L', :'u2'), '42501', 'nejde smazat') as m_mozna \gset
 select pg_temp.spadne_hlaskou(format('delete from public.faktury where id = %L', :'l1'), '42501', 'nejde smazat') as m_predpona \gset
 select pg_temp.spadne_hlaskou(format('delete from public.faktury where id = %L', :'j1b'), '42501', 'nejde smazat') as m_je \gset
-select pg_temp.spadne_hlaskou(format('delete from public.faktury where id = %L', :'u1'), '42501', 'evidované možné duplicity') as m_original \gset
+select pg_temp.spadne_hlaskou(format('delete from public.faktury where id = %L', :'u1'), '42501', 'evidované duplicity') as m_original \gset
 select pg_temp.spadne_hlaskou(format('delete from public.faktury where id = %L', :'p1'), '23503', '') as m_sparovana \gset
 select pg_temp.zmeneno(format('delete from public.faktury where id = %L', :'e4')) as m_bezna \gset
 select set_config('test.user_id', :'spr', false);
@@ -821,45 +826,57 @@ select pg_temp.spadne_hlaskou(format($s$update public.faktury set stav = 'Ke kon
   '42501', 'předponu') as u_odebrat \gset
 select pg_temp.spadne_hlaskou(format($s$update public.faktury set duplicita_rozhodnuti = 'neni' where id = %L$s$, :'u2'),
   '42501', '') as u_sloupec \gset
-select pg_temp.spadne_hlaskou(format($s$update public.faktury set stav = 'Duplicitní - zkontrolovat (Ke kontrole úhrady)' where id = %L$s$, :'e3'),
-  '23514', 'faktury_duplicita_souhlasi') as u_neni_predpona \gset
-select pg_temp.zmeneno(format($s$update public.faktury set stav = 'Duplicitní - zkontrolovat (Neuhrazeno)' where id = %L$s$, :'u3')) as u_pridat \gset
+select pg_temp.zmeneno(format($s$update public.faktury set poznamka_kontroly = 'ověřit u dodavatele' where id = %L$s$, :'l1')) as u_jine \gset
 reset role;
 select set_config('test.user_id', '', false);
 select pg_temp.check('přihlášený: předponu „Duplicitní…" neodstraní (42501, rozhodnutí bez důvodu)', :'u_odebrat'::boolean);
 select pg_temp.check('přihlášený: sloupec rozhodnutí nezapíše (42501 — grant ověří CI, spoušť i PGlite)', :'u_sloupec'::boolean);
-select pg_temp.check('přihlášený: k faktuře s rozhodnutím „není" předponu nepřidá (CHECK 23514)', :'u_neni_predpona'::boolean);
-select pg_temp.check('zkouška 11: přidat předponu k faktuře bez rozhodnutí jde dál (živý tvar, krok112) — změněno: ' || :'u_pridat',
-  :'u_pridat' = '1' and pg_temp.stav(:'u3') = 'Duplicitní - zkontrolovat (Neuhrazeno)');
+select pg_temp.check('zkouška 11: řádek s předponou jde přihlášenému upravit, když se stav nemění — změněno: ' || :'u_jine',
+  :'u_jine' = '1' and pg_temp.stav(:'l1') = 'Duplicitní - zkontrolovat (Ke kontrole úhrady)');
 
--- Předpona kolem zaplaceného stavu = zaplaceno bez platby (jedna definice
--- bere stav pod předponou a faktura by zmizela z otevřených).
+-- Předponu přihlášený nezapíše kolem ŽÁDNÉHO stavu (druhé kolo kontroly):
+--   * u faktury, která duplicitou není, by z ní udělal „možnou" a přes „Je
+--     duplicita" ji vyřadil ze součtů;
+--   * u „Ke schválení" by stav uvnitř závorky vypadal jako dřív schválený
+--     a „Není duplicita" od majitelky by fakturu pustilo k úhradě;
+--   * kolem „Uhrazeno" by byla zaplacená bez platby.
+set role service_role;
+select pg_temp.faktura(:'firma', 'K117 Ke schválení', null, 'KS-1', 800, p_stav => 'Ke schválení') as ks1 \gset
+reset role;
 set role authenticated;
-select set_config('test.user_id', :'maj', false);
+select set_config('test.user_id', :'spr', false);
+select pg_temp.spadne_hlaskou(format($s$update public.faktury set stav = 'Duplicitní - zkontrolovat (Ke kontrole úhrady)' where id = %L$s$, :'u3'),
+  '42501', 'ručně zapsat nejde') as z_cista \gset
+select pg_temp.spadne_hlaskou(format($s$update public.faktury set stav = 'Duplicitní - zkontrolovat (Neuhrazeno)' where id = %L$s$, :'ks1'),
+  '42501', 'ručně zapsat nejde') as z_schval \gset
 select pg_temp.spadne_hlaskou(format($s$update public.faktury set stav = 'Duplicitní - zkontrolovat (Uhrazeno)' where id = %L$s$, :'u4'),
-  '42501', 'zaplacenou bez platby') as z_uhr \gset
-select pg_temp.spadne_hlaskou(format($s$update public.faktury set stav = 'Duplicitní - zkontrolovat (Duplicitní - zkontrolovat (Částečně uhrazeno))' where id = %L$s$, :'u4'),
-  '42501', 'zaplacenou bez platby') as z_vnor \gset
-select pg_temp.spadne_hlaskou(format($s$update public.faktury set stav = 'Duplicitní - zkontrolovat (Uhrazeno)' where id = %L$s$, :'l1'),
-  '42501', 'zaplacenou bez platby') as z_l1 \gset
+  '42501', 'ručně zapsat nejde') as z_uhr \gset
+select pg_temp.spadne_hlaskou(format($s$update public.faktury set stav = 'Duplicitní - zkontrolovat (Neuhrazeno)' where id = %L$s$, :'l1'),
+  '42501', 'ručně zapsat nejde') as z_l1 \gset
 select pg_temp.spadne_hlaskou(format($s$insert into public.faktury (tenant_id, dodavatel, cislo_faktury, castka_haleru, stav)
-                                       values (%L, 'K117 Obchvat', 'OB-1', 700, 'Duplicitní - zkontrolovat (Částečně uhrazeno)')$s$, :'firma'),
-  '42501', 'zaplacenou bez platby') as z_ins \gset
+                                       values (%L, 'K117 Obchvat', 'OB-1', 700, 'Duplicitní - zkontrolovat (Neuhrazeno)')$s$, :'firma'),
+  '42501', 'ručně zapsat nejde') as z_ins \gset
 reset role;
 select set_config('test.user_id', '', false);
-select pg_temp.check('přihlášený: předponu kolem „Uhrazeno" ani „Částečně uhrazeno" nezapíše — úprava, vnořená, změna předpony i vložení 42501',
-  :'z_uhr'::boolean and :'z_vnor'::boolean and :'z_l1'::boolean and :'z_ins'::boolean
-  and pg_temp.stav(:'u4') = 'Ke kontrole úhrady'
+select pg_temp.check('přihlášený: předponu „Duplicitní…" k faktuře bez předpony nezapíše (42501) — neoznačená, „Ke schválení" ani zaplaceno',
+  :'z_cista'::boolean and :'z_schval'::boolean and :'z_uhr'::boolean
+  and pg_temp.stav(:'u3') = 'Ke kontrole úhrady' and pg_temp.stav(:'ks1') = 'Ke schválení'
+  and pg_temp.stav(:'u4') = 'Ke kontrole úhrady');
+select pg_temp.check('přihlášený: předponu nevymění za jinou ani s ní fakturu nezaloží (42501)',
+  :'z_l1'::boolean and :'z_ins'::boolean
   and pg_temp.stav(:'l1') = 'Duplicitní - zkontrolovat (Ke kontrole úhrady)'
   and not exists (select 1 from public.faktury where tenant_id = :'firma' and cislo_faktury = 'OB-1'));
 
 -- CHECK drží rozhodnutí v souladu s příznakem a stavem (i pro vlastníka).
-select pg_temp.check('CHECK: „neni" s příznakem, „je" bez příznaku, „neni" bez důvodu — 23514',
+select pg_temp.check('CHECK: „neni" s příznakem, „je" bez příznaku, „neni" bez důvodu, „neni" s předponou — 23514',
   pg_temp.spadne_hlaskou(format($s$update public.faktury set duplicita_rozhodnuti = 'neni', duplicita_vysvetleni = 'dost dlouhý' where id = %L$s$, :'u2'),
     '23514', 'faktury_duplicita_souhlasi')
   and pg_temp.spadne_hlaskou(format($s$update public.faktury set duplicita_rozhodnuti = 'je' where id = %L$s$, :'e2'),
     '23514', 'faktury_duplicita_souhlasi')
   and pg_temp.spadne_hlaskou(format($s$update public.faktury set duplicita = false, duplicita_rozhodnuti = 'neni' where id = %L$s$, :'u2'),
+    '23514', 'faktury_duplicita_souhlasi')
+  -- e3 má „není": předpona by mu odporovala i od služby.
+  and pg_temp.spadne_hlaskou(format($s$update public.faktury set stav = 'Duplicitní - zkontrolovat (Ke kontrole úhrady)' where id = %L$s$, :'e3'),
     '23514', 'faktury_duplicita_souhlasi'));
 select pg_temp.check('CHECK a cizí klíč: neplatná hodnota, odkaz sám na sebe, originál z cizí firmy',
   pg_temp.spadne_hlaskou(format($s$update public.faktury set duplicita_rozhodnuti = 'asi' where id = %L$s$, :'u2'),
@@ -871,13 +888,157 @@ select pg_temp.check('CHECK a cizí klíč: neplatná hodnota, odkaz sám na seb
 
 
 \echo ''
+\echo '== 4a. Jeden doklad faktury musí zůstat ================================='
+
+-- Soubory s vlastními otisky: dvojice spojuje JEN odkaz (dodavatel, číslo
+-- i částka se liší), staré řádky naopak JEN text (odkaz nemají).
+select repeat('a7', 32) as g1, repeat('b8', 32) as g2, repeat('c9', 32) as g3 \gset
+set role service_role;
+-- (1) a (2): originál má starou předponu (je sám „možná"), kopie odkaz na něj.
+select pg_temp.faktura(:'firma', 'K117 Zbývá Jedna', null, 'ZB-1', 5100, p_stav => 'Duplicitní - zkontrolovat (Ke kontrole úhrady)',
+  p_cesta => :'firma' || '/' || :'g1' || '.pdf') as zo1 \gset
+select pg_temp.faktura(:'firma', 'K117 Zbývá Jedna kopie', null, 'ZB-1K', 5200, p_cesta => :'firma' || '/' || :'g1' || '.pdf') as zk1 \gset
+select pg_temp.faktura(:'firma', 'K117 Zbývá Dva', null, 'ZB-2', 5300, p_stav => 'Duplicitní - zkontrolovat (Ke kontrole úhrady)',
+  p_cesta => :'firma' || '/' || :'g2' || '.pdf') as zo2 \gset
+select pg_temp.faktura(:'firma', 'K117 Zbývá Dva kopie', null, 'ZB-2K', 5400, p_cesta => :'firma' || '/' || :'g2' || '.pdf') as zk2 \gset
+-- (3) Víc kroků: w2 je kopie souboru w1, člověk řekl „není"; w3 má údaje
+-- jako w2, odkaz tedy vede na w2.
+select pg_temp.faktura(:'firma', 'K117 Kroky', null, 'KR-1', 6100, p_cesta => :'firma' || '/' || :'g3' || '.pdf') as w1 \gset
+select pg_temp.faktura(:'firma', 'K117 Kroky druhý', null, 'KR-2', 6200, p_cesta => :'firma' || '/' || :'g3' || '.pdf') as w2 \gset
+-- (4) Staré řádky bez odkazu: dva s předponou a dobropis se stejným číslem.
+select pg_temp.faktura(:'firma', 'K117 Staré', null, 'ST-1', 7100, null, 'Duplicitní - zkontrolovat (Ke kontrole úhrady)') as so1 \gset
+select pg_temp.faktura(:'firma', 'K117 Staré', null, 'ST-1', 7100, null, 'Duplicitní - zkontrolovat (Neuhrazeno)') as so2 \gset
+select pg_temp.faktura(:'firma', 'K117 Staré', null, 'ST-1', -7100, null) as so3 \gset
+-- (5) Starý řádek s předponou a jeho (neoznačený) originál.
+select pg_temp.faktura(:'firma', 'K117 Starý originál', null, 'SA-1', 7200, null) as sa1 \gset
+select pg_temp.faktura(:'firma', 'K117 Starý originál', null, 'SA-1', 7200, null, 'Duplicitní - zkontrolovat (Neuhrazeno)') as sa2 \gset
+reset role;
+-- Staré řádky (před krokem 7) rozhodnutí ani odkaz nemají.
+update public.faktury set duplicita_rozhodnuti = null, duplicita_original = null, duplicita_shoda = null
+ where id in (:'so1', :'so2', :'sa2');
+set role authenticated;
+select set_config('test.user_id', :'spr', false);
+select pg_temp.rozhodni(:'firma', :'w2', 'neni', 'Jiná dodávka, přiložený cizí soubor') as r_w2n \gset
+reset role;
+select set_config('test.user_id', '', false);
+set role service_role;
+select pg_temp.faktura(:'firma', 'K117 Kroky druhý', null, 'KR-2', 6200) as w3 \gset
+reset role;
+select pg_temp.check('příprava: kopie souboru s odkazem na originál, w3 s odkazem na w2 („není"), staré řádky bez odkazu — naměřeno: '
+    || pg_temp.dup(:'zk1') || ' / ' || pg_temp.dup(:'zk2') || ' / ' || pg_temp.dup(:'w3') || ' / ' || pg_temp.dup(:'so2') || ' / ' || pg_temp.dup(:'so3'),
+  pg_temp.dup(:'zk1') = 'mozna|true|' || :'zo1' || '|soubor' and pg_temp.dup(:'zk2') = 'mozna|true|' || :'zo2' || '|soubor'
+  and :'r_w2n' = 'ok:Ke kontrole úhrady' and pg_temp.dup(:'w2') = 'neni|false|' || :'w1' || '|soubor'
+  and pg_temp.dup(:'w3') = 'mozna|true|' || :'w2' || '|udaje'
+  and pg_temp.dup(:'so1') = '-|false|-|-' and pg_temp.dup(:'so2') like '-|%|-|-' and pg_temp.dup(:'sa2') like '-|%|-|-'
+  and pg_temp.dup(:'so3') = '-|false|-|-');
+
+set role authenticated;
+select set_config('test.user_id', :'spr', false);
+-- (1) nejdřív kopie, pak originál
+select pg_temp.rozhodni(:'firma', :'zk1', 'je', 'Tentýž soubor') as r_zk1 \gset
+select pg_temp.rozhodni(:'firma', :'zo1', 'je', 'Taky duplicita') as r_zo1 \gset
+-- (2) nejdřív originál, pak kopie
+select pg_temp.rozhodni(:'firma', :'zo2', 'je', 'Tentýž soubor') as r_zo2 \gset
+select pg_temp.rozhodni(:'firma', :'zk2', 'je', 'Taky duplicita') as r_zk2 \gset
+-- (3) víc kroků: w3 → w2 → w1 (w1 zůstává)
+select pg_temp.rozhodni(:'firma', :'w3', 'je', 'Kopie druhého dokladu') as r_w3 \gset
+select pg_temp.rozhodni(:'firma', :'w2', 'je', 'Přece jen kopie prvního') as r_w2 \gset
+select pg_temp.rozhodni(:'firma', :'w3', 'je', 'Doplněná poznámka') as r_w3b \gset
+-- (4) staré řádky bez odkazu
+select pg_temp.rozhodni(:'firma', :'so1', 'je', 'Dvakrát poslaný doklad') as r_so1 \gset
+select pg_temp.rozhodni(:'firma', :'so2', 'je', 'Taky duplicita') as r_so2 \gset
+-- (5) starý řádek potvrzený, jeho originál je poslední
+select pg_temp.rozhodni(:'firma', :'sa2', 'je', 'Dvakrát poslaný doklad') as r_sa2 \gset
+select pg_temp.spadne_hlaskou(format('delete from public.faktury where id = %L', :'sa1'), '42501', 'evidované duplicity') as z_sa1 \gset
+reset role;
+select set_config('test.user_id', '', false);
+select pg_temp.check('kopie je potvrzená: originál „je" neprojde (23514), zůstane „možná" — naměřeno: ' || :'r_zk1' || ' / ' || :'r_zo1',
+  :'r_zk1' = 'ok:Ke kontrole úhrady' and :'r_zo1' like 'chyba 23514:%jeden musí zůstat%'
+  and (select app.faktura_duplicita(duplicita_rozhodnuti, duplicita, stav) = 'mozna' and duplicita_rozhodnuti is null
+         from public.faktury where id = :'zo1'));
+select pg_temp.check('originál je potvrzený: kopie „je" neprojde (23514), zůstane „možná" — naměřeno: ' || :'r_zo2' || ' / ' || :'r_zk2',
+  :'r_zo2' = 'ok:Duplicitní - zkontrolovat (Ke kontrole úhrady)' and :'r_zk2' like 'chyba 23514:%jeden musí zůstat%'
+  and pg_temp.dup(:'zk2') = 'mozna|true|' || :'zo2' || '|soubor');
+select pg_temp.check('zbývá doklad přes víc kroků (w3 → w2 → w1): „je" projde u obou — naměřeno: ' || :'r_w3' || ' / ' || :'r_w2' || ' / ' || :'r_w3b',
+  :'r_w3' = 'ok:Ke kontrole úhrady' and :'r_w2' = 'ok:Ke kontrole úhrady' and :'r_w3b' = 'ok:Ke kontrole úhrady'
+  and pg_temp.dup(:'w1') = '-|false|-|-' and pg_temp.dup(:'w2') = 'je|true|' || :'w1' || '|soubor'
+  and pg_temp.dup(:'w3') = 'je|true|' || :'w2' || '|udaje');
+select pg_temp.check('staré řádky bez odkazu (stejný dodavatel, číslo, částka): druhý „je" neprojde, dobropis se stejným číslem ho nezachrání — naměřeno: '
+    || :'r_so1' || ' / ' || :'r_so2',
+  :'r_so1' = 'ok:Duplicitní - zkontrolovat (Ke kontrole úhrady)' and :'r_so2' like 'chyba 23514:%jeden musí zůstat%');
+select pg_temp.check('poslední doklad vedle potvrzené duplicity bez odkazu přihlášený nesmaže (42501)',
+  :'r_sa2' = 'ok:Duplicitní - zkontrolovat (Neuhrazeno)' and :'z_sa1'::boolean
+  and exists (select 1 from public.faktury where id = :'sa1'));
+select pg_temp.check('po všech rozhodnutích má každá potvrzená duplicita firmy A vedle sebe doklad, který potvrzený není — bez něj: '
+    || (select count(*) from public.faktury f where f.tenant_id = :'firma' and f.duplicita_rozhodnuti = 'je'
+                                                and not app.faktura_zbyva_doklad(f.tenant_id, f.id)),
+  (select count(*) from public.faktury f where f.tenant_id = :'firma' and f.duplicita_rozhodnuti = 'je') >= 6
+  and not exists (select 1 from public.faktury f where f.tenant_id = :'firma' and f.duplicita_rozhodnuti = 'je'
+                                                   and not app.faktura_zbyva_doklad(f.tenant_id, f.id)));
+
+-- Souběh: rozhodnutí firmy jdou po jednom (dva lidé naráz by jinak potvrdili
+-- originál i kopii) — zámek drží po rozhodnutí právě tahle transakce.
+create or replace function pg_temp.zamek_rozhodnuti(p_tenant uuid, p_faktura uuid)
+returns text language plpgsql as $$
+declare
+  v_klic bigint := hashtextextended('faktury.duplicita.rozhodnuti:' || p_tenant::text, 0);
+  v_r    text;
+  v_n    integer;
+begin
+  v_r := pg_temp.rozhodni(p_tenant, p_faktura, 'neni', 'Kontrola zámku rozhodnutí');
+  select count(*) into v_n
+    from pg_locks l
+   where l.locktype = 'advisory' and l.pid = pg_backend_pid() and l.objsubid = 1 and l.granted
+     and ((l.classid::bigint << 32) | l.objid::bigint) = v_klic;
+  return v_r || '|' || v_n;
+end $$;
+set role authenticated;
+select set_config('test.user_id', :'maj', false);
+select pg_temp.zamek_rozhodnuti(:'firma', :'zk2') as zamek_r \gset
+reset role;
+select set_config('test.user_id', '', false);
+select pg_temp.check('souběh: rozhodnutí drží zámek rozhodnutí firmy — naměřeno: ' || :'zamek_r',
+  :'zamek_r' = 'ok:Ke kontrole úhrady|1');
+
+
+\echo ''
 \echo '== 4b. Návrat převodu ze staré databáze ================================='
+
+-- Doslovná kopie staré databáze firmy (co by do ní přenesl návrat „zpet",
+-- sloupce jako MAPA_SLOUPCU v lib/faktury-prevod.ts) — skutečné dokončení
+-- převodu porovnává každou fakturu pole po poli.
+create or replace function pg_temp.kopie_stare(p_tenant uuid)
+returns integer language plpgsql as $$
+declare
+  n integer;
+begin
+  delete from public.faktury_prevod_zdroj where tenant_id = p_tenant;
+  insert into public.faktury_prevod_zdroj (tenant_id, tabulka, klic, radek)
+  select f.tenant_id, 'invoices', f.id::text,
+         jsonb_build_object('id', f.id, 'received_at', f.prijato_kdy, 'email_sender', f.email_odesilatel,
+           'email_subject', f.email_predmet, 'supplier', f.dodavatel, 'supplier_ico', f.dodavatel_ico,
+           'invoice_number', f.cislo_faktury, 'variable_symbol', f.variabilni_symbol,
+           'amount', f.castka_haleru::numeric / 100, 'currency', f.mena, 'issue_date', f.datum_vystaveni,
+           'duzp', f.duzp, 'due_date', f.splatnost, 'supplier_account', f.ucet_dodavatele, 'status', f.stav,
+           'needs_review', f.ke_kontrole, 'is_duplicate', f.duplicita, 'is_archived', f.archivovano,
+           'review_note', f.poznamka_kontroly, 'reminder_sent_at', f.upominka_odeslana_kdy,
+           'document_text_excerpt', f.vytah_textu, 'pdf_url', f.odkaz_pdf, 'onedrive_url', f.odkaz_onedrive,
+           'created_at', f.vytvoreno_kdy)
+    from public.faktury f where f.tenant_id = p_tenant;
+  get diagnostics n = row_count;
+  return n;
+end $$;
 
 -- Firma D: možná duplicita, „není" a „je" (rozhodla majitelka), pak
 -- vrácení převodu (dokonceno → vraceno), stará appka duplicity vyřeší po
 -- staru a nový převod (probiha) přepíše příznak i stav a smaže originál,
 -- který ve staré databázi už není (jako lib/faktury-prevod-sync.ts).
+-- Dvojici d_s1/d_s spojuje JEN odkaz (stejný soubor, jiné údaje).
 set role service_role;
+select pg_temp.faktura(:'firma_d', 'K117 Převod Dvojice', null, 'PS-1', 15000,
+  p_cesta => :'firma_d' || '/' || repeat('da', 32) || '.pdf') as d_s1 \gset
+select pg_temp.faktura(:'firma_d', 'K117 Převod Dvojice kopie', null, 'PS-1K', 15100,
+  p_cesta => :'firma_d' || '/' || repeat('da', 32) || '.pdf') as d_s \gset
 select pg_temp.faktura(:'firma_d', 'K117 Převod Pekárna', null, 'PD-1', 12000) as d_o \gset
 select pg_temp.faktura(:'firma_d', 'K117 Převod Pekárna', null, 'PD-1', 12000) as d_k \gset
 select pg_temp.faktura(:'firma_d', 'K117 Převod Mlýn', null, 'PN-1', 13000) as d_n1 \gset
@@ -889,24 +1050,26 @@ set role authenticated;
 select set_config('test.user_id', :'cmaj', false);
 select pg_temp.rozhodni(:'firma_d', :'d_n', 'neni', 'Jiná dodávka, ověřeno') as r_dn \gset
 select pg_temp.rozhodni(:'firma_d', :'d_j', 'je', 'Tentýž doklad dvakrát') as r_dj \gset
+select pg_temp.rozhodni(:'firma_d', :'d_s', 'je', 'Tentýž soubor dvakrát') as r_ds \gset
+select pg_temp.spadne_hlaskou(format('delete from public.faktury where id = %L', :'d_s1'), '42501', 'evidované duplicity') as m_ds_pred \gset
 reset role;
 select set_config('test.user_id', '', false);
 select pg_temp.check('převod, příprava: možná duplicita, „není" a „je" s odkazy na originál — naměřeno: '
-    || pg_temp.dup(:'d_k') || ' / ' || pg_temp.dup(:'d_n') || ' / ' || pg_temp.dup(:'d_j'),
+    || pg_temp.dup(:'d_k') || ' / ' || pg_temp.dup(:'d_n') || ' / ' || pg_temp.dup(:'d_j') || ' / ' || pg_temp.dup(:'d_s'),
   pg_temp.dup(:'d_k') = 'mozna|true|' || :'d_o' || '|udaje'
+  and :'r_ds' = 'ok:Ke kontrole úhrady' and pg_temp.dup(:'d_s') = 'je|true|' || :'d_s1' || '|soubor' and :'m_ds_pred'::boolean
   and :'r_dn' = 'ok:Ke kontrole úhrady' and pg_temp.dup(:'d_n') = 'neni|false|' || :'d_n1' || '|udaje'
   and :'r_dj' = 'ok:Ke kontrole úhrady' and pg_temp.dup(:'d_j') = 'je|true|' || :'d_j1' || '|udaje');
 
 -- Vrácení (úloha převodu).
 select app.faktury_prevod_vratit(:'firma_d') as d_vraceno \gset
-select pg_temp.check('vrácení převodu vynuluje odkazy na originál, rozhodnutí a příznak zůstanou — naměřeno: '
-    || :'d_vraceno' || ' / ' || pg_temp.dup(:'d_k') || ' / ' || pg_temp.dup(:'d_n') || ' / ' || pg_temp.dup(:'d_j'),
-  :'d_vraceno' = 'vraceno'
-  and pg_temp.dup(:'d_k') = 'mozna|true|-|udaje'
-  and pg_temp.dup(:'d_n') = 'neni|false|-|udaje'
-  and pg_temp.dup(:'d_j') = 'je|true|-|udaje'
-  and not exists (select 1 from public.faktury where tenant_id = :'firma_d' and duplicita_original is not null));
 select app.faktury_prevod_zahajit(:'firma_d', 'krok117.test', null) as d_probiha \gset
+select pg_temp.check('vrácení převodu a nový převod nechají odkazy na originál, rozhodnutí i příznak — naměřeno: '
+    || :'d_vraceno' || ' / ' || :'d_probiha' || ' / ' || pg_temp.dup(:'d_k') || ' / ' || pg_temp.dup(:'d_n') || ' / ' || pg_temp.dup(:'d_s'),
+  :'d_vraceno' = 'vraceno' and :'d_probiha' = 'probiha'
+  and pg_temp.dup(:'d_k') = 'mozna|true|' || :'d_o' || '|udaje'
+  and pg_temp.dup(:'d_n') = 'neni|false|' || :'d_n1' || '|udaje'
+  and pg_temp.dup(:'d_s') = 'je|true|' || :'d_s1' || '|soubor');
 
 -- Převod (služba, probiha): stará databáze má u možné duplicity
 -- is_duplicate = false, u „není" zase předponu a příznak; u „je" se
@@ -916,7 +1079,14 @@ select pg_temp.zmeneno(format($s$update public.faktury set duplicita = false, pr
 select pg_temp.zmeneno(format($s$update public.faktury set stav = 'Duplicitní - zkontrolovat (Ke kontrole úhrady)', duplicita = true,
                                   prevedeno_kdy = clock_timestamp() where id = %L$s$, :'d_n')) as pr_n \gset
 select pg_temp.zmeneno(format($s$update public.faktury set poznamka_kontroly = 'ze staré databáze', prevedeno_kdy = clock_timestamp() where id = %L$s$, :'d_j')) as pr_j \gset
+select pg_temp.dup(:'d_j') as d_j_pred \gset
 select pg_temp.zmeneno(format('delete from public.faktury where id = %L', :'d_j1')) as pr_smaz \gset
+-- Brána pouští během převodu jen vynulování odkazu — nic dalšího s ním
+-- a žádný jiný odkaz (d_s má odkaz na d_s1).
+select pg_temp.spadne_hlaskou(format($s$update public.faktury set duplicita_original = null, stav = 'Uhrazeno' where id = %L$s$, :'d_s'),
+  '42501', 'nejsou otevřené') as br_navic \gset
+select pg_temp.spadne_hlaskou(format($s$update public.faktury set duplicita_original = %L where id = %L$s$, :'d_o', :'d_s'),
+  '42501', 'nejsou otevřené') as br_jiny \gset
 reset role;
 select pg_temp.check('převod: možná duplicita, kterou stará databáze zrušila — zápis projde, rozhodnutí se zapomene — naměřeno: '
     || :'pr_k' || ' / ' || pg_temp.dup(:'d_k'),
@@ -927,12 +1097,33 @@ select pg_temp.check('převod: „není", kterému stará databáze vrátila př
   :'pr_n' = '1' and pg_temp.dup(:'d_n') = '-|true|-|-'
   and (select duplicita_vysvetleni is null and app.faktura_duplicita(duplicita_rozhodnuti, duplicita, stav) = 'mozna'
          from public.faktury where id = :'d_n'));
-select pg_temp.check('převod: souhlasné „je" zůstane — naměřeno: ' || :'pr_j' || ' / ' || pg_temp.dup(:'d_j'),
-  :'pr_j' = '1' and pg_temp.dup(:'d_j') = 'je|true|-|udaje'
-  and (select duplicita_vysvetleni from public.faktury where id = :'d_j') = 'Tentýž doklad dvakrát');
-select pg_temp.check('převod smaže originál potvrzené duplicity (probiha, brána by úpravu kopie odmítla) — smazáno: ' || :'pr_smaz',
+select pg_temp.check('převod: souhlasné „je" zůstane i s odkazem — naměřeno: ' || :'pr_j' || ' / ' || :'d_j_pred',
+  :'pr_j' = '1' and :'d_j_pred' = 'je|true|' || :'d_j1' || '|udaje');
+select pg_temp.check('převod smaže originál potvrzené duplicity (probiha, brána pustí vynulování odkazu u kopie) — smazáno: ' || :'pr_smaz',
   :'pr_smaz' = '1' and not exists (select 1 from public.faktury where id = :'d_j1')
   and exists (select 1 from public.faktury where id = :'d_j'));
+select pg_temp.check('kopie, jejíž originál převod smazal, není „je", ale zase „možná" bez rozhodnutí člověka — naměřeno: ' || pg_temp.dup(:'d_j'),
+  pg_temp.dup(:'d_j') = 'mozna|true|-|udaje'
+  and (select duplicita_vysvetleni is null and duplicita_rozhodl is null and duplicita_rozhodnuto_kdy is null
+         from public.faktury where id = :'d_j'));
+select pg_temp.check('brána během převodu: odkaz s další změnou ani jiný odkaz služba nezapíše (42501) — naměřeno: ' || pg_temp.dup(:'d_s'),
+  :'br_navic'::boolean and :'br_jiny'::boolean and pg_temp.dup(:'d_s') = 'je|true|' || :'d_s1' || '|soubor');
+
+-- Nové dokončení (skutečná funkce): originál, který převod přežil, je dál
+-- chráněný — kopie „je" má odkaz, smazání originálu by závazek ztratilo.
+select pg_temp.kopie_stare(:'firma_d') as d_kopie \gset
+select app.faktury_prevod_dokoncit(:'firma_d', :'d_kopie', 0) as d_dokonceno \gset
+set role authenticated;
+select set_config('test.user_id', :'cmaj', false);
+select pg_temp.spadne_hlaskou(format('delete from public.faktury where id = %L', :'d_s1'), '42501', 'evidované duplicity') as m_ds_po \gset
+reset role;
+select set_config('test.user_id', '', false);
+select pg_temp.check('po vrácení a novém dokončení převodu přihlášený originál potvrzené duplicity nesmaže (42501) — dokončeno: '
+    || coalesce(:'d_dokonceno'::jsonb ->> 'ok', '-') || ' ' || coalesce(:'d_dokonceno'::jsonb ->> 'duvody', ''),
+  (:'d_dokonceno'::jsonb ->> 'ok')::boolean
+  and (select stav from public.faktury_prevod where tenant_id = :'firma_d') = 'dokonceno'
+  and :'m_ds_po'::boolean and exists (select 1 from public.faktury where id = :'d_s1')
+  and pg_temp.dup(:'d_s') = 'je|true|' || :'d_s1' || '|soubor');
 
 
 \echo ''
@@ -999,6 +1190,8 @@ select pg_temp.check('pořadí spouští z pg_trigger: registr dodavatele a hlí
 select pg_temp.check('hlídač a mazání s právy volajícího, označení a rozhodnutí security definer, všude search_path',
   not (select prosecdef from pg_proc where oid = 'app.faktury_duplicita_hlida()'::regprocedure)
   and not (select prosecdef from pg_proc where oid = 'app.faktury_duplicita_mazani()'::regprocedure)
+  -- Redefinovaná brána rozhoduje podle current_user — definer by viděl vlastníka.
+  and not (select prosecdef from pg_proc where oid = 'app.faktury_brana()'::regprocedure)
   and (select prosecdef from pg_proc where oid = 'app.faktury_oznacit_duplicitu()'::regprocedure)
   and (select prosecdef from pg_proc where oid = 'app.rozhodnout_duplicitu_faktury(uuid, uuid, text, text)'::regprocedure)
   and (select prosecdef from pg_proc where oid = 'app.faktura_otisk_souboru(uuid, text, text)'::regprocedure)
@@ -1009,7 +1202,8 @@ select pg_temp.check('hlídač a mazání s právy volajícího, označení a ro
                                    'app.faktura_otisk_souboru(uuid, text, text)'::regprocedure,
                                    'app.faktura_pouzitelne_ico(uuid, text, text)'::regprocedure,
                                    'app.faktura_stejny_dodavatel(uuid, uuid, text, text, uuid, text, text)'::regprocedure,
-                                   'app.faktury_prevod_duplicity_odkazy()'::regprocedure,
+                                   'app.faktura_zbyva_doklad(uuid, uuid)'::regprocedure,
+                                   'app.faktury_brana()'::regprocedure,
                                    'app.faktura_je_original_duplicit(uuid, uuid)'::regprocedure,
                                    'app.faktury_oznacit_duplicitu()'::regprocedure,
                                    'app.faktury_duplicita_hlida()'::regprocedure,
@@ -1026,7 +1220,8 @@ select pg_temp.check('práva funkcí: rozhodnutí jen přihlášený (ne anon, n
   and not has_function_privilege('service_role', 'app.faktura_otisk_souboru(uuid, text, text)', 'execute')
   and not has_function_privilege('authenticated', 'app.faktura_stejny_dodavatel(uuid, uuid, text, text, uuid, text, text)', 'execute')
   and not has_function_privilege('authenticated', 'app.faktura_pouzitelne_ico(uuid, text, text)', 'execute')
-  and not has_function_privilege('service_role', 'app.faktury_prevod_duplicity_odkazy()', 'execute')
+  and not has_function_privilege('authenticated', 'app.faktura_zbyva_doklad(uuid, uuid)', 'execute')
+  and not has_function_privilege('service_role', 'app.faktura_zbyva_doklad(uuid, uuid)', 'execute')
   and not has_function_privilege('anon', 'app.faktura_je_original_duplicit(uuid, uuid)', 'execute'));
 select pg_temp.check('sloupce rozhodnutí přihlášený upravit nesmí (sloupcový grant — ověří CI)',
   not has_column_privilege('authenticated', 'public.faktury', 'duplicita_rozhodnuti', 'update')

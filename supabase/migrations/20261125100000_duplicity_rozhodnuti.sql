@@ -65,20 +65,22 @@
 --   4. Rozhodnutí: app.rozhodnout_duplicitu_faktury (security definer,
 --      faktury.manage za celou firmu, audit) — 'je' / 'neni' s důvodem.
 --      'neni' u řádku s předponou vrátí TEN JEDEN řádek do vnitřního
---      stavu (pravidla u funkce). NIC SE NEMAŽE.
+--      stavu (pravidla u funkce). 'je' nejde dát všem dokladům téže
+--      faktury — jeden zůstane (app.faktura_zbyva_doklad). NIC SE NEMAŽE.
 --   5. Přihlášený (spoušť app.faktury_duplicita_hlida, práva volajícího):
 --      při vložení se mu nové sloupce vynulují, předponu „Duplicitní…"
---      neodstraní (to je rozhodnutí bez důvodu) a nepřidá ji kolem stavu
---      „Uhrazeno" / „Částečně uhrazeno" (zaplacenou fakturu dělá jen
---      platba — krok 2), (možnou) duplicitu ani originál evidovaných
---      duplicit nesmaže (app.faktury_duplicita_mazani); spárovanou fakturu
---      nesmaže už cizí klíč párování. Převodní zápis (služba se značkou
---      prevedeno_kdy) rozhodnutí odporující přeneseným sloupcům zapomene.
---   6. Vrácení převodu (faktury_prevod z 'dokonceno'): odkazy na originál
---      se vynulují (spoušť trg_faktury_prevod_duplicity_odkazy). Během
---      převodu by jinak smazání originálu (ze staré databáze zmizel)
---      spustilo vynulování odkazu u kopie a brána by ho odmítla — převod
---      by uvízl (stejně jako u párování, app.faktury_prevod_zahajit).
+--      nezapíše ani neodstraní (je to rozhodnutí o duplicitě, a to jde jen
+--      přes bod 4), (možnou) duplicitu, originál evidovaných duplicit ani
+--      poslední doklad, který jako duplicita potvrzený není, nesmaže
+--      (app.faktury_duplicita_mazani); spárovanou fakturu nesmaže už cizí
+--      klíč párování. Převodní zápis (služba se značkou prevedeno_kdy)
+--      rozhodnutí odporující přeneseným sloupcům zapomene.
+--   6. Převod ze staré databáze: odkaz na originál vrácení převodu přežije
+--      (stojí na něm ochrana originálu). Originál, který ve staré databázi
+--      už není, převod smaže a cizí klíč vynuluje odkaz u kopie — brána
+--      app.faktury_brana (REDEFINOVANÁ, jediná změna) tuhle jednu úpravu
+--      během převodu pustí; jinak by převod uvízl. Z 'je' se přitom stane
+--      zase 'mozna': doklad, jehož byla kopií, už v evidenci není.
 --
 -- CO SE SCHVÁLNĚ NEDĚLÁ:
 --   * Existující předpony a příznaky se nepřepisují (ostrá data se
@@ -207,10 +209,8 @@ $$;
 revoke all on function app.faktura_duplicita(text, boolean, text) from public, anon, authenticated, service_role;
 revoke all on function app.faktura_vnitrni_stav(text) from public, anon, authenticated, service_role;
 revoke all on function app.faktura_cislo_klic(text) from public, anon, authenticated, service_role;
--- Volají je spouště s právy volajícího (mazání a úprava přihlášeným).
--- Čisté funkce bez přístupu k datům.
+-- Volá ji spoušť mazání s právy volajícího. Čistá funkce bez přístupu k datům.
 grant execute on function app.faktura_duplicita(text, boolean, text) to authenticated, service_role;
-grant execute on function app.faktura_vnitrni_stav(text) to authenticated;
 
 
 -- ---------------------------------------------------------------------
@@ -419,7 +419,51 @@ revoke all on function app.faktury_oznacit_duplicitu() from public, anon, authen
 -- 4. Hlídač přihlášeného (vložení, úprava, mazání)
 -- ---------------------------------------------------------------------
 
--- Je faktura originálem nějaké evidované (možné) duplicity? Pro
+-- Zbývá VEDLE téhle faktury aspoň jeden doklad téže skupiny, který jako
+-- duplicita potvrzený není? false = všechny ostatní jsou 'je' — kdyby
+-- zmizela i tahle (rozhodnutím 'je' nebo smazáním), závazek by nebyl
+-- v žádném součtu, ani mezi „možnými". Faktura bez potvrzených duplicit
+-- kolem sebe → true.
+-- Skupina: doklady spojené odkazem na originál (oběma směry, i přes víc
+-- kroků; odkaz faktury s rozhodnutím 'neni' nespojuje), a protože staré
+-- řádky s předponou odkaz nemají, i doklady se stejným textem dodavatele,
+-- číslem a částkou v téže měně (jiná částka = dobropis, jiný závazek).
+-- SECURITY DEFINER bez práv volajícího: volají ji jen funkce databáze.
+create function app.faktura_zbyva_doklad(p_tenant uuid, p_faktura uuid)
+returns boolean
+language sql stable security definer set search_path = ''
+as $$
+  with recursive skupina (id) as (
+    select p_faktura
+    union
+    select d.id
+      from skupina s
+      join public.faktury f on f.tenant_id = p_tenant and f.id = s.id
+      join public.faktury d on d.tenant_id = p_tenant
+       and ((d.id = f.duplicita_original
+             and app.faktura_duplicita(f.duplicita_rozhodnuti, f.duplicita, f.stav) is not null)
+            or (d.duplicita_original = f.id
+                and app.faktura_duplicita(d.duplicita_rozhodnuti, d.duplicita, d.stav) is not null))
+  ),
+  ostatni as (
+    select app.faktura_duplicita(d.duplicita_rozhodnuti, d.duplicita, d.stav) as dup
+      from public.faktury d
+      join public.faktury f on f.tenant_id = p_tenant and f.id = p_faktura
+     where d.tenant_id = p_tenant and d.id <> p_faktura
+       and (d.id in (select s.id from skupina s)
+            or (d.dodavatel = f.dodavatel
+                and app.faktura_cislo_klic(d.cislo_faktury) = app.faktura_cislo_klic(f.cislo_faktury)
+                and d.castka_haleru = f.castka_haleru
+                and app.mena_nebo_czk(d.mena) = app.mena_nebo_czk(f.mena)))
+  )
+  select not exists (select 1 from ostatni o where o.dup = 'je')
+      or exists (select 1 from ostatni o where o.dup is distinct from 'je')
+$$;
+
+revoke all on function app.faktura_zbyva_doklad(uuid, uuid) from public, anon, authenticated, service_role;
+
+-- Je faktura originálem nějaké evidované (možné) duplicity, nebo posledním
+-- dokladem vedle samých potvrzených (staré řádky odkaz nemají)? Pro
 -- přihlášeného jen u firmy, jejíž Faktury vidí nebo spravuje (jinak
 -- false). Volá spoušť mazání s právy volajícího.
 create function app.faktura_je_original_duplicit(p_tenant uuid, p_faktura uuid)
@@ -429,16 +473,17 @@ as $$
   select ((select auth.uid()) is null
           or coalesce(app.has_access(p_tenant, 'faktury.read', null), false)
           or coalesce(app.has_access(p_tenant, 'faktury.manage', null), false))
-     and exists (select 1 from public.faktury d
-                  where d.tenant_id = p_tenant and d.duplicita_original = p_faktura
-                    and app.faktura_duplicita(d.duplicita_rozhodnuti, d.duplicita, d.stav) is not null)
+     and (exists (select 1 from public.faktury d
+                   where d.tenant_id = p_tenant and d.duplicita_original = p_faktura
+                     and app.faktura_duplicita(d.duplicita_rozhodnuti, d.duplicita, d.stav) is not null)
+          or not app.faktura_zbyva_doklad(p_tenant, p_faktura))
 $$;
 
 revoke all on function app.faktura_je_original_duplicit(uuid, uuid) from public, anon, authenticated, service_role;
 grant execute on function app.faktura_je_original_duplicit(uuid, uuid) to authenticated;
 
 -- SECURITY INVOKER (rozhoduje current_user). Služba a funkce s právy
--- vlastníka (rozhodnutí, párování) projdou — s jedinou výjimkou:
+-- vlastníka (rozhodnutí, párování) projdou — s dvěma výjimkami:
 --
 -- PŘEVODNÍ ZÁPIS (služba se značkou prevedeno_kdy — vložení se značkou,
 -- nebo změna značky; stejná definice jako v app.faktury_brana) přepisuje
@@ -450,17 +495,22 @@ grant execute on function app.faktura_je_original_duplicit(uuid, uuid) to authen
 -- dalším běhu a návrat ze staré databáze by uvízl.
 -- ROZHODNOUT (otázka 235): zapomenout rozhodnutí, ne odmítnout převod.
 --
--- PŘIHLÁŠENÝ: předponu „Duplicitní - zkontrolovat (…)" kolem stavu
--- „Uhrazeno" / „Částečně uhrazeno" nezapíše (vložení ani změna stavu).
--- Jedna definice počítá u možné duplicity se stavem pod předponou — taková
--- faktura by zmizela z otevřených bez platby, a to krok 2 dovoluje jen
--- párování a ruční úhradě (trg_faktury_hlida_uhradu zná jen stav bez
--- předpony). Jiné předpony (živý tvar, krok112) zapsat jde.
--- ROZHODNOUT (otázka 238): přihlášený smí předponu dál zapsat kolem
--- nezaplaceného stavu (faktura se pak ukáže zvlášť jako možná duplicita,
--- „navíc"). Kdyby neměl smět vůbec, odmítnout každou novou předponu —
--- pak se ale musí změnit zkouška 11 v krok112, kde přihlášený zapisuje
--- živý tvar s předponou kolem „Neuhrazeno".
+-- ORIGINÁL ZMIZEL (převod ho smazal, cizí klíč vynuloval odkaz): potvrzená
+-- duplicita 'je' je zase jen 'mozna'. Doklad, jehož byla kopií, v evidenci
+-- není — kdyby zůstala 'je', závazek by nebyl v žádném součtu. Smazat
+-- originál umí jen převod (přihlášenému to zakazuje hlídač mazání).
+-- ROZHODNOUT (otázka 236): po smazání originálu převodem rozhodne o kopii
+-- znovu člověk, 'je' se nepřenáší.
+--
+-- PŘIHLÁŠENÝ předponu „Duplicitní…" nezapíše (vložení ani změna stavu, ani
+-- výměna předpony za jinou) — nezměněná při úpravě jiných sloupců zůstat
+-- smí. Předponou by šlo bez rozhodnutí a bez auditu: označit za duplicitu
+-- jakoukoli fakturu (a pak ji přes „Je duplicita" vyřadit ze součtů),
+-- vydávat neschválenou fakturu za schválenou (stav uvnitř závorky po „Není
+-- duplicita" platí) nebo nezaplacenou za zaplacenou. Živé tvary zapisuje
+-- příjem a převod (služba), appka předponu nepíše nikde.
+-- ROZHODNOUT (otázka 238): ručně označit neoznačenou fakturu za duplicitu
+-- tím nejde (viz i otázka 222).
 create function app.faktury_duplicita_hlida()
 returns trigger
 language plpgsql security invoker set search_path = ''
@@ -482,16 +532,20 @@ begin
       new.duplicita_vysvetleni := null;
       new.duplicita_rozhodl := null;
       new.duplicita_rozhodnuto_kdy := null;
+    elsif tg_op = 'UPDATE' and new.duplicita_rozhodnuti = 'je'
+          and old.duplicita_original is not null and new.duplicita_original is null then
+      new.duplicita_rozhodnuti := 'mozna';
+      new.duplicita_vysvetleni := null;
+      new.duplicita_rozhodl := null;
+      new.duplicita_rozhodnuto_kdy := null;
     end if;
     return new;
   end if;
 
-  if coalesce(new.stav, '') ilike 'Duplicitní%' then
-    if (case when tg_op = 'INSERT' then true else new.stav is distinct from old.stav end)
-       and app.faktura_vnitrni_stav(new.stav) in ('Uhrazeno', 'Částečně uhrazeno') then
-      raise exception 'Stav „%" by fakturu udělal zaplacenou bez platby. Zaplacenou ji udělá jen spárování s platbou nebo ruční úhrada s důvodem.', new.stav
-        using errcode = 'insufficient_privilege';
-    end if;
+  if coalesce(new.stav, '') ilike 'Duplicitní%'
+     and (case when tg_op = 'INSERT' then true else new.stav is distinct from old.stav end) then
+    raise exception 'Stav „%" ručně zapsat nejde — o duplicitě se rozhoduje tlačítky „Je duplicita" a „Není duplicita" (Faktury → Možné duplicity).', new.stav
+      using errcode = 'insufficient_privilege';
   end if;
 
   if tg_op = 'INSERT' then
@@ -528,11 +582,11 @@ as $$
 begin
   if current_user in ('authenticated', 'anon') then
     if app.faktura_duplicita(old.duplicita_rozhodnuti, old.duplicita, old.stav) is not null then
-      raise exception 'Fakturu označenou jako duplicita nebo možná duplicita nejde smazat — rozhodněte o ní v Možných duplicitách (nic se nemaže).'
+      raise exception 'Fakturu označenou jako duplicita nebo možná duplicita nejde smazat — rozhodněte o ní v Možných duplicitách (z archivu ji nejdřív obnovte). Nic se nemaže.'
         using errcode = 'insufficient_privilege';
     end if;
     if app.faktura_je_original_duplicit(old.tenant_id, old.id) then
-      raise exception 'K faktuře jsou evidované možné duplicity — smazat ji nejde. Nejdřív o nich rozhodněte v Možných duplicitách.'
+      raise exception 'K faktuře jsou evidované duplicity — smazat ji nejde, zbyly by po ní jen ony. Rozhodněte o nich v Možných duplicitách (ty v archivu nejdřív obnovte).'
         using errcode = 'insufficient_privilege';
     end if;
   end if;
@@ -569,6 +623,10 @@ create trigger trg_faktury_duplicita_mazani
 --         nechce (automatika ji podle nich znovu nenavrhne, krok 2), a po
 --         „Přece jen není duplicita" platí dál. Faktura zůstává, cizí klíč
 --         mazání nevyžaduje.
+--         Všechny doklady téže faktury duplicitou být nemůžou: jsou-li
+--         ostatní potvrzené, poslední se odmítne (app.faktura_zbyva_doklad)
+--         — v kterémkoli pořadí. Rozhodnutí o duplicitách jedné firmy jdou
+--         po jednom (zámek), ať dva lidé naráz nepotvrdí originál i kopii.
 -- 'neni': důvod aspoň 5 znaků; příznak pryč. Řádek s předponou se vrátí
 --         do vnitřního stavu (app.faktura_vnitrni_stav):
 --           * nejde přečíst → 'Ke schválení';
@@ -614,7 +672,9 @@ begin
     raise exception 'Důvod je delší než 500 znaků.' using errcode = 'check_violation';
   end if;
 
-  -- Stejný zámek faktury jako párování (krok 2), pak řádek.
+  -- Rozhodnutí firmy po jednom (vlastní jmenný prostor), pak stejný zámek
+  -- faktury jako párování (krok 2), pak řádek.
+  perform pg_advisory_xact_lock(hashtextextended('faktury.duplicita.rozhodnuti:' || p_tenant::text, 0));
   perform pg_advisory_xact_lock(hashtextextended(p_faktura::text, 0));
   select f.* into v_f from public.faktury f
    where f.id = p_faktura and f.tenant_id = p_tenant
@@ -646,6 +706,12 @@ begin
        set duplicita = true, duplicita_rozhodnuti = 'je', duplicita_vysvetleni = v_vysv,
            duplicita_rozhodl = v_autor, duplicita_rozhodnuto_kdy = now()
      where id = p_faktura and tenant_id = p_tenant;
+    -- Až po zápisu: odkaz faktury, která byla „není", teď zase platí.
+    -- Výjimka vrátí i smazané návrhy.
+    if not app.faktura_zbyva_doklad(p_tenant, p_faktura) then
+      raise exception 'Ostatní doklady téhle faktury už jsou potvrzené jako duplicita — jeden musí zůstat, jinak by závazek zmizel ze součtů. Nechte tenhle („Není duplicita"), nebo u jiného nejdřív zvolte „Přece jen není duplicita".'
+        using errcode = 'check_violation';
+    end if;
     v_stav := v_f.stav;
   else
     v_stav := v_f.stav;
@@ -703,39 +769,111 @@ grant execute on function public.rozhodnout_duplicitu_faktury(uuid, uuid, text, 
 
 
 -- ---------------------------------------------------------------------
--- 6. Vrácení převodu: odkazy na originál pryč
+-- 6. Převod ze staré databáze a odkaz na originál
 -- ---------------------------------------------------------------------
 
--- Odkaz duplicita_original má ON DELETE SET NULL — smazání originálu
--- vynuluje odkaz u kopie, tedy UPDATE kopie. Během převodu ('probiha')
--- brána (app.faktury_brana) nepřevodní úpravu faktury odmítne a převod by
--- originál, který ze staré databáze zmizel, nesmazal nikdy (uvízl by při
--- každém běhu). Odkazy proto zmizí při odchodu z 'dokonceno' (vrácení):
--- tehdy je brána ještě otevřená (spoušť běží PŘED zápisem nového stavu)
--- a po vrácení už žádný odkaz vzniknout nemůže — pravidlo i rozhodnutí
--- běží jen v 'dokonceno', převodní vložení se neoznačuje. Stejný důvod
--- jako vynulování párování v app.faktury_prevod_zahajit.
--- Rozhodnutí a příznak zůstávají; obrazovka skupinu bez odkazu složí
--- podle textu dodavatele a čísla (jako u staré předpony).
--- ROZHODNOUT (otázka 236): vrácení převodu odkaz na originál zapomene.
--- Security definer: zápis do faktur jako vlastník (vrácení pouští úloha
--- přes app.faktury_prevod_vratit).
-create function app.faktury_prevod_duplicity_odkazy()
+-- Odkaz duplicita_original má ON DELETE SET NULL: smazání originálu vynuluje
+-- odkaz u kopie, tedy UPDATE kopie (jako vlastník tabulky). Během převodu
+-- ('probiha') brána nepřevodní úpravu faktury odmítala — originál, který ve
+-- staré databázi už není, by převod nesmazal nikdy (uvízl by při každém
+-- běhu). Odkazy proto NEMAŽEME při vrácení převodu (stojí na nich ochrana
+-- originálu, app.faktura_je_original_duplicit — po novém dokončení by šel
+-- smazat a závazek by zmizel), ale brána pustí právě tuhle úpravu: jen
+-- duplicita_original, jen na NULL. Odkaz tak ztratí jen kopie, jejíž
+-- originál převod opravdu smazal, a hlídač z 'je' udělá 'mozna'.
+--
+-- REDEFINICE app.faktury_brana z 20261018100000 (poslední definice): jediná
+-- změna je podmínka a komentář u „Během převodu smí úloha jen…". Spoušť
+-- trg_faktury_brana i práva zůstávají.
+create or replace function app.faktury_brana()
 returns trigger
-language plpgsql security definer set search_path = ''
+language plpgsql
+set search_path = ''
 as $$
+declare
+  v_tenant   uuid;
+  v_stav     text;
+  v_prevodni boolean;
+  v_zmena    boolean := false;
 begin
-  if old.stav = 'dokonceno' and new.stav is distinct from 'dokonceno' then
-    update public.faktury
-       set duplicita_original = null
-     where tenant_id = new.tenant_id and duplicita_original is not null;
+  if tg_op = 'DELETE' then
+    v_tenant := old.tenant_id;
+    if current_user not in ('authenticated', 'anon') then
+      if app.faktury_firma_zanikla(v_tenant) then
+        return old;
+      end if;
+    end if;
+  else
+    v_tenant := new.tenant_id;
+  end if;
+  v_stav := app.faktury_stav_prevodu(v_tenant);
+
+  if tg_op = 'UPDATE' then
+    if new.id is distinct from old.id or new.tenant_id is distinct from old.tenant_id then
+      raise exception 'Fakturu nejde přesunout do jiné firmy ani jí změnit id.'
+        using errcode = 'insufficient_privilege';
+    end if;
+    v_zmena := (to_jsonb(new) - 'zmeneno_kdy') is distinct from (to_jsonb(old) - 'zmeneno_kdy');
+  end if;
+
+  -- Převodní zápis = vložení se značkou, změna značky, nebo mazání úlohou.
+  if tg_op = 'DELETE' then
+    v_prevodni := current_user not in ('authenticated', 'anon');
+  elsif tg_op = 'INSERT' then
+    v_prevodni := new.prevedeno_kdy is not null;
+  else
+    v_prevodni := new.prevedeno_kdy is distinct from old.prevedeno_kdy;
+  end if;
+
+  -- Čas založení mění jen převod (stará databáze ho mohla mezi běhy
+  -- opravit — bez výjimky by se převod zasekl na každém dalším běhu).
+  if tg_op = 'UPDATE' and new.vytvoreno_kdy is distinct from old.vytvoreno_kdy
+     and not (v_prevodni and current_user not in ('authenticated', 'anon')) then
+    raise exception 'Čas založení faktury nejde změnit.' using errcode = 'insufficient_privilege';
+  end if;
+
+  if current_user in ('authenticated', 'anon') then
+    if v_prevodni then
+      raise exception 'Převodní značku faktury zapisuje jen úloha převodu.'
+        using errcode = 'insufficient_privilege';
+    end if;
+    if v_stav is distinct from 'dokonceno' then
+      raise exception 'Faktury pro tuto firmu nejsou otevřené (stav převodu: %).', coalesce(v_stav, 'nezahájen')
+        using errcode = 'insufficient_privilege';
+    end if;
+    if tg_op = 'INSERT' then
+      new.id := gen_random_uuid();
+    end if;
+  elsif v_prevodni then
+    if v_stav is distinct from 'probiha' then
+      raise exception 'Převod faktur pro tuto firmu neprobíhá (stav: %) — převodní zápis odmítnut.', coalesce(v_stav, 'nezahájen')
+        using errcode = 'insufficient_privilege';
+    end if;
+  elsif v_stav is distinct from 'dokonceno' then
+    -- Během převodu smí úloha jen doplnit kopii přílohy (priloha_cesta)
+    -- a cizí klíč vynulovat odkaz na originál, který převod smazal (krok 7).
+    if not (v_stav = 'probiha' and tg_op = 'UPDATE'
+            and ((to_jsonb(new) - 'priloha_cesta' - 'zmeneno_kdy') = (to_jsonb(old) - 'priloha_cesta' - 'zmeneno_kdy')
+                 or (new.duplicita_original is null
+                     and (to_jsonb(new) - 'duplicita_original' - 'zmeneno_kdy')
+                       = (to_jsonb(old) - 'duplicita_original' - 'zmeneno_kdy')))) then
+      raise exception 'Faktury pro tuto firmu nejsou otevřené (stav převodu: %).', coalesce(v_stav, 'nezahájen')
+        using errcode = 'insufficient_privilege';
+    end if;
+  end if;
+
+  if tg_op = 'DELETE' then
+    return old;
+  end if;
+  if tg_op = 'UPDATE' then
+    -- Čas změny jen při skutečné změně: uložení beze změny nemá v auditu
+    -- vypadat jako úprava (app.audit_zmenu píše jen změněné sloupce).
+    if v_zmena then
+      new.zmeneno_kdy := now();
+    else
+      new.zmeneno_kdy := old.zmeneno_kdy;
+    end if;
   end if;
   return new;
 end
 $$;
-
-revoke all on function app.faktury_prevod_duplicity_odkazy() from public, anon, authenticated, service_role;
-
-create trigger trg_faktury_prevod_duplicity_odkazy
-  before update of stav on public.faktury_prevod
-  for each row execute function app.faktury_prevod_duplicity_odkazy();

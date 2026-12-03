@@ -514,6 +514,15 @@ const telo = (zdroj, jmeno) => {
   // u archivované duplicity vedl na stránku, kde není.
   ok(`${ZDE('seznam')}: archivovaná duplicita má místo odkazu text „po Obnovit", odkaz Rozhodnout jen u nearchivované`,
     /\{stavDuplicity\(f\) !== null && f\.is_archived \? \(\s*<span[^>]*>\s*V archivu — o duplicitě rozhodnete po Obnovit\s*<\/span>\s*\) : stavDuplicity\(f\) !== null \? \(\s*<Link href=\{`\/\$\{rozsah\}\/finance\/faktury\/duplicity`\}[^>]*>\s*Rozhodnout o duplicitě/.test(Z.seznam))
+  // Druhé kolo kontroly: totéž platí pro štítek ve sloupci Stav — u
+  // archivované je to text, ne odkaz na stránku, kde faktura není.
+  ok(`${ZDE('seznam')}: štítek „Možná duplicita" je odkaz jen u nearchivované, v archivu text „po Obnovit"`,
+    /\) : stavDuplicity\(f\) === 'mozna' && f\.is_archived \? \(\s*<span title="Možná duplicita v archivu — rozhodnete o ní po Obnovit"[^>]*>\s*Možná duplicita\s*<\/span>\s*\) : stavDuplicity\(f\) === 'mozna' \? \(\s*<Link href=\{`\/\$\{rozsah\}\/finance\/faktury\/duplicity`\}/.test(Z.seznam)
+    && (Z.seznam.match(/finance\/faktury\/duplicity`/g) ?? []).length === 2)
+  ok('hlášky o mazání duplicit říkají, že archivovanou je potřeba nejdřív obnovit (databáze u kopie i originálu, appka)',
+    /nejde smazat — rozhodněte o ní v Možných duplicitách \(z archivu ji nejdřív obnovte\)/.test(MIGRACE)
+    && /Rozhodněte o nich v Možných duplicitách \(ty v archivu nejdřív obnovte\)/.test(MIGRACE)
+    && /const JE_DUPLICITA = '[^']*\(z archivu ji nejdřív obnovte\)\.'/.test(Z.akce))
 
   const d = Z.duplicity
   ok(`${ZDE('duplicity')}: pobočku odmítá prvním řádkem, ptá se brány a práva, načte a seskupí, formuláře volají rozhodnoutDuplicitu`,
@@ -579,6 +588,13 @@ const roz = (id, r, original, shoda = 'udaje', vysvetleni = null) => [id, { id, 
   ok('prázdná měna = CZK (žádné upozornění)', upozorneni({ id: 'a', mena: '' }, { id: 'b', mena: 'CZK' }) === '')
   ok('jiné datum a jiný zápis dodavatele se řeknou', /Jiné datum/.test(upozorneni({ id: 'a', datum: '2026-11-02' }, { id: 'b' }))
     && /Jinak zapsaný dodavatel/.test(upozorneni({ id: 'a', dodavatel: 'Makro ČR' }, { id: 'b' })))
+  // Originál potvrzený jako duplicita: kopie by neměla zůstat bez dokladu.
+  const oJe = faktura({ id: 'oj', dup: true, cislo: 'F-7' })
+  const kJe = faktura({ id: 'kj', dup: true, cislo: 'F-7' })
+  const sJe = (r) => D.seskupitDuplicity([oJe, kJe], [], new Map([roz('oj', r, null), roz('kj', 'mozna', 'oj')]))
+    .find((s) => s.klic === 'oj')?.kopie.find((k) => k.faktura.id === 'kj')?.upozorneni.join(' ') ?? '(kopie chybí)'
+  ok('kopie, jejíž originál je „je", to řekne; u „možná" originálu ne',
+    /Originál už je sám potvrzený jako duplicita/.test(sJe('je')) && sJe('mozna') === '')
   ok('nečitelné rozhodnutí z řádku → null hodnoty, ne výjimka',
     D.rozhodnutiZRadku({ id: 'x', duplicita_rozhodnuti: 'snad', duplicita_shoda: 'obsah' })?.rozhodnuti === null
     && D.rozhodnutiZRadku({ id: 'x', duplicita_rozhodnuti: 'snad', duplicita_shoda: 'obsah' })?.shoda === null
