@@ -48,6 +48,8 @@ export type HodnotyZalohy = {
   poznamka: string
   /** Měsíc, ke kterému záloha patří (YYYY-MM-01), jak byl vybraný. */
   mesic: string
+  /** Pobočka výdeje — jen z karty zaměstnance, v Zálohách je z adresy. */
+  pobocka?: string
 }
 
 export type StavVyplaceni =
@@ -92,11 +94,8 @@ function klicOdeslani(formData: FormData): string | null {
   return UUID.test(klic) ? klic : null
 }
 
-export async function vyplatitZalohu(
-  _predchozi: StavVyplaceni,
-  formData: FormData,
-): Promise<StavVyplaceni> {
-  const rozsah = String(formData.get('rozsah') ?? '')
+/** Pole formuláře výplaty — stejná ze Záloh i z karty zaměstnance. */
+function poleVyplaty(formData: FormData) {
   const zamestnanec = String(formData.get('zamestnanec') ?? '')
   const castkaText = String(formData.get('castka') ?? '')
   const poznamka = String(formData.get('poznamka') ?? '').trim()
@@ -111,17 +110,67 @@ export async function vyplatitZalohu(
   const mesic = mesicZFormulare(mesicText)
   const mesicVychozi = mesicZFormulare(formData.get('mesic_vychozi'))
   const hodnoty: HodnotyZalohy = { zamestnanec, castka: castkaText, poznamka, mesic: mesicText }
+  return { zamestnanec, castkaText, poznamka, klic, mesicText, mesic, mesicVychozi, hodnoty }
+}
 
-  if (!zamestnanec) return { stav: 'chyba', text: 'Vyberte, komu se záloha vyplácí.', hodnoty }
+type PoleVyplaty = ReturnType<typeof poleVyplaty>
 
-  const halere = naHalere(castkaText)
-  if (halere === null || halere <= 0) {
-    return {
-      stav: 'chyba',
-      text: 'Částka musí být kladné číslo v korunách, nejvýš na dvě desetinná místa.',
-      hodnoty,
-    }
+/** Částka v haléřích, nebo věta, proč to nejde. */
+function castkaVyplaty(v: PoleVyplaty): number | string {
+  if (!v.zamestnanec) return 'Vyberte, komu se záloha vyplácí.'
+  const halere = naHalere(v.castkaText)
+  return halere === null || halere <= 0
+    ? 'Částka musí být kladné číslo v korunách, nejvýš na dvě desetinná místa.'
+    : halere
+}
+
+/**
+ * Odpověď databáze na výplatu → co ukáže formulář. Společné pro Zálohy
+ * i kartu zaměstnance, ať se příjemce dozví o záloze stejně.
+ */
+async function vysledekVyplaty(
+  data: unknown,
+  v: PoleVyplaty,
+  hodnoty: HodnotyZalohy,
+  tenantId: string,
+): Promise<StavVyplaceni> {
+  const r = (data as { zaloha: string; varovani: string | null; opakovane?: boolean }[])?.[0]
+  if (!r?.zaloha) return { stav: 'chyba', text: 'Záloha se nezapsala.', hodnoty }
+
+  // Příjemci na telefon hned — „máte zálohu k potvrzení". U opakování
+  // ne: upozornění odešlo s prvním zápisem a databáze ho podruhé
+  // nezaložila.
+  const opakovane = r.opakovane === true
+  if (!opakovane) naplanovatPushKeZdroji({ typ: 'zaloha', id: r.zaloha }, tenantId)
+
+  const supabase = await getServerSupabase()
+  const { data: kdo } = await supabase
+    .from('employees')
+    .select('full_name')
+    .eq('id', v.zamestnanec)
+    .maybeSingle()
+
+  return {
+    stav: 'hotovo',
+    komu: kdo?.full_name ?? 'zaměstnanci',
+    castka: v.castkaText.trim(),
+    varovani: r.varovani,
+    opakovane,
+    zaMesic:
+      v.mesic && v.mesicVychozi && v.mesic !== v.mesicVychozi ? popisMesice(v.mesic) : null,
   }
+}
+
+export async function vyplatitZalohu(
+  _predchozi: StavVyplaceni,
+  formData: FormData,
+): Promise<StavVyplaceni> {
+  const rozsah = String(formData.get('rozsah') ?? '')
+  const v = poleVyplaty(formData)
+  const { zamestnanec, poznamka, klic, mesicText, mesic, mesicVychozi, hodnoty } = v
+
+  const halere = castkaVyplaty(v)
+  if (typeof halere === 'string') return { stav: 'chyba', text: halere, hodnoty }
 
   const tenantId = await getCurrentTenantId()
   if (!tenantId) return { stav: 'chyba', text: 'Firmu se nepodařilo načíst.', hodnoty }
@@ -204,31 +253,76 @@ export async function vyplatitZalohu(
   // nevymýšlí druhá.
   if (error) return { stav: 'chyba', text: error.message, hodnoty }
 
-  const r = (data as { zaloha: string; varovani: string | null; opakovane?: boolean }[])?.[0]
-  if (!r?.zaloha) return { stav: 'chyba', text: 'Záloha se nezapsala.', hodnoty }
+  const vysledek = await vysledekVyplaty(data, v, hodnoty, tenantId)
+  if (vysledek.stav === 'hotovo') revalidatePath(adresaZaloh(rozsah))
+  return vysledek
+}
 
-  // Příjemci na telefon hned — „máte zálohu k potvrzení". U opakování
-  // ne: upozornění odešlo s prvním zápisem a databáze ho podruhé
-  // nezaložila.
-  const opakovane = r.opakovane === true
-  if (!opakovane) naplanovatPushKeZdroji({ typ: 'zaloha', id: r.zaloha }, tenantId)
+/**
+ * Vyplacení zálohy Z KARTY ZAMĚSTNANCE (3. 12. 2026: „přidej na kartu
+ * zaměstnance možnost vyplatit zálohu. možnost přidej jen pro
+ * majitele/ku").
+ *
+ * Jen MAJITEL — ne `advances.manage`. První linie je `jeMajitel`
+ * z kontextu, o zápisu rozhoduje znovu databáze: `vyplatit_zalohu_z_karty`
+ * se ptá `app.is_owner` a pak pustí tutéž výplatu jako obrazovka Zálohy
+ * (pobočka, pozastavení, měsíc, číslo odeslání, upozornění). Na Zálohách
+ * se nic nemění, tam dál vyplácí, kdo na to má právo (otázka 322).
+ *
+ * Karta se otevírá i na úrovni firmy, proto pobočka výdeje chodí
+ * z formuláře a ověří se proti pobočkám, které přihlášený vidí
+ * (pravidlo 4). Měsíc je povinný: karta ukazuje i starší měsíce
+ * a z prázdného výběru by se tiše stal měsíc výplaty.
+ */
+export async function vyplatitZalohuZKarty(
+  _predchozi: StavVyplaceni,
+  formData: FormData,
+): Promise<StavVyplaceni> {
+  const v = poleVyplaty(formData)
+  const pobocka = String(formData.get('pobocka') ?? '')
+  const hodnoty: HodnotyZalohy = { ...v.hodnoty, pobocka }
 
-  const { data: kdo } = await supabase
-    .from('employees')
-    .select('full_name')
-    .eq('id', zamestnanec)
-    .maybeSingle()
+  const halere = castkaVyplaty(v)
+  if (typeof halere === 'string') return { stav: 'chyba', text: halere, hodnoty }
 
-  revalidatePath(adresaZaloh(rozsah))
+  const tenantId = await getCurrentTenantId()
+  if (!tenantId) return { stav: 'chyba', text: 'Firmu se nepodařilo načíst.', hodnoty }
 
-  return {
-    stav: 'hotovo',
-    komu: kdo?.full_name ?? 'zaměstnanci',
-    castka: castkaText.trim(),
-    varovani: r.varovani,
-    opakovane,
-    zaMesic: mesic && mesicVychozi && mesic !== mesicVychozi ? popisMesice(mesic) : null,
+  const ctx = await getContext(tenantId)
+  if (!ctx?.jeMajitel) {
+    return { stav: 'chyba', text: 'Vyplatit zálohu z karty zaměstnance smí jen majitel.' }
   }
+  if (!ctx.branches.some((b) => b.id === pobocka)) {
+    return { stav: 'chyba', text: 'Vyberte pobočku, na které zálohu vydáváte.', hodnoty }
+  }
+  if (!v.mesic) {
+    return { stav: 'chyba', text: 'Vyberte měsíc, ke kterému záloha patří.', hodnoty }
+  }
+
+  const supabase = await getServerSupabase()
+  const { data, error } = await supabase.rpc('vyplatit_zalohu_z_karty', {
+    p_tenant: tenantId,
+    p_employee: v.zamestnanec,
+    p_castka: halere,
+    p_poznamka: v.poznamka,
+    p_branch: pobocka,
+    p_klic: v.klic,
+    p_mesic: v.mesic,
+  })
+  // Žádná náhradní cesta přes vyplatit_zalohu: ta majitele nehlídá.
+  if (funkceNeexistuje(error)) {
+    return {
+      stav: 'chyba',
+      text: 'Vyplacení z karty čeká na nasazení databáze. Zatím zálohu vyplaťte v Zálohách.',
+      hodnoty,
+    }
+  }
+  if (error) return { stav: 'chyba', text: error.message, hodnoty }
+
+  const vysledek = await vysledekVyplaty(data, v, hodnoty, tenantId)
+  // Karta, Výdělky, Zálohy i Můj účet počítají zálohu hned.
+  if (vysledek.stav === 'hotovo') revalidatePath('/', 'layout')
+  return vysledek
 }
 
 /**

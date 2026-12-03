@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import Link from "next/link";
 
 import { koruny, nazevMesice } from "@/lib/mzdy";
@@ -55,6 +56,8 @@ export default function SmenyCloveka({
   predchozi,
   nasledujici,
   vysledek,
+  okenkoZaloh = null,
+  vyplata = null,
 }: {
   rozsah: string;
   osoba: { id: string; jmeno: string };
@@ -82,6 +85,10 @@ export default function SmenyCloveka({
   predchozi: { href: string; mesic: string };
   nasledujici: { href: string; mesic: string } | null;
   vysledek: Vysledek | null;
+  /** Okénko „Vyplaceno na zálohách" (zalohy-cloveka.tsx); bez peněz null. */
+  okenkoZaloh?: ReactNode;
+  /** „Vyplatit zálohu" — jen majitel, jinak null. */
+  vyplata?: ReactNode;
 }) {
   const sPenezi = penize !== null;
   const s = souhrnMesice(dny, penize);
@@ -148,6 +155,10 @@ export default function SmenyCloveka({
 
       {vysledek && hlaskaNahore ? <Hlaska vysledek={vysledek} /> : null}
 
+      {/* Záloha jde vyplatit i bez docházky — v měsíci, kde ještě žádná není. */}
+      {dny.length === 0 && okenkoZaloh ? <div className="ds-kpi-mrizka">{okenkoZaloh}</div> : null}
+      {dny.length === 0 ? vyplata : null}
+
       {dny.length === 0 ? (
         <section className="ds-plocha ds-vy-prazdno" role="status">
           <p>
@@ -166,7 +177,7 @@ export default function SmenyCloveka({
         </section>
       ) : (
         <>
-          <div className="ds-kpi-mrizka">
+          <div className={okenkoZaloh ? "ds-kpi-mrizka ds-kpi-pet" : "ds-kpi-mrizka"}>
             <KpiKarta
               ikona="hodiny"
               ton="dobre"
@@ -221,7 +232,9 @@ export default function SmenyCloveka({
                 ]}
               />
             ) : null}
+            {okenkoZaloh}
           </div>
+          {vyplata}
 
           <div className="ds-uc-rozlozeni">
             <div className="ds-uc-dny">

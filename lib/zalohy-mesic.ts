@@ -73,6 +73,43 @@ export function jinyMesicNezVyplata(z: { business_date: string; mesic?: string |
 }
 
 /**
+ * Zálohy, které se počítají ZA MĚSÍC: nestornované a k němu patřící.
+ *
+ * Jedno místo pro součet „za prosinec" na obrazovce Zálohy a pro okénko
+ * „Vyplaceno na zálohách" na kartě zaměstnance (3. 12. 2026). Databáze
+ * počítá totéž (mzdova_karta, vydelky_prehled; hlídá krok146).
+ */
+export function zalohyZaMesic<
+  T extends { stav: string; business_date: string; mesic?: string | null },
+>(zalohy: T[], mesic: string): T[] {
+  return zalohy.filter((z) => z.stav !== 'stornovana' && mesicZalohy(z) === mesic)
+}
+
+/** Poslední den měsíce: „2026-12-01“ → „2026-12-31“. */
+export function konecMesice(mesic: string): string {
+  const den = new Date(Date.UTC(Number(mesic.slice(0, 4)), Number(mesic.slice(5, 7)), 0))
+  return den.toISOString().slice(0, 10)
+}
+
+/**
+ * Okénko „Vyplaceno na zálohách“ na kartě zaměstnance: kolik záloh za
+ * měsíc a kolik jich čeká na potvrzení.
+ *
+ * ČÁSTKU dává databáze (`mzdova_karta.zalohy_haleru`) — tu samou, kterou
+ * odečítá řádek „Na výplatu po zálohách“ na téže kartě. Počet je
+ * z `zalohy_pobocky`, tedy z toho, co ukazují Zálohy. Kdo část poboček
+ * nevidí, dostane záloh míň, než kolik dělá částka — pak se počet neřekne
+ * (`null`), místo aby k celé částce tvrdil neúplné číslo.
+ */
+export function souhrnZaloh<
+  T extends { stav: string; business_date: string; mesic?: string | null; castka_haleru: number },
+>(zalohy: T[], mesic: string, celkemHaleru: number): { pocet: number; nepotvrzenych: number } | null {
+  const za = zalohyZaMesic(zalohy, mesic)
+  if (za.reduce((s, z) => s + z.castka_haleru, 0) !== celkemHaleru) return null
+  return { pocet: za.length, nepotvrzenych: za.filter((z) => z.stav === 'nepotvrzena').length }
+}
+
+/**
  * „Počítá se za listopad 2026" — jen když se záloha počítá jinde, než
  * kdy se vyplatila. Jinak `null`: u běžné zálohy by věta jen překážela.
  */

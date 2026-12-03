@@ -15,6 +15,7 @@ import {
   mesiceKVyberu,
   mesicZalohy,
   popisMesice,
+  zalohyZaMesic,
 } from '@/lib/zalohy-mesic'
 import { nabidkaKVyplaceni } from '@/lib/zalohy-nabidka'
 import {
@@ -282,7 +283,7 @@ export default async function Zalohy({
     ukážou Výdělky. Vyplacené teď za jiný měsíc se řeknou zvlášť.
   */
   const platne = zalohy.filter((z) => z.stav !== 'stornovana')
-  const zaTenhle = platne.filter((z) => mesicZalohy(z) === mesic)
+  const zaTenhle = zalohyZaMesic(zalohy, mesic)
   const jinam = platne.filter((z) => mesicZalohy(z) !== mesic)
   const soucet = zaTenhle.reduce((s, z) => s + z.castka_haleru, 0)
   const soucetJinam = jinam.reduce((s, z) => s + z.castka_haleru, 0)
