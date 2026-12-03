@@ -256,7 +256,7 @@ select pg_temp.check('druhé bankovní připojení na STEJNÝ platební účet (
       :'tenant', 'banka', 'enablebanking', 'zakaznicky', :'ucet'),
     '23505', ''));
 
-update public.integrace_pripojeni set odpojeno_kdy = now() where id = :'pripojeni_banka';
+update public.integrace_pripojeni set stav = 'odpojeno', odpojeno_kdy = now() where id = :'pripojeni_banka';
 
 select pg_temp.check('po odpojení smí na STEJNÝ účet vzniknout nové bankovní připojení',
   pg_temp.projde(

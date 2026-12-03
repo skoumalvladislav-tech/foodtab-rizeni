@@ -2020,6 +2020,17 @@ grant execute on function public.obnovit_fakturu_z_archivu(uuid, uuid) to authen
 -- Ostatní klíče externi_ucet (postup stahování, platnost souhlasu,
 -- registrace, návratová adresa, pokus) jsou provoz — mění je appka
 -- i služba a nehlídají se.
+-- Pro každého platí ještě dvě pravidla (kontrola 3. 12.):
+--   * id a firmu připojení nezmění nikdo (spoušť
+--     trg_hlida_totoznost_pripojeni níž): podle id najde server uložený
+--     přístup i připojení, do kterého návrat z banky zapíše souhlas —
+--     přehozením id dvou čekajících připojení by souhlas zahájený pro
+--     firemní účet dokončil připojení účtu pobočky;
+--   * odpojení banky je stav i čas odpojení najednou — půlku odpojení
+--     appka neukáže ani nestahuje, ale bankovní i platební účet by dál
+--     zabírala. Odpojené připojení proto půlkou neoživí ani služba
+--     (pozdní zápis synchronizace, která začala před odpojením)
+--     a přihlášený půlku nezapíše vůbec — ROZHODNOUT (otázka 178).
 -- ROZHODNOUT (otázka 168): nové připojení k účtu pobočky dál založí
 -- správce integrací bez práva schvalovat — čekající, s prázdnou
 -- bankovní stranou. Bankovní stranu pak doplní jen server:
@@ -2149,6 +2160,31 @@ grant execute on function app.schvalovani_ucet_banky(text, jsonb) to authenticat
 grant execute on function app.schvalovani_pripojeni_zive(text, timestamptz) to authenticated, service_role;
 grant execute on function app.bankovni_ucet_cte_jine_pripojeni(uuid, uuid, text, text, timestamptz, jsonb) to authenticated, service_role;
 
+-- Totožnost připojení: id a firma se nemění, pro nikoho a u žádné
+-- oblasti (tajemství, pokus i prodeje pokladny na id ukazují). Stejný
+-- vzor jako app.hlida_oblast_banky (krok 1). Appka je nemění nikdy.
+create function app.hlida_totoznost_pripojeni()
+returns trigger
+language plpgsql set search_path = ''
+as $$
+begin
+  if new.id is distinct from old.id or new.tenant_id is distinct from old.tenant_id then
+    raise exception 'Identifikátor ani firmu připojení nejde změnit — patří k nim uložený přístup a rozdělaný návrat z banky. Připojení odpojte a založte znovu.'
+      using errcode = 'insufficient_privilege';
+  end if;
+  return new;
+end $$;
+
+comment on function app.hlida_totoznost_pripojeni() is
+  'Spoušť: id a firma připojení se nemění (podle id server hledá uložený '
+  'přístup i připojení, které dokončuje návrat z banky).';
+
+revoke all on function app.hlida_totoznost_pripojeni() from public, anon, authenticated, service_role;
+
+create trigger trg_hlida_totoznost_pripojeni
+  before update of id, tenant_id on public.integrace_pripojeni
+  for each row execute function app.hlida_totoznost_pripojeni();
+
 create function app.integrace_pripojeni_hlida_cil_schvalovani()
 returns trigger
 language plpgsql
@@ -2166,6 +2202,7 @@ declare
   v_ozilo     boolean := false;  -- odpojené připojení znovu živé
   v_oziveni   boolean := false;  -- … a míří na platební účet
   v_ucet      boolean := false;  -- změnilo se, který bankovní účet připojení čte
+  v_pul       boolean := false;  -- nově odpojené jen napůl (stav bez času, nebo naopak)
   v_klic      text;
 begin
   if tg_op = 'INSERT' then
@@ -2175,6 +2212,9 @@ begin
   end if;
 
   if v_banka then
+    v_pul := (new.stav = 'odpojeno') is distinct from (new.odpojeno_kdy is not null)
+             and (tg_op = 'INSERT'
+                  or (old.stav = 'odpojeno') is not distinct from (old.odpojeno_kdy is not null));
     if tg_op = 'UPDATE' then
       v_posk := new.poskytovatel is distinct from old.poskytovatel;
       v_ozilo := not app.schvalovani_pripojeni_zive(old.stav, old.odpojeno_kdy)
@@ -2253,6 +2293,16 @@ begin
       end if;
       -- Zbývá nové připojení k účtu s prázdnou bankovní stranou (otázka 168).
     end if;
+  end if;
+
+  -- Odpojení je stav i čas odpojení najednou. Půlka je podle
+  -- app.pripojeni_je_zive živá (účet zabírá), ale appka ji neukáže ani
+  -- nestahuje — účet by nešel znovu připojit, přesunout ani vypnout.
+  -- Oživit odpojené napůl nesmí nikdo, ani služba; přihlášený půlku
+  -- nezapíše vůbec. ROZHODNOUT (otázka 178).
+  if v_pul and (v_ozilo or v_prihlasen) then
+    raise exception 'Připojení banky se odpojuje i zapíná celé — stav „odpojeno" a čas odpojení patří k sobě.'
+      using errcode = 'check_violation';
   end if;
 
   -- Jeden bankovní účet — jedno živé připojení firmy. Pro každého, i pro

@@ -1,5 +1,8 @@
 -- Finance Fáze 0, krok 4 — kontrola PŘED db push migrace 20261122100000.
--- JEN ČTENÍ (žádný zápis). Otázka 177.
+-- JEN ČTENÍ (žádný zápis). Dva dotazy: dvojice (otázka 177) a připojení
+-- odpojená jen napůl (otázka 178).
+--
+-- 1) DVOJICE
 --
 -- Spoušť 14d nově hlídá „jeden bankovní účet — jedno živé připojení
 -- firmy" pro každého (i majitele a službu) při založení, oživení a změně
@@ -53,3 +56,20 @@ select a.tenant_id,
     or (a.poskytovatel = b.poskytovatel and a.account_uid is not null and a.account_uid = b.account_uid)
     or (a.iban is not null and a.iban = b.iban and a.mena = b.mena)
  order by a.tenant_id, a.id, b.id;
+
+-- 2) PŘIPOJENÍ BANKY ODPOJENÁ JEN NAPŮL (otázka 178)
+--
+-- Odpojení je stav „odpojeno" i čas odpojení najednou. Do téhle opravy
+-- mohl pozdní zápis synchronizace odpojenému připojení vrátit stav
+-- („připojeno" s vyplněným časem odpojení): appka ho neukáže ani
+-- nestahuje, ale jeho bankovní i platební účet databáze po nasazení dál
+-- počítá jako obsazený. Migrace takové řádky nemění, jen nedovolí nové.
+--
+-- Očekávaný výsledek: ŽÁDNÝ řádek. Jinak je po odsouhlasení jednorázově
+-- doplnit na celé odpojení (stav = 'odpojeno', chybějící čas = now()) —
+-- databáze takovou opravu pustí i po nasazení.
+select p.tenant_id, p.id as pripojeni, p.nazev, p.poskytovatel, p.stav, p.odpojeno_kdy
+  from public.integrace_pripojeni p
+ where p.oblast = 'banka'
+   and (p.stav = 'odpojeno') is distinct from (p.odpojeno_kdy is not null)
+ order by p.tenant_id, p.id;
