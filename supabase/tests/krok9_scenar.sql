@@ -239,7 +239,23 @@ select pg_temp.check('i obyčejné zařazení',
 
 reset role;
 
--- Číšníka se to netýká.
+/*
+  Číšníka se to netýká. Vlastní číšník, ne Marek z etapy 0: do Archivu
+  nejde člověk se směnou, která ještě nezačala (20261208100000), a Marek
+  má z kroku 6 směnu na dnešek v 8:00. Ráno by tak tady odmítla pojistka
+  Archivu a kontrola by záležela na tom, v kolik se pouští. Archiv má
+  vlastní scénář (krok145); tady jde o to, že pojistka posledního
+  majitele ostatním nebrání.
+*/
+select set_config('test.user_id', '', false);
+insert into auth.users (id, email, raw_user_meta_data) values
+  ('99900000-0000-4000-8000-000000000009', 'cisnik9@foodtab.cz',
+   '{"full_name":"Číšník Devítka"}');
+insert into public.memberships (tenant_id, user_id, role_id, status, scope)
+values (:'tenant', '99900000-0000-4000-8000-000000000009', null, 'active', 'tenant');
+insert into public.employees (tenant_id, user_id, position_id, full_name, employment_type)
+values (:'tenant', '99900000-0000-4000-8000-000000000009', :'z_servis', 'Číšník Devítka', 'hpp');
+
 set role authenticated;
 select set_config('test.user_id', :'majitel', false);
 
@@ -252,10 +268,9 @@ begin
     Účet číšníka se zjišťuje PŘEDEM. Od 20260925150000 smazání v Lidech
     pozastaví i jeho členství — a profil člověka s pozastaveným členstvím
     kolegové nevidí (`profiles_select_colleagues`). Dotaz na profil při
-    obnovení by vrátil prázdno, obnovení by nic nezměnilo a další
-    scénáře by koukaly na smazaného číšníka.
+    obnovení by vrátil prázdno a obnovení by nic nezměnilo.
   */
-  select user_id into v_cisnik from public.profiles where email = 'cisnik@foodtab.cz';
+  select user_id into v_cisnik from public.profiles where email = 'cisnik9@foodtab.cz';
 
   update public.employees set deleted_at = now()
    where user_id = v_cisnik
@@ -263,7 +278,7 @@ begin
   get diagnostics v_pocet = row_count;
   perform pg_temp.check('smazat číšníka jde', v_pocet = 1);
 
-  -- A zpátky, ať další scénáře nekoukají na smazaného člověka.
+  -- A zpátky.
   update public.employees set deleted_at = null
    where user_id = v_cisnik
      and tenant_id = current_setting('test.tenant')::uuid;
@@ -277,9 +292,16 @@ reset role;
 select pg_temp.check('obnovený číšník je zase aktivním členem firmy',
   exists (select 1 from public.memberships m
           join public.profiles p on p.user_id = m.user_id
-          where p.email = 'cisnik@foodtab.cz'
+          where p.email = 'cisnik9@foodtab.cz'
             and m.tenant_id = current_setting('test.tenant')::uuid
             and m.status = 'active'));
+
+-- Uklidit po sobě, ať ho další scénáře nepočítají mezi lidi firmy. Účet
+-- zůstává: smazat ho nejde (cizí klíč ze sazeb chce přepsat employee_rates
+-- a ta je jen na přidávání), ostatní scénáře ho taky nechávají.
+select set_config('test.user_id', '', false);
+delete from public.memberships where user_id = '99900000-0000-4000-8000-000000000009';
+delete from public.employees   where user_id = '99900000-0000-4000-8000-000000000009';
 
 
 \echo ''
