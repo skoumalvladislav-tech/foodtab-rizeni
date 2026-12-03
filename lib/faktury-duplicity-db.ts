@@ -164,7 +164,6 @@ export async function doplnitRozhodnutiOznacenymSeStavem<T extends Faktura>(
   faktury: T[],
 ): Promise<{ faktury: T[]; rozhodnutiNactena: boolean }> {
   const oznacene = faktury.filter((f) => f.is_duplicate === true).map((f) => f.id)
-  if (oznacene.length === 0) return { faktury, rozhodnutiNactena: true }
   const mapa = await rozhodnutiDuplicit(p, oznacene)
   return { faktury: doplnitRozhodnuti(faktury, mapa), rozhodnutiNactena: mapa !== null }
 }
