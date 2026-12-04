@@ -24,8 +24,13 @@
     s neukončeným příchodem. Hláška řekne kolik směn a od kdy (nebo
     který den chybí odchod) a co udělat dřív. Snímek
     `lide-odmitnuto` dole.
-- **Nesloučeno, nenasazeno.** PR čeká na „sluč 199“; migrace
-  `20261208100000_lide_archiv.sql` na „db push 199“.
+- **Sloučeno a nasazeno 3. 12. 2026.** PR #199 sloučena na „sluč 199“
+  (merge `8ae6046`), migrace `20261208100000_lide_archiv.sql` nasazena na
+  „db push 199“ a ověřena čtením (viz „Nasazení“). Data lidí se
+  nezměnila.
+- **Do Archivu jde hned přesunout nejvýš 7 z 28 lidí** (3. 12. večer). 21 má
+  naplánovanou budoucí směnu, takže je pojistka odmítne, dokud se směny
+  nepřeřadí nebo nezruší. Jestli to tak má být, je otázka 321 a).
 - **Otázka 321** (`docs/hlaseni/otazky.md`): budoucí směny a otevřený
   příchod — odmítnout (zvoleno), nebo vyřešit samo? A mají lidé
   v Archivu zůstat ve **Výdělcích** za měsíce, kdy pracovali? **Dnes
@@ -34,17 +39,17 @@
 
 ## Co je hotové
 
-| co | commit | čeká na db push |
+| co | commit | databáze |
 |---|---|---|
 | Lidé jen živí, odkaz do Archivu s počtem, „Do archivu“, hlášky po přesunu/vrácení; obrazovka Archiv s „Vrátit zpět“; akce poznají, když se nic nezměnilo; `lib/lide-archiv.ts` | `4586343` | — |
-| Migrace `20261208100000_lide_archiv.sql` — spoušť `app.hlida_archivaci` (budoucí směny, otevřený příchod) | `4586343` | **ano** |
+| Migrace `20261208100000_lide_archiv.sql` — spoušť `app.hlida_archivaci` (budoucí směny, otevřený příchod) | `4586343` | **nasazeno 3. 12.** |
 | Scénář `krok145`, testy `prava-osob` (oddíly 10–11) a `lide-archiv` | `4586343`, `a049f9c`, `3ef9fe3` | — |
 | Otázka 321 | `39b940f`, `830f777` | — |
 | Hlášení a snímky | `df55e24` | — |
 | Opravy dvou cizích scénářů, které shodily CI (3. 12.): `krok140` a `krok9` | `88afad0`, `a88e79f`, `d9f9beb` | — |
 
-Větev `zamestnanci-archiv` je přeskládaná na `main` po PR #197
-(`ca35ef8`).
+Větev `zamestnanci-archiv` vycházela z `main` po PR #197 (`ca35ef8`),
+v `main` je od `8ae6046`.
 
 ## Čísla — a z čeho jsou
 
@@ -64,9 +69,9 @@ stará obrazovka kreslila zašedle.
 | … z nich s docházkou tento měsíc | 0 |
 | … z nich vybraní pro upozornění k rezervacím | 0 |
 
-Po sloučení se těch 9 objeví v Archivu (od nejnověji smazaného) a z Lidí
-zmizí. Do databáze se kvůli tomu nic nezapisuje. Pojistka by žádného
-z nich neodmítla — nikdo nemá budoucí směnu.
+Od sloučení těch 9 patří do Archivu (od nejnověji smazaného) a v Lidech
+se nekreslí. Do databáze se kvůli tomu nic nezapisovalo. Čísla ze dne
+nasazení jsou v oddílu „Nasazení“.
 
 ### Testy
 
@@ -157,17 +162,20 @@ v „Na co jsem narazil“ — nejsou z přihlášené aplikace.
 
 ## Co čeká na Šéfíka
 
-- **„sluč 199“** — PR je přeskládaný na `main` po PR #197.
-- **„db push 199“** — jediná migrace `20261208100000_lide_archiv.sql`.
-  Bez ní aplikace funguje taky, jen bez pojistky (přesun člověka
-  s budoucí směnou by prošel jako dosud).
 - **Otázka 321** — a) až e).
+- **Vyzkoušet v aplikaci:** přesunout do Archivu a vrátit jednoho člověka
+  bez směn. Při nasazení se ověřovalo jen čtením databáze.
 
 ## Otázky
 
 - **321** — Archiv: budoucí směny a otevřený příchod (zvoleno:
   odmítnout), Výdělky a Docházka po dnech za minulé měsíce (zvoleno:
   beze změny, ale nahlas), ranní souhrn rezervací, PIN.
+  **Nové číslo k a) a b), 3. 12. večer:** z 28 živých lidí má **21
+  naplánovanou budoucí směnu** a **6 neukončený příchod** (měřeno večer,
+  část z nich je právě v práci). Pojistka by je teď do Archivu nepustila.
+  Když někdo odchází, musí se tedy většinou nejdřív vyřešit jeho směny
+  v Rozpisu.
 
 ## Na co jsem narazil a nešlo to
 
@@ -201,7 +209,8 @@ v „Na co jsem narazil“ — nejsou z přihlášené aplikace.
   Fonts. Stejná náhodná chyba jako 10. 11., další build prošel.
 - **Po sloučení #197 se na `main` nespustily Databáze ani Testy
   aplikace** (`ca35ef8`), proč, nevím. Tentýž kód prověřil běh na téhle
-  PR, která z `ca35ef8` vychází.
+  PR, která z `ca35ef8` vychází. Po sloučení #199 už na `main` běžely
+  a jsou zelené.
 - **Jedno rozbití napoprvé prošlo — kontrola byla slabá.** Když Archiv
   místo práva „Spravovat lidi“ kontroloval „Vidět docházku“, test to
   nepoznal. Měřil to na číšníkovi, který má jen pobočku, a na úrovni
@@ -244,22 +253,51 @@ v „Na co jsem narazil“ — nejsou z přihlášené aplikace.
   akce) — srážka jen v seznamech scénářů (`run.sh`, `databaze.yml`)
   a na konci `otazky.md` (318–320 a 321). Vyřešeno oboje ponecháním,
   razítko `20261208100000` je za `20261206100000` z #197 a nic jiného
-  otevřeného ani v jiných pracovních kopiích za ním není. Finance
-  Fáze 0 (`20261119–20261127`) se bude přerazítkovávat — kdyby nové
-  razítko vyšlo na `20261208100000`, srazí se to nahlas při `db push`.
+  otevřeného ani v jiných pracovních kopiích za ním nebylo. Finance
+  Fáze 0 (`20261119–20261127`) se bude přerazítkovávat — nové razítko
+  teď musí být vyšší než `20261208100000`.
 
 ## Kde jsem skončil a co zbývá
 
 - Hotové celé zadání: obrazovky, pojistka, scénář, testy, rozbití,
   počty z živé databáze, otázka, snímky. Krok nikde nezůstal napůl.
-- Zbývá jen to, co patří Šéfíkovi: sloučit, `db push`, odpovědět na 321.
-- **Po `db push` ověřit:** že spoušť v databázi je
-  (`trg_hlida_archivaci` na `employees`) a v aplikaci jednou přesunout
-  a vrátit někoho bez směn — v Archivu se má objevit a zase zmizet.
+- Sloučeno a nasazeno, spoušť `trg_hlida_archivaci` v databázi je.
+- Zbývá to, co patří Šéfíkovi: odpovědět na 321 a v aplikaci jednou
+  přesunout a vrátit někoho bez směn — v Archivu se má objevit a zase
+  zmizet.
 - Až se rozhodne 321 c (Výdělky za minulé měsíce), je to samostatné
   zadání pro výpočty mezd.
 
-## Nenasazoval jsem
+## Nasazení (3. 12. 2026)
 
-Nic jsem neslučoval, nedělal `db push` ani nezapisoval do ostré
-databáze. Nad živou databází běžely jen čtecí SELECTy (počty nahoře).
+Na Šéfíkovy pokyny „sluč 199“ a „db push 199“. Sloučení, nasazení
+i měření databáze dělala nasazovací relace, ne ta, která psala kód; stav
+kontrol na GitHubu a Vercelu jsem si přečetl i sám.
+
+- **Sloučení:** merge `8ae6046`, kontroly PR všechny zelené. Na `main`
+  pak prošly Aplikace, Databáze i „Migrace jen přibývají“ a Vercel
+  produkce pro `8ae6046` je v pořádku.
+- **Odkud:** nasazovací worktree `foodtab-nasazeni` na `main` `8ae6046`,
+  projekt `spekntcsuroqhehmjssv` / `foodtab-test`.
+- **`migration list` před nasazením:** nenasazená jediná migrace
+  `20261208100000`.
+
+**Z výpisu `db push`:**
+
+```
+Applying migration 20261208100000_lide_archiv.sql...
+{"upToDate":false,"dryRun":false,"migrations":["20261208100000_lide_archiv.sql"],"seeds":[],"roles":[],"message":"Finished supabase db push."}
+```
+
+**Ověření** (jen čtení):
+
+| co | před | po |
+|---|---|---|
+| živí lidé / v Archivu | 28 / 9 | **28 / 9** |
+| otisk `deleted_at` všech lidí | `f3098eaeae74ac5e2a474d14a7a5e31f` | **shodný** |
+| spouště na `employees` | 8 | **9**, přibyla `trg_hlida_archivaci` |
+| obě nové funkce | — | security definer, prázdná `search_path`, `authenticated` ani `anon` je nespustí |
+| `schema_migrations` | — | migrace zapsaná |
+
+Živých lidí je o dva víc než 2. 12. (26); nasazení na tom nic nezměnilo,
+28 jich bylo už před ním.
