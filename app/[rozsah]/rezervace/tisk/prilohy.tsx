@@ -105,15 +105,30 @@ async function vCase<T>(prace: (signal: AbortSignal) => Promise<T>, konec: Abort
   }
 }
 
-/** Připraví přílohy a dá je vědět tlačítku i listům uvnitř. */
+/**
+ * Připraví přílohy a dá o nich vědět tlačítku i listům uvnitř. Klíč: když
+ * se stránka obnoví se stejnými přílohami, nepřipravují se znovu; s jinými
+ * se začne od začátku.
+ */
 export function PripravaPriloh({ prilohy, children }: { prilohy: PrilohaTisku[]; children: ReactNode }) {
+  const cekajici = kPriprave(prilohy)
+  return (
+    <Pripravovat key={cekajici.map((p) => p.id).join()} prilohy={cekajici}>
+      {children}
+    </Pripravovat>
+  )
+}
+
+function Pripravovat({ prilohy, children }: { prilohy: PrilohaTisku[]; children: ReactNode }) {
+  const [cekajici] = useState(prilohy)
   const [stavy, setStavy] = useState<Record<string, Stav>>({})
+
   useEffect(() => {
     const konec = new AbortController()
     const adresy: string[] = []
     void (async () => {
       let zbyvaStran = MAX_STRAN_PDF
-      for (const p of kPriprave(prilohy)) {
+      for (const p of cekajici) {
         let stav: Stav
         try {
           const hotove = await vCase((signal) => stranky(p, zbyvaStran, signal), konec.signal)
@@ -134,9 +149,8 @@ export function PripravaPriloh({ prilohy, children }: { prilohy: PrilohaTisku[];
       konec.abort()
       for (const url of adresy) URL.revokeObjectURL(url)
     }
-  }, [prilohy])
+  }, [cekajici])
 
-  const cekajici = kPriprave(prilohy)
   const hotovo = cekajici.filter((p) => stavy[p.id]).length
   return <Kontext value={{ stavy, celkem: cekajici.length, hotovo }}>{children}</Kontext>
 }

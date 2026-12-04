@@ -78,7 +78,7 @@ export type VolbyTisku = {
   jenAkce: boolean
   /** I zrušené a ty, kdo nedorazili. */
   sZrusenymi: boolean
-  /** Bez příloh — jen přehled (výchozí je tisknout i přílohy, otázka 322). */
+  /** Bez příloh — jen přehled (výchozí je tisknout i přílohy, otázka 323). */
   bezPriloh: boolean
   /**
    * Pobočky vybrané v „Zobrazit“ Rozpisu směn (id); prázdné = všechny
