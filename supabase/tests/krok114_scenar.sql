@@ -2716,6 +2716,15 @@ select (count(*) filter (where pg_temp.spadne_hlaskou(format($s$insert into publ
                     ('{"iban": "CZ0001140000000000000098"}'::jsonb), ('{"mena": "CZK"}'::jsonb)) k(strana) \gset
 select pg_temp.projde(format($s$insert into public.integrace_pripojeni (tenant_id, oblast, poskytovatel, rezim, nazev, stav, platebni_ucet_id, externi_ucet)
     values (%L, 'banka', 'kb_adaa', 'zakaznicky', 'Krok114 12j Bára prázdná', 'pripojuje_se', %L, '{}'::jsonb)$s$, :'firma', :'u_j_bara')) as v4 \gset
+-- I bez platebního účtu: tam pravidla neotevře změna cíle (v_cil), jen
+-- sama bankovní strana (schválné rozbití R6a to bez tohoto měření prošlo).
+select (count(*) filter (where pg_temp.spadne_hlaskou(format($s$insert into public.integrace_pripojeni (tenant_id, oblast, poskytovatel, rezim, nazev, stav, platebni_ucet_id, externi_ucet)
+      values (%L, 'banka', 'kb_adaa', 'zakaznicky', 'Krok114 12j Bára bez účtu', 'pripojuje_se', null, %L::jsonb)$s$, :'firma', k.strana),
+    '42501', 's prázdnou bankovní stranou')))::text || '/' || count(*)::text as v6
+  from (values (jsonb_build_object('souhlas_dal', :'bara'::text)), (jsonb_build_object('zahajil', :'bara'::text)),
+               ('{"ucty": [{"account_id": "K114-KB-CIZI-J", "iban": "CZ0001140000000000000098"}]}'::jsonb),
+               ('{"iban": "CZ0001140000000000000098"}'::jsonb), ('{"mena": "CZK"}'::jsonb),
+               ('{"account_id": "K114-KB-CIZI-J"}'::jsonb)) k(strana) \gset
 reset role;
 select set_config('test.user_id', '', false);
 select id as c_j_iva from public.integrace_pripojeni where platebni_ucet_id = :'u_j_iva' \gset
@@ -2725,9 +2734,10 @@ select set_config('test.user_id', :'iva', false);
 select pg_temp.hodnota(format('select public.vybrat_bankovni_ucet(%L, %L, %L)', :'firma', :'c_j_iva', 'K114-SE-CIZI-J')) as v5 \gset
 reset role;
 select set_config('test.user_id', '', false);
-select pg_temp.check('prázdná bankovní strana: Iva (jen PA) ani Bára nezaloží čekající, „vyžaduje pozornost" ani „chyba" připojení se souhlasem, zahajitelem, seznamem účtů, IBAN ani měnou — 42501; s prázdnou ano a bankovní účet si z něj pak nevybere — naměřeno: '
-    || :'v' || ' / ' || :'v2' || ' / ' || :'v3' || ' / ' || :'v4' || ' / ' || :'v5',
-  :'v' = '15/15' and :'v2'::boolean and :'v3' = '15/15' and :'v4'::boolean and :'v5' <> 'pripojeno'
+select pg_temp.check('prázdná bankovní strana: Iva (jen PA) ani Bára nezaloží čekající, „vyžaduje pozornost" ani „chyba" připojení se souhlasem, zahajitelem, seznamem účtů, IBAN ani měnou, Bára ani bez platebního účtu — 42501; s prázdnou ano a bankovní účet si z něj pak nevybere — naměřeno: '
+    || :'v' || ' / ' || :'v2' || ' / ' || :'v3' || ' / ' || :'v4' || ' / ' || :'v5' || ' / ' || :'v6',
+  :'v' = '15/15' and :'v2'::boolean and :'v3' = '15/15' and :'v4'::boolean and :'v5' <> 'pripojeno' and :'v6' = '6/6'
+  and not exists (select 1 from public.integrace_pripojeni where nazev = 'Krok114 12j Bára bez účtu')
   and (select externi_ucet::text || stav from public.integrace_pripojeni where id = :'c_j_iva') = '{}pripojuje_se'
   and (select externi_ucet::text || stav from public.integrace_pripojeni where id = :'c_j_bara') = '{}pripojuje_se'
   and (select count(*) from public.integrace_pripojeni where platebni_ucet_id in (:'u_j_iva', :'u_j_bara')) = 2);
