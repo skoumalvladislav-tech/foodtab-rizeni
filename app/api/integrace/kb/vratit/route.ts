@@ -4,7 +4,7 @@ import { getServerSupabase } from '@/lib/supabase/server'
 import { zasifrovat } from '@/lib/integrace-klice'
 import { precistTajemstviBanky } from '@/lib/banka/tajemstvi'
 import { konfiguraceKb, platnostSouhlasu, nactiUcty, vymenitKod, ziskatAccessToken, type ExterniUcetKb, type TajemstviKb } from '@/lib/kb-adaa'
-import { precistStavKb } from '@/lib/kb-adaa-stav'
+import { adresaNavratu, precistStavKb } from '@/lib/kb-adaa-stav'
 import { synchronizovatKbPripojeni } from '@/lib/kb-adaa-sync'
 import { ucetKbJinde } from '@/lib/kb-adaa-ucty'
 import { klientUlohy } from '@/lib/supabase/uloha'
@@ -43,9 +43,8 @@ export async function GET(request: NextRequest) {
   const stav = precistStavKb(searchParams.get('state'))
   if (!stav || stav.f !== 'souhlas') return NextResponse.redirect(new URL('/', request.url))
 
-  // Prázdný rozsah by z adresy udělal `//finance/…` (jiný server) — pak raději na úvod.
-  const cil = (parametry: Record<string, string>) =>
-    NextResponse.redirect(new URL(stav.r ? `/${stav.r}/finance/integrace/banka?${new URLSearchParams(parametry)}` : '/', request.url))
+  // Jen vnitřní cesta appky — prázdný nebo podvržený rozsah (`//cizi.test`, `..`) vede na úvod (adresaNavratu).
+  const cil = (parametry: Record<string, string>) => NextResponse.redirect(adresaNavratu(stav.r, parametry, request.url))
 
   const konf = konfiguraceKb()
   if (!konf) return cil({ chyba: 'Napojení na Komerční banku není na serveru nastavené.' })

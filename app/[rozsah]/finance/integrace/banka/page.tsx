@@ -10,7 +10,7 @@ import { jeNakonfigurovano as enableBankingNakonfigurovano, nactiBanky } from '@
 import { jeNakonfigurovano as saltEdgeNakonfigurovano, nactiBankyCz, nactiUctySaltEdge } from '@/lib/integrace-saltedge'
 import { konfiguraceKb, type ExterniUcetKb } from '@/lib/kb-adaa'
 import { posunoutDen } from '@/lib/pokladna-cas'
-import { volbaUctu, type VolbaUctu } from '@/lib/finance-ucty-pobocek'
+import { ucetPripojeniKb, volbaUctu, volbyUctuPodleId } from '@/lib/finance-ucty-pobocek'
 import Sdeleni from '@/app/sdeleni'
 import Nadpis from '../../../nadpis'
 import Navigace from '../../navigace'
@@ -151,7 +151,7 @@ export default async function FinanceIntegraceBanka({
   // U každého účtu i pobočka: banka připojená k účtu pobočky dá její platby
   // schvalovat tomu, kdo schvaluje na té pobočce (lib/finance-ucty-pobocek.ts).
   const pobocky = (pobockyRes.data ?? []) as { id: string; name: string; active: boolean }[]
-  const volbaPodleId = new Map<string, VolbaUctu>(ucty.map((u) => [u.id, volbaUctu(u, pobocky)]))
+  const volbaPodleId = volbyUctuPodleId(ucty, pobocky)
   const volneUcty = ucty.filter((u) => !propojeneUctyId.has(u.id)).map((u) => volbaUctu(u, pobocky))
 
   let zustatky: Zustatek[] = []
@@ -169,7 +169,8 @@ export default async function FinanceIntegraceBanka({
     return zustatky.find((z) => z.platebni_ucet_id === ucetId && z.typ === typ) ?? null
   }
 
-  const nazevUctu = (id: string | null) => (id ? volbaPodleId.get(id)?.popis : undefined) ?? '—'
+  // Název i s pobočkou a hodnota volby pro DetailKb — jedna čistá funkce (lib/finance-ucty-pobocek.ts, kontrola 7. kola, nález 11).
+  const nazevUctu = (id: string | null) => ucetPripojeniKb(id, volbaPodleId).nazevPlatebnihoUctu
 
   /*
     Seznam bank se natáhne jen když je appka nakonfigurovaná — appka ho
@@ -281,8 +282,7 @@ export default async function FinanceIntegraceBanka({
                     <DetailKb
                       rozsah={rozsah}
                       pripojeni={p}
-                      nazevPlatebnihoUctu={nazevUctu(p.platebni_ucet_id)}
-                      volbaPlatebnihoUctu={(p.platebni_ucet_id ? volbaPodleId.get(p.platebni_ucet_id)?.hodnota : undefined) ?? null}
+                      {...ucetPripojeniKb(p.platebni_ucet_id, volbaPodleId)}
                       smiPsat={smiPsat}
                       prostrediServeru={konfKb?.prostredi ?? null}
                       dnesIso={dnesIso}

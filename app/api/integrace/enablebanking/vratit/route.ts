@@ -5,7 +5,7 @@ import { enableBankingProvider, podepsatJwt } from '@/lib/integrace-enablebankin
 import { ZDROJ_BANKY_API } from '@/lib/banka/konektor'
 import { hlaskaPrvnihoZustatku } from '@/lib/banka/zapis'
 import { klientUlohy } from '@/lib/supabase/uloha'
-import { precistStavKb } from '@/lib/kb-adaa-stav'
+import { adresaNavratu, precistStavKb } from '@/lib/kb-adaa-stav'
 import { dokoncitNavratZBanky, navratPatriZahajiteli, type KlientSluzby } from '@/lib/banka/strana-pripojeni'
 
 /**
@@ -38,8 +38,8 @@ export async function GET(request: NextRequest) {
   const pripojeniId = stav.p
   const rozsah = stav.r
 
-  const cil = (parametry: Record<string, string>) =>
-    NextResponse.redirect(new URL(`/${rozsah}/finance/integrace/banka?${new URLSearchParams(parametry)}`, request.url))
+  // Jen vnitřní cesta appky (adresaNavratu) — podpis sám cizí server nezastaví (kontrola 7. kola, nález 2).
+  const cil = (parametry: Record<string, string>) => NextResponse.redirect(adresaNavratu(rozsah, parametry, request.url))
 
   const supabase = await getServerSupabase()
   // Kdo se z banky vrátil = kdo souhlas v bance dal (souhlas_dal).

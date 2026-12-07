@@ -193,6 +193,29 @@ export function volbaUctu(
 
 export type VybranyUcet = { ucetId: string; pobocka: string | null }
 
+/** Volby všech platebních účtů podle id (stránka Banka). */
+export function volbyUctuPodleId(
+  ucty: readonly { id: string; nazev: string; branch_id: string | null }[],
+  pobocky: readonly Pobocka[],
+): Map<string, VolbaUctu> {
+  return new Map(ucty.map((u) => [u.id, volbaUctu(u, pobocky)]))
+}
+
+/**
+ * Platební účet připojení na stránce Banka (DetailKb): název i s pobočkou
+ * a hodnota volby `id::pobočka|firma`, kterou tlačítko „Dokončit
+ * připojení v KB" posílá do zahajitPripojeniKb — holé id by akce
+ * odmítla („Vyberte platební účet."). `null` = účet v seznamu není
+ * (vypnutý). Kontrola 7. kola, nález 11.
+ */
+export function ucetPripojeniKb(
+  platebniUcetId: string | null,
+  volbyPodleId: ReadonlyMap<string, VolbaUctu>,
+): { nazevPlatebnihoUctu: string; volbaPlatebnihoUctu: string | null } {
+  const v = platebniUcetId ? volbyPodleId.get(platebniUcetId) : undefined
+  return { nazevPlatebnihoUctu: v?.popis ?? '—', volbaPlatebnihoUctu: v?.hodnota ?? null }
+}
+
 /** Účet a pobočka z hodnoty volby; hodnota bez pobočky (nebo rozbitá) = nic nevybráno. */
 export function ucetZVolby(hodnota: unknown): VybranyUcet | null {
   const casti = String(hodnota ?? '').split('::')

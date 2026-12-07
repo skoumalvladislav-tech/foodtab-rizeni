@@ -6,7 +6,7 @@ import { precistTajemstviBanky } from '@/lib/banka/tajemstvi'
 import { klientUlohy } from '@/lib/supabase/uloha'
 import { navratPatriZahajiteli, ulozitTajemstviPokusu, type KlientSluzby } from '@/lib/banka/strana-pripojeni'
 import { adresaAutorizace, konfiguraceKb, rozsifrovatRegistraci, type ExterniUcetKb, type RegistraceKlienta, type TajemstviKb } from '@/lib/kb-adaa'
-import { precistStavKb, vytvoritStavKb, type StavKb } from '@/lib/kb-adaa-stav'
+import { adresaNavratu, precistStavKb, vytvoritStavKb, type StavKb } from '@/lib/kb-adaa-stav'
 
 /**
  * Návrat z registrace aplikace u Komerční banky (`registrationBackUri`
@@ -122,8 +122,8 @@ export async function GET(request: NextRequest) {
   const ucet = (pripojeni.externi_ucet ?? {}) as ExterniUcetKb
 
   const rozsah = stav.r || ucet.rozsah || ''
-  const cil = (parametry: Record<string, string>) =>
-    NextResponse.redirect(new URL(rozsah ? `/${rozsah}/finance/integrace/banka?${new URLSearchParams(parametry)}` : '/', request.url))
+  // Rozsah z připojení (externi_ucet.rozsah) zapisuje i přihlášený — jen vnitřní cesta appky (adresaNavratu).
+  const cil = (parametry: Record<string, string>) => NextResponse.redirect(adresaNavratu(rozsah, parametry, request.url))
   const oznacitChybu = async (duvod: string) => {
     await supabase.from('integrace_pripojeni').update({ stav: 'chyba', posledni_chyba: duvod }).eq('id', pripojeni.id).is('odpojeno_kdy', null)
     return cil({ chyba: duvod })

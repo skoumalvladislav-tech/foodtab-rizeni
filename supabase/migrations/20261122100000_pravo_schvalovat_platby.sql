@@ -2212,6 +2212,17 @@ begin
   end if;
 
   if v_banka then
+    -- Bankovní strana je objekt — pro každého, i službu (kontrola 7. kola,
+    -- nález 1). V poli nebo skaláru `->>` žádný klíč nevidí: pravidla
+    -- níž by mlčela a `externi_ucet || {…}` (banka_dokoncit_fio) by
+    -- z pole udělalo pole s objektem, ve kterém obdoba ucetKbJinde číslo
+    -- účtu nenajde — tentýž bankovní účet by četla dvě živá připojení.
+    -- Hlídá se při založení i každé změně, kterou spoušť sleduje;
+    -- staré řádky jiného tvaru vypíše docs/finance-faze0-k4-pred-nasazenim.sql.
+    if new.oblast = 'banka' and jsonb_typeof(new.externi_ucet) is distinct from 'object' then
+      raise exception 'Údaje připojení banky (externi_ucet) musí být objekt — v poli ani v jednoduché hodnotě by databáze bankovní účet nepoznala.'
+        using errcode = 'check_violation';
+    end if;
     v_pul := (new.stav = 'odpojeno') is distinct from (new.odpojeno_kdy is not null);
     if tg_op = 'UPDATE' then
       v_posk := new.poskytovatel is distinct from old.poskytovatel;
@@ -2309,12 +2320,18 @@ begin
   -- účtu, měna). Běžná synchronizace (postup stahování, stav) se neptá.
   -- ROZHODNOUT (otázka 177): dvojice z doby před migrací spoušť nemění
   -- ani neodpojí; před db push je vypíše docs/finance-faze0-k4-pred-nasazenim.sql.
-  if v_banka and new.oblast = 'banka'
-     and (tg_op = 'INSERT' or v_ozilo or v_ucet)
-     and app.bankovni_ucet_cte_jine_pripojeni(new.tenant_id, new.id, new.poskytovatel,
-                                              new.stav, new.odpojeno_kdy, new.externi_ucet) then
-    raise exception 'Tenhle bankovní účet už čte jiné živé připojení firmy — dvě připojení by tytéž platby z banky zapsala na dva platební účty. Nejdřív odpojte to druhé.'
-      using errcode = 'unique_violation';
+  if v_banka and new.oblast = 'banka' and (tg_op = 'INSERT' or v_ozilo or v_ucet) then
+    -- Souběh: dvě transakce (dvě dokončení Fio, výběr účtu a návrat
+    -- z banky) by se zeptaly dřív, než jedna z nich zapíše, a prošly by
+    -- obě. Zámek na firmu je seřadí — druhá čeká, až první skončí,
+    -- a dotaz níž (nový snímek dat) její zápis už vidí. Kontrola 7. kola,
+    -- nález 1.
+    perform pg_advisory_xact_lock(hashtextextended('integrace_pripojeni:banka_ucet:' || new.tenant_id::text, 0));
+    if app.bankovni_ucet_cte_jine_pripojeni(new.tenant_id, new.id, new.poskytovatel,
+                                            new.stav, new.odpojeno_kdy, new.externi_ucet) then
+      raise exception 'Tenhle bankovní účet už čte jiné živé připojení firmy — dvě připojení by tytéž platby z banky zapsala na dva platební účty. Nejdřív odpojte to druhé.'
+        using errcode = 'unique_violation';
+    end if;
   end if;
   return new;
 end $$;
@@ -2594,3 +2611,75 @@ grant execute on function app.banka_uloz_tajemstvi(uuid, uuid, uuid, text, text)
 grant execute on function public.banka_uloz_tajemstvi(uuid, uuid, uuid, text, text) to service_role;
 grant execute on function app.banka_dokoncit_fio(uuid, uuid, uuid, text, text, text, text, text) to service_role;
 grant execute on function public.banka_dokoncit_fio(uuid, uuid, uuid, text, text, text, text, text) to service_role;
+
+-- 14g. Pohyby z banky zapíše synchronizace jen za ŽIVÉ připojení, které
+-- míří na tentýž platební účet (kontrola 7. kola, nález 0).
+-- Synchronizace si na začátku přečte platebni_ucet_id a pak stahuje
+-- z banky (u KB až desítky sekund). Kdo připojení mezitím odpojí, smí
+-- prázdný účet přesunout na pobočku (14a, otázka 167) — pozdní zápis by
+-- pak pohyby bankovního účtu firmy uložil u pobočky jako banka_api
+-- (důvěryhodné, páruje je schvalovatel pobočky). Kontrola v appce před
+-- zápisem by okno jen zúžila. Proto zápis z banky jde JEN touto funkcí,
+-- která v téže transakci jako zápis:
+--   * zamkne řádek připojení (for share) — odpojení, přesměrování nebo
+--     změna bankovní strany počká, až zápis doběhne, a přesun účtu pak
+--     už platby vidí (14a); odpojení, které doběhlo dřív, zápis vidí;
+--   * odmítne připojení odpojené (app.pripojeni_je_zive), jiné oblasti,
+--     a připojení, které míří na jiný platební účet, než který si běh
+--     přečetl na začátku.
+-- Firmu bere z připojení. Starou cestu (importovat_vypis,
+-- importovat_transakce) služba volat nesmí — revoke od service_role;
+-- přihlášený je dál volá pro nahraný výpis (banka_api mu odmítnou samy).
+-- S právy vlastníka (pro spouště je to zápis služby jako dřív), volá jen
+-- service_role. ROZHODNOUT (otázka 179).
+create function app.importovat_vypis_banky(
+  p_pripojeni uuid, p_ucet uuid, p_soubor_nazev text, p_soubor_hash text, p_radky jsonb)
+returns table (davka_id uuid, pocet_novych integer)
+language plpgsql security definer set search_path = ''
+as $$
+declare
+  v_tenant   uuid;
+  v_ucet     uuid;
+  v_oblast   text;
+  v_stav     text;
+  v_odpojeno timestamptz;
+begin
+  select c.tenant_id, c.platebni_ucet_id, c.oblast, c.stav, c.odpojeno_kdy
+    into v_tenant, v_ucet, v_oblast, v_stav, v_odpojeno
+    from public.integrace_pripojeni c
+   where c.id = p_pripojeni
+     for share;
+  if not found or v_oblast is distinct from 'banka' or not app.pripojeni_je_zive(v_stav, v_odpojeno) then
+    raise exception 'Připojení banky je odpojené nebo neexistuje — pohyby stažené před odpojením se nezapíší.'
+      using errcode = 'check_violation';
+  end if;
+  if p_ucet is null or v_ucet is distinct from p_ucet then
+    raise exception 'Připojení banky mezitím míří na jiný platební účet — pohyby se nezapíší, stáhne je příští synchronizace.'
+      using errcode = 'check_violation';
+  end if;
+  return query
+    select v.davka_id, v.pocet_novych
+      from public.importovat_vypis(v_tenant, p_ucet, 'banka_api', p_soubor_nazev, p_soubor_hash, p_radky) v;
+end $$;
+
+comment on function app.importovat_vypis_banky(uuid, uuid, text, text, jsonb) is
+  'Zápis stažení z banky (banka_api): jen za živé připojení, které míří na '
+  'daný platební účet; řádek připojení zamkne do konce zápisu (for share). '
+  'Jediná cesta služby k pohybům z banky.';
+
+create function public.importovat_vypis_banky(
+  p_pripojeni uuid, p_ucet uuid, p_soubor_nazev text, p_soubor_hash text, p_radky jsonb)
+returns table (davka_id uuid, pocet_novych integer)
+language sql security invoker set search_path = ''
+as $$
+  select * from app.importovat_vypis_banky(p_pripojeni, p_ucet, p_soubor_nazev, p_soubor_hash, p_radky)
+$$;
+
+revoke all on function app.importovat_vypis_banky(uuid, uuid, text, text, jsonb) from public, anon, authenticated, service_role;
+revoke all on function public.importovat_vypis_banky(uuid, uuid, text, text, jsonb) from public, anon, authenticated, service_role;
+grant execute on function app.importovat_vypis_banky(uuid, uuid, text, text, jsonb) to service_role;
+grant execute on function public.importovat_vypis_banky(uuid, uuid, text, text, jsonb) to service_role;
+-- Stará cesta: přihlášený dál (nahraný výpis), služba už ne.
+revoke execute on function public.importovat_vypis(uuid, uuid, text, text, text, jsonb) from service_role;
+revoke execute on function public.importovat_transakce(uuid, uuid, uuid, text, jsonb) from service_role;
+

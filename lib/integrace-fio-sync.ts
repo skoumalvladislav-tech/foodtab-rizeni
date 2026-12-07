@@ -123,6 +123,8 @@ export async function synchronizovatFioPripojeni(integracePripojeniId: string): 
     tenantId: pripojeni.tenant_id,
     ucetId: pripojeni.platebni_ucet_id,
     zdroj: ZDROJ_BANKY_API,
+    // Databáze zápis odmítne, když připojení mezitím někdo odpojil (14g).
+    pripojeniId: integracePripojeniId,
     souborNazev: `fio-sync-${new Date().toISOString().slice(0, 10)}`,
     souborHash: `fio-${integracePripojeniId}-${Date.now()}`,
     pohyby: vysledekFio.radky,

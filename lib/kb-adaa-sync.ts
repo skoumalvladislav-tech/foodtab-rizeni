@@ -124,6 +124,8 @@ export async function synchronizovatKbPripojeni(pripojeniId: string): Promise<Vy
         tenantId: pripojeni.tenant_id,
         ucetId: pripojeni.platebni_ucet_id,
         zdroj: ZDROJ_BANKY_API,
+        // Databáze zápis odmítne, když připojení mezitím někdo odpojil (14g).
+        pripojeniId,
         souborNazev: `kb-adaa-sync-${new Date().toISOString().slice(0, 10)}`,
         souborHash: `kb-adaa-${pripojeniId}-${Date.now()}`,
         pohyby: radky,

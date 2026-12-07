@@ -99,6 +99,8 @@ export async function synchronizovatSaltEdgePripojeni(integracePripojeniId: stri
       tenantId: pripojeni.tenant_id,
       ucetId: pripojeni.platebni_ucet_id,
       zdroj: ZDROJ_BANKY_API,
+      // Databáze zápis odmítne, když připojení mezitím někdo odpojil (14g).
+      pripojeniId: integracePripojeniId,
       souborNazev: `saltedge-sync-${new Date().toISOString().slice(0, 10)}`,
       souborHash: `saltedge-${integracePripojeniId}-${Date.now()}-${odId ?? 'p1'}`,
       pohyby: vysledekStranky.radky,
