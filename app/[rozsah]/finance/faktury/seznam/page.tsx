@@ -216,6 +216,14 @@ export default async function FakturySeznam({
     ((mesicniData ?? []) as unknown as { duzp: string | null }[]).map((r) => r.duzp?.slice(0, 7)).filter((x): x is string => Boolean(x)),
   )).sort((a, b) => b.localeCompare(a))
 
+  // Nad frontou „Nutná ruční kontrola" karta nového přečtení (krok 8):
+  // kolik návrhů čeká na potvrzení. Bez migrace (nebo při chybě) bez počtu.
+  const navrhyPrecteni = filtry.kontrola && !filtry.archiv
+    ? await pristupFaktury.supabase.from('faktury_navrhy_precteni').select('id', { count: 'exact', head: true })
+      .eq('tenant_id', tenantId).eq('stav', 'navrh')
+    : null
+  const cekaNavrhu = navrhyPrecteni && !navrhyPrecteni.error ? (navrhyPrecteni.count ?? 0) : 0
+
   const zaklad = `/${rozsah}/finance/faktury/seznam`
   function stavPole(prepis: Partial<Record<'stav' | 'mesic' | 'kontrola' | 'archiv' | 'dodavatel' | 'dodavatel_id' | 'hledat' | 'duplicity', string | undefined>>) {
     const p = new URLSearchParams()
@@ -300,6 +308,16 @@ export default async function FakturySeznam({
             {mesice.map((m) => (
               <Link key={m} href={stavPole({ mesic: m })} className="ft-tl ft-tl-male" style={filtry.mesic === m ? { borderColor: 'var(--mosaz)' } : undefined}>{m}</Link>
             ))}
+          </div>
+        ) : null}
+
+        {navrhyPrecteni ? (
+          <div style={{ ...karta, display: 'flex', gap: '12px', flexWrap: 'wrap', alignItems: 'center', borderColor: 'var(--mosaz)' }}>
+            <p style={{ margin: 0, fontSize: '13.5px', flex: '1 1 260px' }}>
+              Faktury z fronty, které mají soubor ve Foodtabu, může AI přečíst znovu — výsledek je jen návrh k potvrzení.
+              {cekaNavrhu > 0 ? ` Čeká ${cekaNavrhu} ${cekaNavrhu === 1 ? 'návrh' : cekaNavrhu < 5 ? 'návrhy' : 'návrhů'}.` : ''}
+            </p>
+            <Link href={`/${rozsah}/finance/faktury/precteni`} className="ft-tl ft-tl-male">Přečíst frontu znovu →</Link>
           </div>
         ) : null}
 
