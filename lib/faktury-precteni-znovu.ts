@@ -25,7 +25,7 @@ import 'server-only'
  * dopředu za celou dávku, ne doklad po dokladu, a „zastavit při první
  * chybě účtu" by nešlo. Synchronní čtení s limitem za minutu je
  * jednodušší a celé pod kontrolou; cenu dávkového API obrazovka jen
- * ukazuje pro srovnání (otázka 242).
+ * ukazuje pro srovnání. ROZHODNOUT: (otázka 242)
  */
 
 import Anthropic from '@anthropic-ai/sdk'

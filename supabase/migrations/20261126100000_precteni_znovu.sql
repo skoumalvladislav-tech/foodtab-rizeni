@@ -664,7 +664,7 @@ grant execute on function public.precteni_zastavit_beh(uuid, uuid) to authentica
 -- Bere jen faktury firmy BĚHU ve frontě ke kontrole, se souborem, bez
 -- (možné) duplicity a bez platby (potvrzení by je odmítlo — čtení by bylo
 -- zaplacené zbytečně) a takové, které ještě v žádném běhu nebyly
--- (otázka 243). Nejstarší první (otázka 247). Běh skončí sám, když dojde
+-- (ROZHODNOUT: (otázka 243)). Nejstarší první (ROZHODNOUT: (otázka 247)). Běh skončí sám, když dojde
 -- počet nebo faktury.
 create function public.precteni_zabrat(p_beh uuid)
 returns jsonb
@@ -790,7 +790,7 @@ grant execute on function public.precteni_rezervovat(uuid, uuid, bigint) to serv
 --   cena_mikro_usd, tokeny_vstup, tokeny_vystup, model, verze, duvod.
 -- Návrh 'navrh', který nesplní pravidla databáze (rozpis, částka, měna,
 -- dodavatel, žádný důvod), se uloží jako 'ke_kontrole' s důvodem —
--- druhá linie za TS. Tři chyby po sobě běh zastaví (otázka 257).
+-- druhá linie za TS. Tři chyby po sobě běh zastaví (ROZHODNOUT: (otázka 257)).
 -- Zapisuje i do zastaveného běhu: čtení, které už běželo, se zaplatilo.
 create function public.precteni_zapsat(p_beh uuid, p_faktura uuid, p_vysledek jsonb)
 returns uuid
@@ -976,16 +976,16 @@ grant execute on function public.precteni_zastavit(uuid, text) to service_role;
 --   * návrh, který není 'navrh' (ke kontrole, potvrzený, zahozený,
 --     nahrazený);
 --   * fakturu mimo frontu, v archivu, nebo změněnou od přečtení (stav nebo
---     kterýkoli přepisovaný údaj — app.precteni_otisk; otázka 250);
+--     kterýkoli přepisovaný údaj — app.precteni_otisk; ROZHODNOUT: (otázka 250));
 --   * fakturu s potvrzeným párováním nebo ruční úhradou;
 --   * fakturu s (možnou) duplicitou — o té se rozhoduje dřív (krok 7);
 --   * IČO dodavatele, které je IČO firmy (tenants.ico, jen platné).
 -- ZAPÍŠE (jedním UPDATE pod vlastníkem tabulky — grant přihlášeného na
 -- faktury se nemění): přečtené údaje (co AI nepřečetla, zůstává z faktury
--- — otázka 245), ke_kontrole = false, stav „Ke schválení", poznámku
+-- — ROZHODNOUT: (otázka 245)), ke_kontrole = false, stav „Ke schválení", poznámku
 -- s poznámkami čtení. Změní-li se dodavatel (normalizovaný název nebo
 -- IČO), zruší se odkaz do registru dodavatelů a návrh kategorie — patřily
--- k původnímu dodavateli (otázka 246). Pak znovu vyhodnotí duplicitu
+-- k původnímu dodavateli (ROZHODNOUT: (otázka 246)). Pak znovu vyhodnotí duplicitu
 -- pravidlem kroku 7 (app.faktura_najit_original): shoda = „možná
 -- duplicita" (rozhodne člověk). Návrh označí jako použitý, audit bez čísla
 -- účtu.

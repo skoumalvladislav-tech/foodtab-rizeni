@@ -24,7 +24,7 @@
  *   * „celkem s DPH" se od částky k úhradě liší o víc než 1 Kč.
  *
  * POZNÁMKY (návrh jde potvrdit, člověk je uvidí):
- *   * chybí odběratel (otázka 240 — při prvním příjmu je to důvod, ale
+ *   * chybí odběratel (ROZHODNOUT: (otázka 240) — při prvním příjmu je to důvod, ale
  *     doklad s ním přesto jde „Ke schválení", ne do ruční kontroly);
  *   * chybí datum vystavení, DUZP nebo splatnost (otázka 254);
  *   * účet dodavatele zatím neověřený schválenou fakturou (otázka 253);
@@ -157,7 +157,7 @@ export async function zkontrolovatPrecteni(precteni: PrecteniAI, kontext: Kontex
     pridat('AI u dokladu žádá kontrolu, ale neřekla proč — zkontrolujte ho ručně')
   }
 
-  // 2. Druh dokladu: návrh jen z jisté faktury (otázka 244).
+  // 2. Druh dokladu: návrh jen z jisté faktury. ROZHODNOUT: (otázka 244)
   if (z.typ !== 'faktura') {
     const popis: Record<string, string> = {
       dobropis: 'Dobropis — částku, znaménko a párování zkontrolujte ručně',
@@ -219,12 +219,12 @@ export async function zkontrolovatPrecteni(precteni: PrecteniAI, kontext: Kontex
     pridat(`Celkem s DPH (${korun(celkem)}) se liší od částky k úhradě (${korun(castkaHaleru)}) o víc než 1 Kč — zaplacená záloha? Zkontrolujte ručně`)
   }
 
-  // 6. Chybějící data jen jako poznámka (otázka 254).
+  // 6. Chybějící data jen jako poznámka. ROZHODNOUT: (otázka 254)
   if (!z.datumVystaveni) poznamenat('Chybí datum vystavení')
   if (!z.duzp) poznamenat('Chybí DUZP')
   if (!z.datumSplatnosti) poznamenat('Chybí datum splatnosti')
 
-  // 7. Účet dodavatele: neověřený = poznámka (otázka 253), neplatný je důvod (bod 1).
+  // 7. Účet dodavatele: neověřený = poznámka, neplatný je důvod (bod 1). ROZHODNOUT: (otázka 253)
   if (z.ucetDodavatele) {
     const overeny = await overitUcetDodavatele({ ...z, duvodyKontroly: [] }, { uctyDodavatele: kontext.uctyDodavatele })
     for (const p of overeny.duvodyKontroly) poznamenat(p)

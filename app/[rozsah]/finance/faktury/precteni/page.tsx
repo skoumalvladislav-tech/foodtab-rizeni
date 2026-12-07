@@ -42,7 +42,7 @@ export const maxDuration = 60
  * Spouští jen majitel: nejdřív vzorek 20 faktur, dávka až po něm. Před
  * spuštěním obvyklý odhad i horní mez ceny; strop běhu je z horní meze
  * a databáze ho nikdy nepřekročí. Faktury jen s odkazem na OneDrive se
- * nečtou (otázka 256) — jsou vidět zvlášť.
+ * nečtou — jsou vidět zvlášť. ROZHODNOUT: (otázka 256)
  *
  * V menu Faktur není — vede sem karta nad frontou „Nutná ruční kontrola"
  * v Seznamu.
@@ -244,7 +244,7 @@ export default async function FakturyPrecteni({
     p.supabase.from('faktury_navrhy_precteni').select(SLOUPCE_NAVRHU).eq('tenant_id', tenantId)
       .in('stav', ['navrh', 'ke_kontrole']).order('vytvoreno_kdy', { ascending: true }).limit(100),
     p.supabase.from('tenants').select('ico').eq('id', tenantId).maybeSingle(),
-    // Dávka jde až po dokončeném vzorku (databáze to hlídá taky, otázka 247).
+    // Dávka jde až po dokončeném vzorku (databáze to hlídá taky). ROZHODNOUT: (otázka 247)
     p.supabase.from('faktury_precteni_behy').select('id', { count: 'exact', head: true }).eq('tenant_id', tenantId)
       .eq('druh', 'vzorek').eq('stav', 'dokonceno'),
   ])
