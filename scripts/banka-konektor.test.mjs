@@ -201,6 +201,29 @@ await zkus('jeden řádek místo pole se přečte taky', async () => {
   const v = await zapsatVypis(k, ZAPIS)
   return v.stav === 'ok' && v.davkaId === 'd-2' && v.pocetNovych === 0
 })
+// Stažení z banky zapisuje databáze jen za živé připojení, které míří na
+// daný účet (importovat_vypis_banky, 14g) — proto id připojení s sebou
+// a nikdy stará cesta importovat_vypis (kontrola 7. kola, nález 0).
+const ZAPIS_BANKY = { ...ZAPIS, zdroj: ZDROJ_BANKY_API, pripojeniId: 'pripojeni-1' }
+await zkus('stažení z banky volá importovat_vypis_banky s připojením a účtem, ne importovat_vypis', async () => {
+  const k = klient({ data: [{ davka_id: 'd-3', pocet_novych: 2 }], error: null })
+  const v = await zapsatVypis(k, ZAPIS_BANKY)
+  const p = k.volani[0]?.parametry
+  return k.volani.length === 1 && k.volani[0].funkce === 'importovat_vypis_banky'
+    && p.p_pripojeni === 'pripojeni-1' && p.p_ucet === 'u' && p.p_soubor_hash === 'h' && !('p_zdroj' in p) && !('p_tenant' in p)
+    && p.p_radky.length === 2 && v.stav === 'ok' && v.davkaId === 'd-3' && v.pocetNovych === 2
+})
+await zkus('stažení z banky bez připojení: žádná RPC, chyba', async () => {
+  const k = klient({ data: [{ davka_id: 'd-4', pocet_novych: 2 }], error: null })
+  const v = await zapsatVypis(k, { ...ZAPIS_BANKY, pripojeniId: undefined })
+  const v2 = await zapsatVypis(k, { ...ZAPIS_BANKY, pripojeniId: '' })
+  return k.volani.length === 0 && v.stav === 'chyba' && v2.stav === 'chyba' && v.duvod.includes('připojením')
+})
+await zkus('odmítnutí databáze (připojení mezitím odpojené) se vrátí jako chyba s kódem, ne „ok"', async () => {
+  const k = klient({ data: null, error: { code: '23514', message: 'Připojení banky je odpojené nebo neexistuje — pohyby stažené před odpojením se nezapíší.' } })
+  const v = await zapsatVypis(k, ZAPIS_BANKY)
+  return v.stav === 'chyba' && v.kod === '23514' && v.duvod.includes('odpojené')
+})
 
 console.log('\n== Úloha a „Synchronizovat teď" berou banky jen z registru ==')
 const cist = (soubor) => readFileSync(path.join(ROOT, soubor), 'utf8')

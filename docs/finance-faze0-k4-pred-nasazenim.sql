@@ -1,6 +1,7 @@
 -- Finance Fáze 0, krok 4 — kontrola PŘED db push migrace 20261122100000.
--- JEN ČTENÍ (žádný zápis). Dva dotazy: dvojice (otázka 177) a připojení
--- odpojená jen napůl (otázka 178).
+-- JEN ČTENÍ (žádný zápis). Tři dotazy: dvojice (otázka 177), připojení
+-- odpojená jen napůl (otázka 178) a bankovní strana jiného tvaru než
+-- objekt (otázka 172, doplněno 7. 12. 2026).
 --
 -- 1) DVOJICE
 --
@@ -72,4 +73,23 @@ select p.tenant_id, p.id as pripojeni, p.nazev, p.poskytovatel, p.stav, p.odpoje
   from public.integrace_pripojeni p
  where p.oblast = 'banka'
    and (p.stav = 'odpojeno') is distinct from (p.odpojeno_kdy is not null)
+ order by p.tenant_id, p.id;
+
+-- 3) BANKOVNÍ STRANA, KTERÁ NENÍ OBJEKT (otázka 172, kontrola 7. kola, nález 1)
+--
+-- Spoušť 14d nově chce u připojení banky externi_ucet jako objekt (pro
+-- každého, i službu): v poli nebo jednoduché hodnotě by bankovní účet
+-- nenašla a tentýž účet by mohla číst dvě živá připojení (dotaz 1 takový
+-- řádek taky nevidí). Řádek jiného tvaru migrace nemění, ale každá jeho
+-- změna, kterou spoušť sleduje (stav, odpojení, bankovní strana), pak
+-- spadne — ani synchronizace, ani odpojení appkou by neprošly.
+--
+-- Očekávaný výsledek: ŽÁDNÝ řádek. Jinak takové připojení před db push
+-- odpojit a připojit znovu (nebo po odsouhlasení opravit tvar ručně).
+-- Výstup nese jen id, název, poskytovatele, stav a typ hodnoty — ne obsah.
+select p.tenant_id, p.id as pripojeni, p.nazev, p.poskytovatel, p.stav,
+       coalesce(jsonb_typeof(p.externi_ucet), 'NULL') as tvar
+  from public.integrace_pripojeni p
+ where p.oblast = 'banka'
+   and jsonb_typeof(p.externi_ucet) is distinct from 'object'
  order by p.tenant_id, p.id;
