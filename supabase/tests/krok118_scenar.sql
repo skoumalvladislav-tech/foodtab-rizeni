@@ -784,7 +784,7 @@ select pg_temp.zabrat(:'d2') as dz2_konec \gset
 reset role;
 select pg_temp.check('rozpočet: první doklad se vejde (0,359 z 0,50 USD)', :'dr2a'::boolean and :'dz2a' = :'c3');
 select pg_temp.check('rozpočet: druhý by strop překročil — false, AI se nevolá, běh zastaven „Došel rozpočet" — '
-    || (select duvod_zastaveni from public.faktury_precteni_behy where id = :'d2'),
+    || coalesce((select duvod_zastaveni from public.faktury_precteni_behy where id = :'d2'), '(běh nezastavený)'),
   not :'dr2b'::boolean and :'dz2b' = :'c4'
   and (select stav = 'zastaveno' and duvod_zastaveni like 'Došel rozpočet: další doklad by mohl stát až 0.36 USD%'
               and odhad_mikro_usd = 359000 and zabrano = 1
@@ -881,7 +881,7 @@ select pg_temp.check('chyby po sobě: první chyba 1, přečtený doklad (i ke k
   :'po_sobe_1' = '1' and :'po_sobe_2' = '0' and :'en1'::boolean and :'en2'::boolean);
 select pg_temp.check('chyby po sobě: po dvou (chyba + vrácený) běh ještě běží — ' || :'stav_po_dvou', :'stav_po_dvou' = 'bezi');
 select pg_temp.check('tři chyby po sobě: běh zastavený, odmítnutý doklad zaplacený a znovu se nečte — '
-    || (select duvod_zastaveni from public.faktury_precteni_behy where id = :'d5'),
+    || coalesce((select duvod_zastaveni from public.faktury_precteni_behy where id = :'d5'), '(běh nezastavený)'),
   (select stav = 'zastaveno' and duvod_zastaveni like 'Tři chyby čtení po sobě%chyba 400%' and chyb = 3
               and skutecne_mikro_usd = 12000 + 64000 and chyby_po_sobe = 3
          from public.faktury_precteni_behy where id = :'d5')
