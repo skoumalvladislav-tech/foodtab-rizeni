@@ -523,6 +523,21 @@ console.log('\n4. Spouští jen majitel')
   ok('stránka: formuláře spuštění jen ve větvi majitele',
     (stranka.match(/action=\{spustitPrecteni\}/g) ?? []).length === 2 && (vetevMajitele.match(/action=\{spustitPrecteni\}/g) ?? []).length === 2)
   ok('stránka: průběh (volání kol) jen pro majitele', /\{jeMajitel \? \(\s*<PrubehCteni /.test(stranka) && /const jeMajitel = smiSpustitPrecteni\(kontext\)/.test(stranka))
+  // Nálezy kontroly kroku 8: návrh ke kontrole nemá slepou cestu, rozpočet
+  // nepíše „nikdy nepřekročí", upozornění na IČO firmy bez přilepené tečky,
+  // nepřečtené doklady jsou vidět.
+  ok('stránka: návrh ke kontrole vede do fronty a na ruční zadání (žádné „Opravit u faktury")',
+    /href=\{`\/\$\{rozsah\}\/finance\/faktury\/seznam\?kontrola=1`\} className="ft-tl ft-tl-male">\s*Vyřídit ve frontě/.test(stranka)
+    && /href=\{`\/\$\{rozsah\}\/finance\/faktury\/nova`\}[^>]*>\s*Zadat fakturu ručně/.test(stranka) && !/Opravit u faktury/.test(stranka))
+  ok('stránka: rozpočet může přerůst o jednu fakturu, PDF s nezjištěným počtem stran se nečte (žádné „nikdy nepřekročí")',
+    /rozpočet tak může přerůst nejvýš o tu jednu fakturu/.test(stranka) && /nejde zjistit počet stran, se nečte/.test(stranka)
+    && !/dřív, než by ho mohlo překročit|nikdy nepřekročí/.test(stranka))
+  ok('stránka: upozornění na IČO firmy se ukáže samo, bez přilepené tečky a věty navíc',
+    /\{upozorneniFirmy\}\s*<\/p>/.test(stranka) && !/\{upozorneniFirmy\}\./.test(stranka))
+  ok('stránka: nepřečtené doklady (chyba, přeskočeno) se ukazují s důvodem',
+    /from\('faktury_precteni_polozky'\)\.select\('id, faktura, stav, duvod, hotovo_kdy'\)\.eq\('tenant_id', tenantId\)\s*\.in\('stav', \['chyba', 'preskoceno'\]\)/.test(stranka)
+    && /Nepřečteno \(\{neprecteno\.length\}\)/.test(stranka) && /n\.duvod \?/.test(stranka))
+  ok('stránka: blokované jsou i už schválené či zaplacené', /s platbou, možnou duplicitou nebo už schválené či zaplacené \{prehled\.blokovane\}/.test(stranka))
 
   const sql = zdroj('supabase/migrations/20261126100000_precteni_znovu.sql')
   const zalozit = sql.slice(sql.indexOf('create function app.precteni_zalozit_beh('), sql.indexOf('create function public.precteni_zalozit_beh('))
