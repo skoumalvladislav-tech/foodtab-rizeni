@@ -2584,24 +2584,29 @@ select pg_temp.check('pohyby z banky: zápis zamkne řádek připojení (for sha
   and split_part(split_part(:'v', '|', 1), '>', 2)::bigint >= split_part(:'v', '|', 2)::bigint
   and split_part(split_part(:'v', '|', 1), '>', 1) <> split_part(split_part(:'v', '|', 1), '>', 2));
 
+-- Odmítnout musí už FUNKCE (permission denied for function …), ne tabulka:
+-- v PGlite service_role práva na tabulky nemá, takže holé „permission
+-- denied“ přišlo z import_davky i bez revoke (schválné rozbití R0e, R0f).
 set role service_role;
 select pg_temp.spadne_hlaskou(format('select * from public.importovat_vypis(%L, %L, %L, %L, %L, %L::jsonb)',
-  :'firma', :'u_j2', 'banka_api', 'k114-j3.json', 'k114-j3-hash', :'radky_j'), '42501', 'permission denied') as v \gset
+  :'firma', :'u_j2', 'banka_api', 'k114-j3.json', 'k114-j3-hash', :'radky_j'), '42501', 'permission denied for function importovat_vypis') as v \gset
 select pg_temp.spadne_hlaskou(format('select public.importovat_transakce(%L, %L, %L, %L, %L::jsonb)',
-  :'firma', :'u_j2', gen_random_uuid(), 'banka_api', :'radky_j'), '42501', 'permission denied') as v2 \gset
+  :'firma', :'u_j2', gen_random_uuid(), 'banka_api', :'radky_j'), '42501', 'permission denied for function importovat_transakce') as v2 \gset
 reset role;
 set role authenticated;
 select set_config('test.user_id', :'maj', false);
 select pg_temp.spadne_hlaskou(format('select * from public.importovat_vypis_banky(%L, %L, %L, %L, %L::jsonb)',
-  :'c_j2', :'u_j2', 'k114-j4.json', 'k114-j4-hash', :'radky_j'), '42501', 'permission denied') as v3 \gset
+  :'c_j2', :'u_j2', 'k114-j4.json', 'k114-j4-hash', :'radky_j'), '42501', 'permission denied for function importovat_vypis_banky') as v3 \gset
 reset role;
 select set_config('test.user_id', '', false);
-select pg_temp.check('pohyby z banky: služba starou cestou (importovat_vypis, importovat_transakce) nezapíše a přihlášená majitelka zápis z banky nespustí — 42501 — naměřeno: '
+select pg_temp.check('pohyby z banky: služba starou cestou (importovat_vypis, importovat_transakce) nezapíše a přihlášená majitelka zápis z banky nespustí — 42501 od funkce, ne od tabulky — naměřeno: '
     || :'v' || ' / ' || :'v2' || ' / ' || :'v3',
   :'v'::boolean and :'v2'::boolean and :'v3'::boolean
   and not exists (select 1 from public.import_davky where tenant_id = :'firma' and soubor_hash in ('k114-j3-hash', 'k114-j4-hash'))
   and has_function_privilege('service_role', 'public.importovat_vypis_banky(uuid, uuid, text, text, jsonb)', 'execute')
-  and has_function_privilege('authenticated', 'public.importovat_vypis(uuid, uuid, text, text, text, jsonb)', 'execute'));
+  and has_function_privilege('authenticated', 'public.importovat_vypis(uuid, uuid, text, text, text, jsonb)', 'execute')
+  and not has_function_privilege('service_role', 'public.importovat_vypis(uuid, uuid, text, text, text, jsonb)', 'execute')
+  and not has_function_privilege('service_role', 'public.importovat_transakce(uuid, uuid, uuid, text, jsonb)', 'execute'));
 select pg_temp.check('katalog: importovat_vypis_banky rozhoduje s právy vlastníka a pevnou cestou, obal s právy volajícího, anon ani přihlášený je nespustí',
   (select prosecdef from pg_proc where oid = 'app.importovat_vypis_banky(uuid, uuid, text, text, jsonb)'::regprocedure)
   and (select array_to_string(proconfig, ',') from pg_proc where oid = 'app.importovat_vypis_banky(uuid, uuid, text, text, jsonb)'::regprocedure) like 'search_path=%'
