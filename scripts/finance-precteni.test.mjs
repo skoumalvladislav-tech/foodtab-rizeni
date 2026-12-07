@@ -277,14 +277,28 @@ function falesnaAI(vysledek) {
 }
 const precteno = (p = precteni()) => ({ stav: 'ok', precteni: p, model: 'claude-opus-5-5', verze: 'faktura-znovu-v1', tokenyVstup: 6000, tokenyVystup: 3000 })
 
+/** Kola za sebou jako obrazovka. Výjimka kola = kolo „vyjimka" (kontroly pak spadnou, test běží dál). */
 async function dobehnout(db, ai, k = kontext(), max = 50) {
   const kola = []
   for (let i = 0; i < max; i++) {
-    const r = await zpracovatKolo('beh-1', { repo: db.repo, ai, kontrola: k, ted: () => 0, konecMs: 60_000 })
+    let r
+    try {
+      r = await zpracovatKolo('beh-1', { repo: db.repo, ai, kontrola: k, ted: () => 0, konecMs: 60_000 })
+    } catch (e) {
+      r = { stav: 'vyjimka', duvod: e instanceof Error ? e.message : String(e) }
+    }
     kola.push(r)
     if (r.stav !== 'pokracovat') break
   }
   return kola
+}
+/** Jedno kolo navíc (po zastavení) — výjimka = „vyjimka". */
+async function koloNavic(db, ai) {
+  try {
+    return await zpracovatKolo('beh-1', { repo: db.repo, ai, kontrola: kontext(), ted: () => 0, konecMs: 60_000 })
+  } catch (e) {
+    return { stav: 'vyjimka', duvod: e instanceof Error ? e.message : String(e) }
+  }
 }
 
 console.log('\n3. Dávka s falešnou AI a databází')
@@ -325,7 +339,7 @@ console.log('\n3. Dávka s falešnou AI a databází')
     const db = falesnaDatabaze({ faktur: 5 })
     const ai = falesnaAI({ stav: 'ucet', duvod: 'Na účtu AI došel kredit.' })
     const kola = await dobehnout(db, ai)
-    const dalsi = await zpracovatKolo('beh-1', { repo: db.repo, ai, kontrola: kontext(), ted: () => 0, konecMs: 60_000 })
+    const dalsi = await koloNavic(db, ai)
     ok(`chyba účtu: AI zavolaná jen jednou, běh zastavený (AI ${ai.volani.length}×, kola ${kola.map((k) => k.stav).join(',')}, další kolo ${dalsi.stav})`,
       ai.volani.length === 1 && kola.length === 1 && kola[0].stav === 'zastaveno' && db.stav === 'zastaveno' && dalsi.stav === 'konec')
     ok(`chyba účtu: doklad se vrátil do fronty (zápis ${db.zapsano.map((z) => z.stav).join(',')}), důvod jde dál`,
