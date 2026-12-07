@@ -1063,9 +1063,16 @@ select pg_temp.faktura(:'firma', 'K117 Bez data', null, 'BD-5', 3500, date '2026
 -- (19) Originál, starý řádek s jinou částkou a později kopie obou.
 select pg_temp.faktura(:'firma', 'K117 Jiná částka', null, 'JC-3', 10000) as je1 \gset
 select pg_temp.faktura(:'firma', 'K117 Jiná částka', null, 'JC-3', 12100, p_stav => 'Duplicitní - zkontrolovat (Ke kontrole úhrady)') as je2 \gset
+-- (20) Pořadí rozhodnutí: originál, starý řádek téhož dokladu s předponou
+-- a se souborem; kopie toho souboru s jinak přečteným datem přijde později
+-- a potvrdí se dřív než starý řádek.
+select repeat('c7', 32) as g9 \gset
+select pg_temp.faktura(:'firma', 'K117 Pořadí', null, 'PR-1', 3600, date '2026-10-01') as pr1 \gset
+select pg_temp.faktura(:'firma', 'K117 Pořadí', null, 'PR-1', 3600, date '2026-10-01', 'Duplicitní - zkontrolovat (Neuhrazeno)',
+  p_cesta => :'firma' || '/' || :'g9' || '.pdf') as pr2 \gset
 reset role;
 update public.faktury set duplicita_rozhodnuti = null, duplicita_original = null, duplicita_shoda = null
- where id in (:'tc1', :'tc2', :'bd1', :'bd2', :'be2', :'be3', :'bf1', :'bf2', :'bg1', :'bg2', :'bg3');
+ where id in (:'tc1', :'tc2', :'bd1', :'bd2', :'be2', :'be3', :'bf1', :'bf2', :'bg1', :'bg2', :'bg3', :'pr2');
 
 set role authenticated;
 select set_config('test.user_id', :'spr', false);
@@ -1118,6 +1125,8 @@ select pg_temp.faktura(:'firma', 'K117 Bez data', null, 'BD-5', 3500, date '2026
 select pg_temp.faktura(:'firma', 'K117 Jiná částka', null, 'JC-3', 12100) as je3 \gset
 select pg_temp.faktura(:'firma', 'K117 Jiná částka', null, 'JC-3', 10000) as je4 \gset
 select pg_temp.faktura(:'firma', 'K117 Později', null, 'PO-1', 2200, p_cesta => :'firma' || '/' || :'g6' || '.pdf') as po2 \gset
+select pg_temp.faktura(:'firma', 'K117 Pořadí', null, 'PR-1', 3600, date '2026-11-01', p_cesta => :'firma' || '/' || :'g9' || '.pdf') as pr3 \gset
+select pg_temp.dup(:'pr3') as d_pr3 \gset
 reset role;
 set role authenticated;
 select set_config('test.user_id', :'spr', false);
@@ -1128,6 +1137,9 @@ select pg_temp.spadne_hlaskou(format('delete from public.faktury where id = %L',
 select pg_temp.spadne_hlaskou(format('delete from public.faktury where id = %L', :'bh2'), '42501', 'evidované duplicity') as m_bh2 \gset
 select pg_temp.rozhodni(:'firma', :'je3', 'neni', 'Jiná dodávka, ověřeno') as r_je3 \gset
 select pg_temp.rozhodni(:'firma', :'je4', 'je') as r_je4 \gset
+select pg_temp.rozhodni(:'firma', :'pr3', 'je') as r_pr3 \gset
+select pg_temp.rozhodni(:'firma', :'pr2', 'je') as r_pr2 \gset
+select pg_temp.spadne_hlaskou(format('delete from public.faktury where id = %L', :'pr1'), '42501', 'evidované duplicity') as m_pr1 \gset
 reset role;
 select set_config('test.user_id', '', false);
 select pg_temp.check('říjnová kopie je potvrzená: říjnový originál „je" neprojde, listopad se stejným číslem a částkou za něj nezaskočí — naměřeno: '
@@ -1183,6 +1195,11 @@ select pg_temp.check('… a když je první doklad sám duplicita: druhý „je"
     || :'r_sg1' || ' / ' || :'r_sg2' || ' / ' || :'r_sg3',
   :'r_sg1' = 'ok:Duplicitní - zkontrolovat (Neuhrazeno)' and :'r_sg2' = 'ok:Ke kontrole úhrady'
   and :'r_sg3' like 'chyba 23514:%jeden musí zůstat%');
+select pg_temp.check('pořadí: kopie souboru s jiným datem potvrzená dřív než starý řádek, jehož je kopií — starý řádek „je" projde, pamatuje si originál a ten přihlášený nesmaže — naměřeno: '
+    || :'d_pr3' || ' / ' || :'r_pr3' || ' / ' || :'r_pr2' || ' / ' || pg_temp.dup(:'pr2'),
+  :'d_pr3' = 'mozna|true|' || :'pr2' || '|soubor' and :'r_pr3' = 'ok:Ke kontrole úhrady'
+  and :'r_pr2' = 'ok:Duplicitní - zkontrolovat (Neuhrazeno)' and pg_temp.dup(:'pr2') = 'je|true|' || :'pr1' || '|udaje'
+  and pg_temp.dup(:'pr1') = '-|false|-|-' and :'m_pr1'::boolean and exists (select 1 from public.faktury where id = :'pr1'));
 select pg_temp.check('starý řádek s jinou částkou: „je" si zapamatuje originál, ten přihlášený nesmaže (42501) — naměřeno: '
     || :'r_jc2' || ' / ' || pg_temp.dup(:'jc2'),
   :'r_jc2' = 'ok:Duplicitní - zkontrolovat (Ke kontrole úhrady)' and pg_temp.dup(:'jc2') = 'je|true|' || :'jc1' || '|-'

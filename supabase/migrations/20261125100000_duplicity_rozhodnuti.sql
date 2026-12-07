@@ -676,7 +676,9 @@ create trigger trg_faktury_duplicita_mazani
 --         Všechny doklady téže faktury duplicitou být nemůžou: jsou-li
 --         ostatní potvrzené, poslední se odmítne (app.faktura_co_zbyva)
 --         — v kterémkoli pořadí. Zbývá-li jen doklad s „není duplicita",
---         chce databáze poznámku. Řádek bez odkazu na originál ho dostane.
+--         chce databáze poznámku. Řádek bez odkazu na originál ho dostane
+--         (odkaz na doklad, který závazek drží, ještě před kontrolou — ať
+--         výsledek nezávisí na pořadí rozhodnutí).
 --         Rozhodnutí o duplicitách jedné firmy jdou po jednom (zámek), ať
 --         dva lidé naráz nepotvrdí originál i kopii.
 --         ROZHODNOUT (otázka 231): poslední doklad i fakturu s platbou
@@ -709,6 +711,9 @@ declare
   v_smazano   integer := 0;
   v_original  uuid;
   v_zbyva     text;
+  v_nav_id    uuid;
+  v_nav_shoda text;
+  v_nav_druh  text;
 begin
   if p_tenant is null or not coalesce(app.has_access(p_tenant, 'faktury.manage', null), false) then
     raise exception 'O duplicitách rozhoduje ten, kdo má právo „Zadávat, schvalovat a mazat faktury" za celou firmu.'
@@ -763,28 +768,15 @@ begin
        set duplicita = true, duplicita_rozhodnuti = 'je', duplicita_vysvetleni = v_vysv,
            duplicita_rozhodl = v_autor, duplicita_rozhodnuto_kdy = now()
      where id = p_faktura and tenant_id = p_tenant;
-    -- Až po zápisu: odkaz faktury, která byla „není", teď zase platí.
-    -- Výjimka vrátí i smazané návrhy.
-    v_zbyva := app.faktura_co_zbyva(p_tenant, p_faktura);
-    if v_zbyva = 'nic' then
-      raise exception 'Ostatní doklady téhle faktury už jsou potvrzené jako duplicita — jeden musí zůstat, jinak by závazek zmizel ze součtů. Nechte tenhle („Není duplicita"), nebo u ostatních nejdřív zvolte „Přece jen není duplicita" (z archivu je předtím obnovte).'
-        using errcode = 'check_violation';
-    end if;
-    -- ROZHODNOUT (otázka 231): doklad, u kterého člověk řekl „není duplicita",
-    -- za tuhle fakturu zaskočí jen s poznámkou (může to být jiná faktura).
-    if v_zbyva = 'neni' and char_length(coalesce(v_vysv, '')) < 5 then
-      raise exception 'Stejné údaje má už jen doklad, u kterého jste zvolili „Není duplicita". Je-li tahle faktura jeho kopie, napište to do poznámky (aspoň 5 znaků) a potvrďte znovu. Je-li to jiná faktura, zvolte „Není duplicita".'
-        using errcode = 'check_violation';
-    end if;
     -- Potvrzená duplicita vždycky říká, čeho je kopií (staré řádky odkaz
     -- nemají): stojí na tom ochrana originálu před smazáním i návrat na
     -- „možná", když ho smaže převod. Přednost má doklad, který drží týž
     -- závazek; jinak doklad se stejným dodavatelem a číslem, který ukazuje
     -- obrazovka (jiná částka nebo datum → odkaz bez shody).
     if v_original is null then
-      update public.faktury f
-         set duplicita_original = o.id, duplicita_shoda = o.shoda
-        from (select d.id,
+      select o.id, o.shoda, o.druh
+        into v_nav_id, v_nav_shoda, v_nav_druh
+        from (select d.id, s.druh,
                      case when d.dodavatel = v_f.dodavatel
                            and app.faktura_cislo_klic(d.cislo_faktury) = app.faktura_cislo_klic(v_f.cislo_faktury)
                            and d.castka_haleru = v_f.castka_haleru
@@ -800,9 +792,38 @@ begin
                order by case s.druh when 'zbyva' then 0 when 'neni' then 1 else 2 end,
                         app.faktura_duplicita(d.duplicita_rozhodnuti, d.duplicita, d.stav) is not null,
                         d.vytvoreno_kdy, d.id
-               limit 1) o
-       where f.id = p_faktura and f.tenant_id = p_tenant
-      returning f.duplicita_original into v_original;
+               limit 1) o;
+      -- Doklad, který závazek drží dál, se zapíše ještě PŘED kontrolou níž:
+      -- potvrzená kopie téhle faktury (třeba týž soubor s jinak přečteným
+      -- datem) se přes odkaz dostane k tomu, co závazek drží, a výsledek
+      -- nezávisí na pořadí rozhodnutí. Doklad s „není" (a doklad jiného
+      -- závazku) až PO kontrole — odkaz by z dokladu s „není" udělal
+      -- zbývající a poznámka by nebyla potřeba.
+      if v_nav_druh = 'zbyva' then
+        update public.faktury
+           set duplicita_original = v_nav_id, duplicita_shoda = v_nav_shoda
+         where id = p_faktura and tenant_id = p_tenant;
+        v_original := v_nav_id;
+      end if;
+    end if;
+    -- Až po zápisu: odkaz faktury, která byla „není", teď zase platí.
+    -- Výjimka vrátí i smazané návrhy i zapsaný odkaz.
+    v_zbyva := app.faktura_co_zbyva(p_tenant, p_faktura);
+    if v_zbyva = 'nic' then
+      raise exception 'Ostatní doklady téhle faktury už jsou potvrzené jako duplicita — jeden musí zůstat, jinak by závazek zmizel ze součtů. Nechte tenhle („Není duplicita"), nebo u ostatních nejdřív zvolte „Přece jen není duplicita" (z archivu je předtím obnovte).'
+        using errcode = 'check_violation';
+    end if;
+    -- ROZHODNOUT (otázka 231): doklad, u kterého člověk řekl „není duplicita",
+    -- za tuhle fakturu zaskočí jen s poznámkou (může to být jiná faktura).
+    if v_zbyva = 'neni' and char_length(coalesce(v_vysv, '')) < 5 then
+      raise exception 'Stejné údaje má už jen doklad, u kterého jste zvolili „Není duplicita". Je-li tahle faktura jeho kopie, napište to do poznámky (aspoň 5 znaků) a potvrďte znovu. Je-li to jiná faktura, zvolte „Není duplicita".'
+        using errcode = 'check_violation';
+    end if;
+    if v_original is null and v_nav_id is not null then
+      update public.faktury
+         set duplicita_original = v_nav_id, duplicita_shoda = v_nav_shoda
+       where id = p_faktura and tenant_id = p_tenant;
+      v_original := v_nav_id;
     end if;
     v_stav := v_f.stav;
   else
