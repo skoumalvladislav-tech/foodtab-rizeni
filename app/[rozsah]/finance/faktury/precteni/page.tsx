@@ -40,8 +40,11 @@ export const maxDuration = 60
  * dá nejvýš do „Ke schválení".
  *
  * Spouští jen majitel: nejdřív vzorek 20 faktur, dávka až po něm. Před
- * spuštěním obvyklý odhad i horní mez ceny; strop běhu je z horní meze
- * a databáze ho nikdy nepřekročí. Faktury jen s odkazem na OneDrive se
+ * spuštěním obvyklý odhad i horní mez ceny; strop běhu je z horní meze.
+ * Před každým dokladem se ze stropu rezervuje jeho horní mez (nevejde-li
+ * se, čtení skončí); stál-li doklad víc než rezervace, nebo skutečná cena
+ * dosáhla stropu, databáze čtení hned zastaví — strop tak může přerůst
+ * nejvýš o ten jeden doklad. Faktury jen s odkazem na OneDrive se
  * nečtou — jsou vidět zvlášť. ROZHODNOUT: (otázka 256)
  *
  * V menu Faktur není — vede sem karta nad frontou „Nutná ruční kontrola"
@@ -101,6 +104,8 @@ type Navrh = {
   poznamky: string[] | null
 }
 
+type NeprectenaPolozka = { id: string; faktura: string; stav: 'chyba' | 'preskoceno'; duvod: string | null; hotovo_kdy: string | null }
+
 const SLOUPCE_NAVRHU = 'id, faktura, stav, dodavatel, dodavatel_ico, odberatel, odberatel_ico, cislo_faktury, variabilni_symbol, castka_haleru, mena, datum_vystaveni, duzp, splatnost, ucet_dodavatele, rozpis_dph, duvody, poznamky'
 
 const ZPRAVY: Record<string, string> = {
@@ -136,7 +141,7 @@ function KartaNavrhu({ rozsah, n, f, smiSpravovat }: { rozsah: string; n: Navrh;
       <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'baseline' }}>
         <strong style={{ fontSize: '14px' }}>{n.dodavatel || f?.supplier || 'Neznámý dodavatel'}</strong>
         <span style={{ fontSize: '12.5px', color: n.stav === 'navrh' ? 'var(--dobre)' : 'var(--mosaz)' }}>
-          {n.stav === 'navrh' ? 'Návrh sedí — stačí potvrdit' : 'Ke kontrole — opravte ručně u faktury'}
+          {n.stav === 'navrh' ? 'Návrh sedí — stačí potvrdit' : 'Nesedí — potvrdit nejde'}
         </span>
         {f ? <StavZnacka stav={f.status} /> : null}
         {odkaz ? <a href={odkaz} target="_blank" rel="noreferrer" style={{ fontSize: '13px' }}>Otevřít soubor →</a> : null}
@@ -191,9 +196,17 @@ function KartaNavrhu({ rozsah, n, f, smiSpravovat }: { rozsah: string; n: Navrh;
               <button type="submit" className="ft-tl ft-tl-hlavni ft-tl-male">Potvrdit (do „Ke schválení")</button>
             </form>
           ) : (
-            <Link href={`/${rozsah}/finance/faktury/seznam?kontrola=1&hledat=${encodeURIComponent(f?.invoice_number || n.cislo_faktury || '')}`} className="ft-tl ft-tl-male">
-              Opravit u faktury
-            </Link>
+            // Údaje faktury se v aplikaci opravit nedají (grant update jen na stav
+            // a poznámku) a seznam neumí otevřít jednu fakturu podle id — vede
+            // se do fronty a na ruční zadání. ROZHODNOUT: (otázka 258)
+            <>
+              <Link href={`/${rozsah}/finance/faktury/seznam?kontrola=1`} className="ft-tl ft-tl-male">
+                Vyřídit ve frontě
+              </Link>
+              <Link href={`/${rozsah}/finance/faktury/nova`} className="ft-tl ft-tl-male">
+                Zadat fakturu ručně
+              </Link>
+            </>
           )}
           <form action={zahoditNavrhPrecteni}>
             <input type="hidden" name="rozsah" value={rozsah} />
@@ -237,7 +250,7 @@ export default async function FakturyPrecteni({
     return <Sdeleni nadpis={h.nadpis}>{h.text}</Sdeleni>
   }
 
-  const [prehledDotaz, behyDotaz, navrhyDotaz, firmaDotaz, vzorkyDotaz] = await Promise.all([
+  const [prehledDotaz, behyDotaz, navrhyDotaz, firmaDotaz, vzorkyDotaz, neprectenoDotaz] = await Promise.all([
     p.supabase.rpc('precteni_prehled', { p_tenant: tenantId }),
     p.supabase.from('faktury_precteni_behy').select(SLOUPCE_BEHU).eq('tenant_id', tenantId)
       .order('spusteno_kdy', { ascending: false }).limit(5),
@@ -247,7 +260,12 @@ export default async function FakturyPrecteni({
     // Dávka jde až po dokončeném vzorku (databáze to hlídá taky). ROZHODNOUT: (otázka 247)
     p.supabase.from('faktury_precteni_behy').select('id', { count: 'exact', head: true }).eq('tenant_id', tenantId)
       .eq('druh', 'vzorek').eq('stav', 'dokonceno'),
+    // Co se nepřečetlo — každý takový doklad zůstává ve frontě s důvodem.
+    p.supabase.from('faktury_precteni_polozky').select('id, faktura, stav, duvod, hotovo_kdy').eq('tenant_id', tenantId)
+      .in('stav', ['chyba', 'preskoceno']).order('hotovo_kdy', { ascending: false, nullsFirst: false }).limit(50),
   ])
+  if (neprectenoDotaz.error) console.error(neprectenoDotaz.error)
+  const neprecteno = (neprectenoDotaz.data ?? []) as unknown as NeprectenaPolozka[]
   if (prehledDotaz.error || behyDotaz.error || navrhyDotaz.error) {
     console.error(prehledDotaz.error ?? behyDotaz.error ?? navrhyDotaz.error)
     return <Sdeleni nadpis="Frontu se nepodařilo načíst">Zkuste to za chvíli znovu. Pokud to trvá, databáze možná ještě nemá krok 8 (migraci).</Sdeleni>
@@ -258,15 +276,17 @@ export default async function FakturyPrecteni({
   const bezi = behy.find((b) => b.stav === 'bezi') ?? null
   const vzorekHotovy = (vzorkyDotaz.count ?? 0) > 0 || behy.some((b) => b.druh === 'vzorek' && b.stav === 'dokonceno')
 
-  const idFaktur = [...new Set(navrhy.map((n) => n.faktura))]
+  const idFaktur = [...new Set([...navrhy.map((n) => n.faktura), ...neprecteno.map((n) => n.faktura)])]
   const fakturyDotaz = idFaktur.length > 0
     ? await fakturyFirmy(p, SLOUPCE_FAKTURY).in('id', idFaktur)
     : { data: [], error: null }
   if (fakturyDotaz.error) console.error(fakturyDotaz.error)
   const faktury = new Map(naFaktury((fakturyDotaz.data ?? []) as unknown as RadekFaktury[]).map((f) => [f.id, f]))
 
+  // Kolo čtení si IČO firmy načítá samo a bez něj nezačne
+  // (lib/faktury-precteni-sync.ts) — tady jde jen o upozornění na obrazovce.
   const upozorneniFirmy = firmaDotaz.error
-    ? 'IČO firmy se nepodařilo načíst — kontrola „IČO dodavatele je IČO vaší firmy" teď nic nehlídá.'
+    ? 'IČO firmy se teď nepodařilo načíst — načtěte stránku znovu.'
     : upozorneniIcaFirmy((firmaDotaz.data as { ico?: string | null } | null)?.ico ?? null)
 
   const kPrecteni = Number(prehled.k_precteni) || 0
@@ -293,7 +313,7 @@ export default async function FakturyPrecteni({
         ))}
         {upozorneniFirmy ? (
           <p role="status" style={{ ...karta, margin: 0, fontSize: '13.5px', borderColor: 'var(--mosaz)' }}>
-            {upozorneniFirmy}. Návrh s IČO dodavatele, které je ve skutečnosti vaše, se pak nepozná.
+            {upozorneniFirmy}
           </p>
         ) : null}
 
@@ -305,7 +325,7 @@ export default async function FakturyPrecteni({
           <p style={{ margin: 0, fontSize: '13px', color: 'var(--muted)' }}>
             Bez souboru {prehled.bez_souboru}{prehled.jen_onedrive > 0 ? ` (z toho ${prehled.jen_onedrive} jen s odkazem na OneDrive — ty AI nečte)` : ''}
             {' · '}už čtené {prehled.uz_ctene}
-            {' · '}s platbou nebo možnou duplicitou {prehled.blokovane} (ty se nečtou — návrh by stejně nešel potvrdit)
+            {' · '}s platbou, možnou duplicitou nebo už schválené či zaplacené {prehled.blokovane} (ty se nečtou — návrh by stejně nešel potvrdit)
           </p>
           <p style={{ margin: 0, fontSize: '13px' }}>
             <Link href={`/${rozsah}/finance/faktury/seznam?kontrola=1`}>Fronta „Nutná ruční kontrola“ →</Link>
@@ -319,8 +339,10 @@ export default async function FakturyPrecteni({
           </p>
           <p style={{ margin: 0, fontSize: '13px', color: 'var(--muted)' }}>
             Počítá se cena modelu {CENA_VSTUP_USD_ZA_MTOK} USD za milion tokenů na vstupu a {CENA_VYSTUP_USD_ZA_MTOK} USD na výstupu.
-            Rozpočet čtení se počítá z horní meze za {STRAN_DO_STROPU} strany na fakturu; čtení se zastaví dřív, než by ho mohlo překročit.
-            PDF delší než {MAX_STRAN} stran se nečte. Hromadné API (o polovinu levnější, obvykle kolem {formatUsd(celaFronta.bezneDavkoveMikroUsd)})
+            Rozpočet čtení se počítá z horní meze za {STRAN_DO_STROPU} strany na fakturu. Před každou fakturou se z něj odečte její horní mez;
+            když se další nevejde, čtení skončí. Stála-li faktura víc, než se pro ni odečetlo, nebo skutečná cena dosáhla rozpočtu, čtení se
+            hned zastaví — rozpočet tak může přerůst nejvýš o tu jednu fakturu.
+            PDF delší než {MAX_STRAN} stran, nebo u kterého nejde zjistit počet stran, se nečte. Hromadné API (o polovinu levnější, obvykle kolem {formatUsd(celaFronta.bezneDavkoveMikroUsd)})
             se nepoužívá: výsledky vrací až po hodinách a nedá se zastavit po první chybě účtu.
           </p>
         </div>
@@ -431,10 +453,36 @@ export default async function FakturyPrecteni({
           <>
             <h2 style={{ margin: '8px 0 0', fontSize: '16px' }}>Přečteno, ale nesedí ({keKontrole.length})</h2>
             <p style={{ margin: 0, fontSize: '13px', color: 'var(--muted)' }}>
-              AI fakturu přečetla, ale kontrola našla důvod (součet, sazba, IČO…). Faktura zůstává ve frontě; opravte ji ručně.
+              AI fakturu přečetla, ale kontrola našla důvod (součet, sazba, IČO…). Takový návrh potvrdit nejde a údaje faktury se
+              v aplikaci opravit nedají. Faktura zůstává ve frontě: návrh zahoďte a fakturu vyřiďte tam (není to faktura, smazat),
+              nebo ji podle souboru zadejte znovu ručně.
+              {/* ROZHODNOUT: (otázka 258) „potvrdit s opravou" — člověk upraví hodnoty návrhu, stejné kontroly. */}
             </p>
             {keKontrole.map((n) => <KartaNavrhu key={n.id} rozsah={rozsah} n={n} f={faktury.get(n.faktura)} smiSpravovat={smiSpravovat} />)}
           </>
+        ) : null}
+
+        {neprecteno.length > 0 ? (
+          <div style={{ ...karta, display: 'grid', gap: '6px' }}>
+            <h2 style={{ margin: 0, fontSize: '16px' }}>Nepřečteno ({neprecteno.length})</h2>
+            <p style={{ margin: 0, fontSize: '13px', color: 'var(--muted)' }}>
+              Tyhle faktury zůstaly ve frontě tak, jak byly; automaticky se znovu nečtou. Zkontrolujte je ručně.
+            </p>
+            <ul style={{ margin: 0, paddingLeft: '18px', fontSize: '13px', display: 'grid', gap: '4px' }}>
+              {neprecteno.map((n) => {
+                const f = faktury.get(n.faktura)
+                const odkaz = f ? odkazNaPrilohu(f) : null
+                return (
+                  <li key={n.id}>
+                    <strong>{f?.supplier || f?.invoice_number || 'Faktura bez dodavatele'}</strong>
+                    {' · '}{n.stav === 'chyba' ? 'chyba čtení' : 'přeskočeno'}
+                    {n.duvod ? <span style={{ color: 'var(--muted)' }}> · {n.duvod}</span> : null}
+                    {odkaz ? <> · <a href={odkaz} target="_blank" rel="noreferrer">Otevřít soubor →</a></> : null}
+                  </li>
+                )
+              })}
+            </ul>
+          </div>
         ) : null}
       </div>
     </>

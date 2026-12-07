@@ -13,34 +13,41 @@
  *     lib/faktury-prijem-kontrola.ts — stejná pravidla jako při prvním
  *     čtení: neplatné IČO, částka, měna, datum, VS, účet, splatnost před
  *     vystavením, faktura na jinou firmu…) a důvody, které napsala AI;
+ *   * AI žádá kontrolu bez důvodu a chybí údaj, který na dokladu být musí
+ *     (dodavatel, číslo, částka, měna) — nebo nechybí nic;
  *   * druh dokladu není jistě faktura (dobropis, záloha, upomínka i nejistá
  *     faktura jdou k člověku);
  *   * chybí dodavatel (název i IČO) nebo částka není kladná;
- *   * IČO dodavatele = IČO vaší firmy (tenants.ico, jen platné);
+ *   * IČO dodavatele = IČO vaší firmy (tenants.ico normalizované jako
+ *     všude jinde, jen platné);
  *   * rozpis DPH: sazby jen 0, 12 a 21 %, základ i DPH v celých haléřích,
- *     u sazby 0 bez DPH, součet základů a DPH = částka k úhradě ± 1 Kč
- *     (rozpisSedi — totéž pravidlo jako app.precteni_rozpis_sedi; shodu
- *     hlídají sdílené příklady PRIKLADY_ROZPISU ve scénáři krok118);
+ *     u sazby 0 bez DPH, DPH řádku = základ × sazba ± 1 Kč, součet
+ *     základů a DPH = částka k úhradě ± 1 Kč (rozpisSedi — totéž pravidlo
+ *     jako app.precteni_rozpis_sedi; shodu hlídají sdílené příklady
+ *     PRIKLADY_ROZPISU ve scénáři krok118);
  *   * „celkem s DPH" se od částky k úhradě liší o víc než 1 Kč.
  *
  * POZNÁMKY (návrh jde potvrdit, člověk je uvidí):
  *   * chybí odběratel (ROZHODNOUT: (otázka 240) — při prvním příjmu je to důvod, ale
  *     doklad s ním přesto jde „Ke schválení", ne do ruční kontroly);
  *   * chybí datum vystavení, DUZP nebo splatnost (otázka 254);
- *   * účet dodavatele zatím neověřený schválenou fakturou (otázka 253);
- *   * sporné IČO — pod IČO je ve firmě víc různých dodavatelů (jen
- *     upozornění, k ničemu automatickému se nepoužije);
- *   * IČO firmy v nastavení chybí nebo je neplatné.
+ *   * AI žádá kontrolu bez důvodu, ale chybí jen údaje, které na dokladu
+ *     být nemusí (IČO, odběratel, data, VS, účet — otázky 240 a 254);
+ *   * účet dodavatele zatím neověřený schválenou fakturou (otázka 253).
+ * Sporné IČO (víc různých dodavatelů pod IČO) přidává do poznámek
+ * databáze sama (public.precteni_zapsat, app.dodavatel_ico_sporne — jediná
+ * definice). Neplatné nebo chybějící IČO firmy ukazuje obrazovka nahoře,
+ * ne každý návrh.
  *
  * Chybějící IČO dodavatele NENÍ důvod ani poznámka — kontroly IČO běží jen
  * nad vyplněným IČO.
  */
 
+import { normalizovatIcoDodavatele } from './dodavatel-normalizace.ts'
 import { overitUcetDodavatele } from './faktury-prijem-jadro.ts'
-import { platneIco, zkontrolovatVytezeni } from './faktury-prijem-kontrola.ts'
+import { zkontrolovatVytezeni } from './faktury-prijem-kontrola.ts'
 import type { VytezenyDoklad } from './faktury-prijem-typy.ts'
 import { castkaNaHalere } from './faktury-prevod.ts'
-import { upozorneniIcaFirmy } from './finance-kategorie-navrh.ts'
 
 /** Řádek rozpisu DPH, jak ho vrátí AI (částky v jednotkách měny). */
 export type RadekRozpisuAI = { sazbaProcent: number; zaklad: number; dph: number }
@@ -83,22 +90,46 @@ export type KontrolaPrecteni = {
 }
 
 export type KontextKontroly = {
-  /** tenants.ico, jak je v nastavení (neplatné = prázdné + poznámka). */
+  /** tenants.ico, jak je v nastavení (normalizuje se; neplatné = prázdné). */
   icoFirmy: string | null
   /** Dnešní datum RRRR-MM-DD (Praha). */
   dnes: string
   /** Účty z dřívějších schválených faktur téhož IČO (jako příjem). */
   uctyDodavatele(ico: string): Promise<string[]>
-  /** Je IČO ve firmě sporné (víc různých názvů dodavatele, včetně tohoto)? */
-  sporneIco(ico: string, nazev: string | null): Promise<boolean>
 }
 
 export const SAZBY_DPH: readonly number[] = [0, 12, 21]
-/** Tolerance součtu a „celkem s DPH" — 1 Kč. */
+/** Tolerance součtu, DPH řádku a „celkem s DPH" — 1 Kč. */
 export const TOLERANCE_HALERU = 100
 export const MAX_RADKU_ROZPISU = 10
 
 const POZNAMKA_ODBERATEL = 'Nepoznal jsem odběratele'
+
+/**
+ * Údaje, které na dokladu být nemusí (účtenky, drobné nákupy, zahraniční
+ * dodavatelé) — když AI žádá kontrolu bez důvodu a chybí jen tyhle, je to
+ * poznámka, ne důvod (otázky 240 a 254). Ostatní (dodavatel, číslo,
+ * částka, měna) na faktuře být musí.
+ */
+const MUZE_CHYBET: Readonly<Record<string, string>> = {
+  dodavatelIco: 'IČO dodavatele',
+  odberatelNazev: 'odběratel',
+  odberatelIco: 'IČO odběratele',
+  datumVystaveni: 'datum vystavení',
+  duzp: 'DUZP',
+  datumSplatnosti: 'splatnost',
+  variabilniSymbol: 'variabilní symbol',
+  ucetDodavatele: 'účet dodavatele',
+}
+const MUSI_BYT = ['dodavatelNazev', 'cisloDokladu', 'castkaCelkem', 'mena'] as const
+
+/** Zaokrouhlení na celé haléře od nuly (jako round() v PostgreSQL). */
+const naHalere = (x: number) => Math.sign(x) * Math.round(Math.abs(x))
+
+/** DPH řádku odpovídá základu × sazbě (± 1 Kč)? Řádek v haléřích. */
+export function dphRadkuSedi(r: RadekRozpisu): boolean {
+  return Math.abs(r.dph - naHalere((r.zaklad * r.sazba) / 100)) <= TOLERANCE_HALERU
+}
 
 /**
  * Sedí rozpis DPH (v haléřích) s částkou k úhradě? Totéž pravidlo jako
@@ -117,6 +148,7 @@ export function rozpisSedi(rozpis: unknown, castkaHaleru: number | null): boolea
     if (!SAZBY_DPH.includes(sazba)) return false
     if (!Number.isInteger(zaklad) || !Number.isInteger(dph)) return false
     if (sazba === 0 && dph !== 0) return false
+    if (!dphRadkuSedi({ sazba, zaklad, dph })) return false
     soucet += zaklad + dph
   }
   return Math.abs(soucet - castkaHaleru) <= TOLERANCE_HALERU
@@ -153,8 +185,17 @@ export async function zkontrolovatPrecteni(precteni: PrecteniAI, kontext: Kontex
     if (d === POZNAMKA_ODBERATEL) poznamenat(d)
     else pridat(d)
   }
-  if (precteni.doklad.vyzadujeKontrolu === true && z.duvodyKontroly.length === 0) {
-    pridat('AI u dokladu žádá kontrolu, ale neřekla proč — zkontrolujte ho ručně')
+  // AI žádá kontrolu a neřekla proč: chybí-li jen údaje, které na dokladu
+  // být nemusí, je to poznámka; chybí-li povinný údaj (nebo nic), důvod.
+  // ROZHODNOUT: (otázka 240)
+  if (precteni.doklad.vyzadujeKontrolu === true && z.duvodyKontroly.every((d) => d === POZNAMKA_ODBERATEL)) {
+    const chybiPovinne = MUSI_BYT.filter((k) => z[k] === null)
+    const chybiJen = Object.keys(MUZE_CHYBET).filter((k) => z[k as keyof typeof z] === null).map((k) => MUZE_CHYBET[k])
+    if (chybiPovinne.length > 0 || chybiJen.length === 0) {
+      pridat('AI u dokladu žádá kontrolu, ale neřekla proč — zkontrolujte ho ručně')
+    } else {
+      poznamenat(`AI žádala kontrolu bez důvodu; chybí jen ${chybiJen.join(', ')} — zkontrolujte, že na dokladu opravdu nejsou`)
+    }
   }
 
   // 2. Druh dokladu: návrh jen z jisté faktury. ROZHODNOUT: (otázka 244)
@@ -175,18 +216,13 @@ export async function zkontrolovatPrecteni(precteni: PrecteniAI, kontext: Kontex
   if (z.castkaCelkem !== null && castkaHaleru === null) pridat('Částku k úhradě nejde převést na haléře — zkontrolujte ji')
   if (castkaHaleru !== null && castkaHaleru <= 0 && z.typ === 'faktura') pridat('Částka k úhradě není kladná')
 
-  // 4. IČO — jen vyplněné. Vlastní IČO z nastavení firmy, neplatné = prázdné.
-  const icoFirmy = typeof kontext.icoFirmy === 'string' && platneIco(kontext.icoFirmy.trim())
-    ? kontext.icoFirmy.trim().padStart(8, '0')
-    : null
-  const upozorneniFirmy = upozorneniIcaFirmy(kontext.icoFirmy)
-  if (upozorneniFirmy) poznamenat(upozorneniFirmy)
-  if (z.dodavatelIco) {
-    if (icoFirmy !== null && z.dodavatelIco === icoFirmy) {
-      pridat(`IČO dodavatele (${z.dodavatelIco}) je IČO vaší firmy — nejspíš prohozený dodavatel a odběratel`)
-    } else if (await kontext.sporneIco(z.dodavatelIco, z.dodavatelNazev)) {
-      poznamenat(`Pod IČO ${z.dodavatelIco} je ve firmě víc různých dodavatelů (sporné IČO) — zkontrolujte, že dodavatel sedí`)
-    }
+  // 4. IČO — jen vyplněné. Vlastní IČO z nastavení firmy normalizované
+  // stejně jako všude jinde (mezery, CZ, nuly; neplatné = prázdné). Sporné
+  // IČO doplní do poznámek databáze (public.precteni_zapsat).
+  const icoFirmy = normalizovatIcoDodavatele(kontext.icoFirmy)
+  const icoDodavatele = normalizovatIcoDodavatele(z.dodavatelIco)
+  if (icoDodavatele !== null && icoFirmy !== null && icoDodavatele === icoFirmy) {
+    pridat(`IČO dodavatele (${icoDodavatele}) je IČO vaší firmy — nejspíš prohozený dodavatel a odběratel`)
   }
 
   // 5. Rozpis DPH a „celkem s DPH".
@@ -202,6 +238,12 @@ export async function zkontrolovatPrecteni(precteni: PrecteniAI, kontext: Kontex
       pridat(`Sazba DPH ${ciziSazby.join(', ')} % není česká sazba (0, 12, 21 %)`)
     }
     if (rozpis.some((r) => r.sazba === 0 && r.dph !== 0)) pridat('U sazby 0 % je vyčíslená DPH')
+    for (const r of rozpis) {
+      // ROZHODNOUT: (otázka 241) DPH řádku = základ × sazba ± 1 Kč.
+      if (r.sazba > 0 && SAZBY_DPH.includes(r.sazba) && !dphRadkuSedi(r)) {
+        pridat(`DPH ${korun(r.dph)} u sazby ${r.sazba} % neodpovídá základu ${korun(r.zaklad)} (čekal bych ${korun(naHalere((r.zaklad * r.sazba) / 100))}) — rozdíl je víc než 1 Kč`)
+      }
+    }
     if (castkaHaleru !== null) {
       const soucet = rozpis.reduce((s, r) => s + r.zaklad + r.dph, 0)
       if (Math.abs(soucet - castkaHaleru) > TOLERANCE_HALERU) {

@@ -21,6 +21,11 @@
  *      u dokladu.
  *   6. Přečteno → kontrola (lib/faktury-precteni-kontrola.ts) → NÁVRH.
  *      Faktura se nemění.
+ *   7. Výjimka kdekoli po zabrání: před voláním AI se doklad vrátí do
+ *      fronty („vraceno"); po zavolání AI je to chyba u dokladu (AI se
+ *      mohla zaplatit — automaticky se znovu nečte). Nepovede-li se ani
+ *      to, položku po 10 minutách uzavře databáze (app.precteni_nedokoncene).
+ *      Výjimka pak jde dál volajícímu.
  */
 
 import { zkontrolovatPrecteni, type KontextKontroly, type RadekRozpisu, type HodnotyNavrhu } from './faktury-precteni-kontrola.ts'
@@ -72,6 +77,9 @@ export type VysledekKola =
 
 export const DUVOD_BEZ_KLICE = 'AI není nastavená (na serveru chybí ANTHROPIC_API_KEY) — čtení se zastavilo.'
 
+export const DUVOD_SPADLO_PO_AI = 'Čtení dokladu spadlo po zavolání AI — doklad se automaticky znovu nečte, zkontrolujte ho ručně.'
+export const DUVOD_SPADLO_PRED_AI = 'Kolo čtení spadlo dřív, než se zavolala AI — doklad se vrátil do fronty.'
+
 const bezCeny = { tokeny_vstup: 0, tokeny_vystup: 0, cena_mikro_usd: 0 }
 
 export async function zpracovatKolo(
@@ -85,6 +93,30 @@ export async function zpracovatKolo(
   if (zabrano.vysledek === 'cekat') return { stav: 'pokracovat', faktura: null, vysledek: null, cekatMs: zabrano.cekatMs }
   const { faktura } = zabrano
 
+  // Kde kolo je — podle toho se při výjimce doklad vrátí, nebo uzavře chybou.
+  const stav: { aiVolana: boolean; tokeny: typeof bezCeny } = { aiVolana: false, tokeny: bezCeny }
+  try {
+    return await dokoncitKolo(beh, faktura, zabrano.soubor, z, stav)
+  } catch (e) {
+    // Text výjimky (databáze, úložiště) do důvodu nejde — obrazovka ho ukazuje; jen do logu volajícího.
+    try {
+      await z.repo.zapsat(beh, faktura, stav.aiVolana
+        ? { stav: 'chyba', duvod: DUVOD_SPADLO_PO_AI, ...stav.tokeny }
+        : { stav: 'vraceno', duvod: DUVOD_SPADLO_PRED_AI, ...bezCeny })
+    } catch {
+      // Zápis nejde (třeba databáze) — položku uzavře app.precteni_nedokoncene.
+    }
+    throw e
+  }
+}
+
+async function dokoncitKolo(
+  beh: string,
+  faktura: string,
+  soubor: string,
+  z: { repo: RepoPrecteni; ai: AiPrecteni; kontrola: KontextKontroly; ted: () => number; konecMs: number },
+  stav: { aiVolana: boolean; tokeny: typeof bezCeny },
+): Promise<VysledekKola> {
   const vratit = async (duvod: string) => {
     await z.repo.zapsat(beh, faktura, { stav: 'vraceno', duvod, ...bezCeny })
   }
@@ -95,7 +127,7 @@ export async function zpracovatKolo(
 
   let data: Uint8Array | null
   try {
-    data = await z.repo.stahnout(zabrano.soubor)
+    data = await z.repo.stahnout(soubor)
   } catch {
     await vratit('Soubor faktury se nepodařilo stáhnout z úložiště.')
     return { stav: 'pokracovat', faktura, vysledek: 'vraceno', cekatMs: 0 }
@@ -118,6 +150,7 @@ export async function zpracovatKolo(
   }
 
   const casovyLimitMs = Math.max(1_000, z.konecMs - z.ted() - REZERVA_ZAPISU_MS)
+  stav.aiVolana = true
   const r = await z.ai({ data, mime }, { casovyLimitMs })
 
   if (r.stav === 'bez_klice' || r.stav === 'ucet') {
@@ -128,6 +161,7 @@ export async function zpracovatKolo(
   }
   const cena = cenaZaTokeny(r.tokenyVstup, r.tokenyVystup)
   const tokeny = { tokeny_vstup: r.tokenyVstup, tokeny_vystup: r.tokenyVystup, cena_mikro_usd: cena }
+  stav.tokeny = tokeny
   if (r.stav === 'chyba') {
     await z.repo.zapsat(beh, faktura, { stav: r.docasna ? 'vraceno' : 'chyba', duvod: r.duvod, ...tokeny })
     return { stav: 'pokracovat', faktura, vysledek: r.docasna ? 'vraceno' : 'chyba', cekatMs: 0 }

@@ -20,7 +20,6 @@ import 'server-only'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { denVPasmu } from './cas.ts'
-import { normalizovatNazevDodavatele } from './dodavatel-normalizace.ts'
 import { souborFirmy, zpracovatKolo, type RepoPrecteni, type VysledekKola, type Zabrani } from './faktury-precteni-davka.ts'
 import type { KontextKontroly } from './faktury-precteni-kontrola.ts'
 import { precistZnovuAI } from './faktury-precteni-znovu.ts'
@@ -89,16 +88,8 @@ function kontextKontroly(p: Otevrene, icoFirmy: string | null, dnes: string): Ko
       return ((data ?? []) as unknown as { ucet_dodavatele: string | null }[])
         .map((r) => r.ucet_dodavatele).filter((u): u is string => !!u)
     },
-    // Sporné IČO jako app.dodavatel_ico_sporne: aspoň dva různé
-    // normalizované názvy pod IČO (včetně právě přečteného). Jen poznámka.
-    async sporneIco(ico, nazev) {
-      const { data, error } = await fakturyFirmy(p, 'dodavatel').eq('dodavatel_ico', ico).limit(2000)
-      hodit(error, 'Faktury (sporné IČO)')
-      const nazvy = new Set<string | null>(((data ?? []) as unknown as { dodavatel: string | null }[])
-        .map((r) => normalizovatNazevDodavatele(r.dodavatel)))
-      nazvy.add(normalizovatNazevDodavatele(nazev))
-      return nazvy.size >= 2
-    },
+    // Sporné IČO tu není: do poznámek ho přidá databáze sama
+    // (public.precteni_zapsat → app.dodavatel_ico_sporne, jediná definice).
   }
 }
 

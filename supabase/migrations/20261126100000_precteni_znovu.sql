@@ -64,6 +64,21 @@ as $$
      and (coalesce(p_ke_kontrole, false) or coalesce(p_stav, '') like 'Nutná ruční kontrola%')
 $$;
 
+-- Smí nové přečtení fakturu v tomhle stavu přepsat? Jen dosud
+-- NESCHVÁLENOU: „Nutná ruční kontrola…" nebo „Ke schválení". Faktura ve
+-- frontě může mít ke_kontrole i ve schváleném nebo zaplaceném stavu
+-- (převod ze staré databáze kopíruje příznak nezávisle na stavu) —
+-- „Ke kontrole úhrady", „Neuhrazeno", „Uhrazeno" a „Částečně uhrazeno"
+-- (i bez záznamu platby, zaplacená ve staré databázi), „Odmítnuto",
+-- upomínku ani duplicitu potvrzení nepřepíše a zabrání je nečte (čtení
+-- by se zaplatilo zbytečně). ROZHODNOUT: (otázka 250)
+create function app.precteni_stav_k_prepsani(p_stav text)
+returns boolean
+language sql immutable set search_path = ''
+as $$
+  select coalesce(p_stav, '') like 'Nutná ruční kontrola%' or coalesce(p_stav, '') = 'Ke schválení'
+$$;
+
 -- Rozpis DPH v haléřích sedí s částkou k úhradě? Druhá linie za kontrolou
 -- v lib/faktury-precteni-kontrola.ts (rozpisSedi — shodu hlídají sdílené
 -- příklady PRIKLADY_ROZPISU ve scénáři krok118 a v testu
@@ -71,6 +86,9 @@ $$;
 --   * pole 1–10 řádků {sazba, zaklad, dph}, všechno čísla;
 --   * sazba jen 0, 12 nebo 21 % (české sazby od 1. 1. 2024);
 --   * základ i DPH v celých haléřích, u sazby 0 je DPH 0;
+--   * DPH řádku odpovídá základu × sazbě, nejvýš o 1 Kč vedle (sazba
+--     přečtená k jinému řádku — 21 % u základu s DPH 12 % — neprojde);
+--     ROZHODNOUT: (otázka 241)
 --   * součet základů a DPH se od částky liší nejvýš o 1 Kč (100 haléřů).
 -- Cokoli jiného (i chyba) = false, nikdy výjimka.
 create function app.precteni_rozpis_sedi(p_rozpis jsonb, p_castka bigint)
@@ -106,6 +124,9 @@ begin
       return false;
     end if;
     if v_sazba = 0 and v_dph <> 0 then
+      return false;
+    end if;
+    if abs(v_dph - round(v_zaklad * v_sazba / 100)) > 100 then
       return false;
     end if;
     v_soucet := v_soucet + v_zaklad + v_dph;
@@ -171,6 +192,7 @@ end
 $$;
 
 revoke all on function app.precteni_ve_fronte(boolean, boolean, text) from public, anon, authenticated, service_role;
+revoke all on function app.precteni_stav_k_prepsani(text) from public, anon, authenticated, service_role;
 revoke all on function app.precteni_rozpis_sedi(jsonb, bigint) from public, anon, authenticated, service_role;
 revoke all on function app.precteni_otisk(public.faktury) from public, anon, authenticated, service_role;
 revoke all on function app.precteni_soubor(uuid, text, text) from public, anon, authenticated, service_role;
@@ -224,7 +246,9 @@ create table public.faktury_precteni_behy (
 comment on table public.faktury_precteni_behy is
   'Finance Fáze 0, krok 8: běh nového přečtení faktur z fronty ke kontrole (vzorek / dávka). '
   'Spouští jen majitel (precteni_zalozit_beh), zapisují jen funkce; odhad_mikro_usd je součet '
-  'horních mezí započítaných dokladů — nikdy nepřekročí strop.';
+  'horních mezí započítaných dokladů (rezervace před každým voláním AI) a nepřekročí strop; '
+  'skutecne_mikro_usd je skutečná cena — kdyby doklad stál víc než jeho rezervace, nebo skutečná '
+  'cena dosáhla stropu, čtení se hned zastaví.';
 
 -- Zámek proti souběhu: v jedné firmě běží nejvýš jeden běh.
 create unique index faktury_precteni_behy_jeden_bezi on public.faktury_precteni_behy (tenant_id) where stav = 'bezi';
@@ -495,7 +519,8 @@ revoke all on function app.faktury_oznacit_duplicitu() from public, anon, authen
 
 -- Kolik faktur je ve frontě, kolik z nich má soubor ve Foodtabu, kolik
 -- jen odkaz na OneDrive, kolik jde ještě přečíst (soubor, nečtená, bez
--- duplicity a bez platby — ty by potvrzení stejně odmítlo).
+-- duplicity, bez platby a dosud neschválená — ostatní by potvrzení stejně
+-- odmítlo, app.precteni_stav_k_prepsani).
 create function app.precteni_prehled(p_tenant uuid)
 returns jsonb
 language plpgsql stable security definer set search_path = ''
@@ -521,6 +546,7 @@ begin
                  exists (select 1 from public.faktury_precteni_polozky p
                           where p.tenant_id = f.tenant_id and p.faktura = f.id) as ctena,
                  (app.faktura_duplicita(f.duplicita_rozhodnuti, f.duplicita, f.stav) is not null
+                  or not app.precteni_stav_k_prepsani(f.stav)
                   or exists (select 1 from public.platby_faktury pf
                               where pf.tenant_id = f.tenant_id and pf.faktura = f.id and pf.stav = 'potvrzeno')
                   or exists (select 1 from public.faktury_rucni_uhrady r
@@ -548,10 +574,45 @@ grant execute on function public.precteni_prehled(uuid) to authenticated;
 -- 5. Běh: založení a zastavení (přihlášený)
 -- ---------------------------------------------------------------------
 
+-- Nedokončené čtení: položka běhu „zabráno", ke které do 10 minut
+-- nepřišel výsledek (kolo spadlo mezi zabráním a zápisem, vypršel čas
+-- stránky, výpadek sítě). Kolo trvá nejvýš minutu, takže po 10 minutách
+-- už nic nepřijde. Z položky se stane „chyba" s důvodem a započítá se do
+-- chyb běhu i do chyb po sobě (tři po sobě běh zastaví — zabrání).
+-- Faktura se automaticky znovu nečte (AI se mohla zaplatit) a zůstává ve
+-- frontě; důvod je u položky. ROZHODNOUT: (otázka 257)
+-- Zámky jako zápis výsledku: řádek běhu, pak jeho položky. Vrací počet.
+create function app.precteni_nedokoncene(p_beh uuid)
+returns integer
+language plpgsql security definer set search_path = ''
+as $$
+declare
+  v_n integer;
+begin
+  perform 1 from public.faktury_precteni_behy b where b.id = p_beh for update;
+  update public.faktury_precteni_polozky p
+     set stav = 'chyba', hotovo_kdy = now(),
+         duvod = 'Čtení se nedokončilo (kolo spadlo nebo vypršel čas) — doklad se automaticky znovu nečte, zkontrolujte ho ručně.'
+   where p.beh = p_beh and p.stav = 'zabrano' and p.zabrano_kdy < clock_timestamp() - interval '10 minutes';
+  get diagnostics v_n = row_count;
+  if v_n > 0 then
+    update public.faktury_precteni_behy
+       set chyb = chyb + v_n, chyby_po_sobe = chyby_po_sobe + v_n
+     where id = p_beh;
+  end if;
+  return v_n;
+end
+$$;
+
+revoke all on function app.precteni_nedokoncene(uuid) from public, anon, authenticated, service_role;
+
 -- Založí běh. Jen MAJITEL firmy (app.is_owner) — čtení stojí peníze za AI
--- (otázka 251). Vzorek má vždy 20 faktur; dávka jde až po dokončeném
--- vzorku (otázka 247). Strop ceny je z horní meze (appka ho spočítá
--- a ukáže před potvrzením), limity viz CHECKy tabulky (otázka 248).
+-- (otázka 251). Vzorek má nejvýš 20 faktur (méně, když jich méně jde
+-- přečíst — p_max_pocet je počet, se kterým člověk souhlasil); dávka jde
+-- až po dokončeném vzorku (ROZHODNOUT: (otázka 247)). Strop ceny je z horní
+-- meze (appka ho spočítá a ukáže před potvrzením), limity viz CHECKy
+-- tabulky (otázka 248). Nedokončená čtení starších běhů firmy se tu
+-- uzavřou jako chyba (app.precteni_nedokoncene).
 -- Souběh: zámek firmy, pak kontrola běžícího běhu; unikátní index je
 -- poslední pojistka.
 create function app.precteni_zalozit_beh(p_tenant uuid, p_druh text, p_max_pocet integer,
@@ -563,6 +624,7 @@ declare
   v_autor uuid := (select pr.user_id from public.profiles pr where pr.user_id = (select auth.uid()));
   v_pocet integer;
   v_id    uuid;
+  v_stary uuid;
 begin
   if p_tenant is null or not coalesce(app.is_owner(p_tenant), false) then
     raise exception 'Přečíst faktury znovu přes AI může spustit jen majitel firmy — čtení stojí peníze.'
@@ -574,7 +636,10 @@ begin
   if p_druh is null or p_druh not in ('vzorek', 'davka') then
     raise exception 'Neplatný druh čtení — jen vzorek, nebo dávka.' using errcode = 'check_violation';
   end if;
-  v_pocet := case when p_druh = 'vzorek' then 20 else p_max_pocet end;
+  -- least() by NULL přeskočilo — bez počtu se nezakládá nic.
+  v_pocet := case when p_max_pocet is null then null
+                  when p_druh = 'vzorek' then least(20, p_max_pocet)
+                  else p_max_pocet end;
   if v_pocet is null or v_pocet not between 1 and 1000 then
     raise exception 'Počet faktur v dávce musí být 1 až 1000.' using errcode = 'check_violation';
   end if;
@@ -594,6 +659,14 @@ begin
     raise exception 'Nejdřív přečtěte vzorek 20 faktur a zkontrolujte výsledky — dávka jde až po dokončeném vzorku.'
       using errcode = 'check_violation';
   end if;
+  for v_stary in
+    select b.id from public.faktury_precteni_behy b
+     where b.tenant_id = p_tenant and b.stav <> 'bezi'
+       and exists (select 1 from public.faktury_precteni_polozky p where p.beh = b.id and p.stav = 'zabrano')
+     order by b.id
+  loop
+    perform app.precteni_nedokoncene(v_stary);
+  end loop;
 
   insert into public.faktury_precteni_behy (tenant_id, druh, max_pocet, strop_mikro_usd, za_minutu, spustil)
   values (p_tenant, p_druh, v_pocet, p_strop_mikro_usd, p_za_minutu, v_autor)
@@ -662,10 +735,12 @@ grant execute on function public.precteni_zastavit_beh(uuid, uuid) to authentica
 --   {"vysledek":"cekat","cekat_ms":…}              — limit za minutu;
 --   {"vysledek":"konec","duvod":…}                 — běh neběží nebo skončil.
 -- Bere jen faktury firmy BĚHU ve frontě ke kontrole, se souborem, bez
--- (možné) duplicity a bez platby (potvrzení by je odmítlo — čtení by bylo
--- zaplacené zbytečně) a takové, které ještě v žádném běhu nebyly
+-- (možné) duplicity, bez platby a dosud neschválené
+-- (app.precteni_stav_k_prepsani) — potvrzení by ostatní odmítlo a čtení by
+-- bylo zaplacené zbytečně — a takové, které ještě v žádném běhu nebyly
 -- (ROZHODNOUT: (otázka 243)). Nejstarší první (ROZHODNOUT: (otázka 247)). Běh skončí sám, když dojde
--- počet nebo faktury.
+-- počet nebo faktury. Nejdřív uzavře nedokončená čtení běhu
+-- (app.precteni_nedokoncene) — tři chyby po sobě běh zastaví.
 create function public.precteni_zabrat(p_beh uuid)
 returns jsonb
 language plpgsql security definer set search_path = ''
@@ -679,6 +754,13 @@ begin
   select * into v_b from public.faktury_precteni_behy b where b.id = p_beh for update;
   if not found then
     return jsonb_build_object('vysledek', 'konec', 'duvod', 'Běh neexistuje.');
+  end if;
+  if app.precteni_nedokoncene(p_beh) > 0 then
+    update public.faktury_precteni_behy
+       set stav = 'zastaveno', skonceno_kdy = now(),
+           duvod_zastaveni = 'Tři chyby čtení po sobě — čtení se zastavilo. Poslední: čtení dokladu se nedokončilo.'
+     where id = p_beh and stav = 'bezi' and chyby_po_sobe >= 3;
+    select * into v_b from public.faktury_precteni_behy b where b.id = p_beh;
   end if;
   if v_b.stav <> 'bezi' then
     return jsonb_build_object('vysledek', 'konec', 'duvod', coalesce(v_b.duvod_zastaveni, 'Čtení skončilo.'));
@@ -704,6 +786,7 @@ begin
             from public.faktury f
            where f.tenant_id = v_b.tenant_id
              and app.precteni_ve_fronte(f.archivovano, f.ke_kontrole, f.stav)
+             and app.precteni_stav_k_prepsani(f.stav)
              and app.faktura_duplicita(f.duplicita_rozhodnuti, f.duplicita, f.stav) is null
              and not exists (select 1 from public.faktury_precteni_polozky p
                               where p.tenant_id = f.tenant_id and p.faktura = f.id)
@@ -734,7 +817,10 @@ grant execute on function public.precteni_zabrat(uuid) to service_role;
 -- Započítá horní mez ceny dokladu PŘED voláním AI. Vejde-li se do stropu,
 -- vrací true. Nevejde-li se, běh se zastaví („došel rozpočet"), položka
 -- se smaže (faktura zůstane k přečtení příště) a vrací false — AI se
--- nevolá. Strop tak nikdy nepřekročí ani nejhorší případ.
+-- nevolá. Se stropem se porovnává větší z rezervací a skutečné ceny:
+-- doklad, který by stál víc, než se pro něj rezervovalo, běh zastaví už
+-- při zápisu (public.precteni_zapsat) — strop tak může přerůst nejvýš
+-- o tenhle jeden doklad.
 create function public.precteni_rezervovat(p_beh uuid, p_faktura uuid, p_horni_mikro_usd bigint)
 returns boolean
 language plpgsql security definer set search_path = ''
@@ -758,14 +844,15 @@ begin
     update public.faktury_precteni_behy set zabrano = greatest(zabrano - 1, 0) where id = p_beh;
     return false;
   end if;
-  if v_b.odhad_mikro_usd + p_horni_mikro_usd > v_b.strop_mikro_usd then
+  if greatest(v_b.odhad_mikro_usd, v_b.skutecne_mikro_usd) + p_horni_mikro_usd > v_b.strop_mikro_usd then
     delete from public.faktury_precteni_polozky p where p.tenant_id = v_b.tenant_id and p.beh = p_beh and p.faktura = p_faktura;
     update public.faktury_precteni_behy
        set zabrano = greatest(zabrano - 1, 0), stav = 'zastaveno', skonceno_kdy = now(),
            duvod_zastaveni = format('Došel rozpočet: další doklad by mohl stát až %s USD, z rozpočtu %s USD zbývá %s USD.',
                                     to_char(p_horni_mikro_usd / 1000000.0, 'FM999990.00'),
                                     to_char(v_b.strop_mikro_usd / 1000000.0, 'FM999990.00'),
-                                    to_char((v_b.strop_mikro_usd - v_b.odhad_mikro_usd) / 1000000.0, 'FM999990.00'))
+                                    to_char(greatest(0, v_b.strop_mikro_usd - greatest(v_b.odhad_mikro_usd, v_b.skutecne_mikro_usd))
+                                            / 1000000.0, 'FM999990.00'))
      where id = p_beh;
     return false;
   end if;
@@ -790,7 +877,11 @@ grant execute on function public.precteni_rezervovat(uuid, uuid, bigint) to serv
 --   cena_mikro_usd, tokeny_vstup, tokeny_vystup, model, verze, duvod.
 -- Návrh 'navrh', který nesplní pravidla databáze (rozpis, částka, měna,
 -- dodavatel, žádný důvod), se uloží jako 'ke_kontrole' s důvodem —
--- druhá linie za TS. Tři chyby po sobě běh zastaví (ROZHODNOUT: (otázka 257)).
+-- druhá linie za TS. Sporné IČO (app.dodavatel_ico_sporne — jediná
+-- definice, normalizované IČO i názvy) přidá databáze do poznámek sama;
+-- k ničemu automatickému se nepoužije. Tři chyby po sobě běh zastaví
+-- (ROZHODNOUT: (otázka 257)). Skutečná cena dokladu nad jeho rezervací,
+-- nebo skutečná cena běhu na stropu, běh hned zastaví.
 -- Zapisuje i do zastaveného běhu: čtení, které už běželo, se zaplatilo.
 create function public.precteni_zapsat(p_beh uuid, p_faktura uuid, p_vysledek jsonb)
 returns uuid
@@ -814,6 +905,10 @@ declare
   v_ico       text;
   v_navrh     uuid;
   v_chyby     integer;
+  v_rezervace bigint;
+  v_skutecne  bigint;
+  v_ico_n     text;
+  v_sporne    text;
 begin
   if v_stav is null or v_stav not in ('navrh', 'ke_kontrole', 'chyba', 'preskoceno', 'vraceno') then
     raise exception 'Neplatný výsledek čtení.' using errcode = 'check_violation';
@@ -826,7 +921,7 @@ begin
   if not found then
     raise exception 'Běh neexistuje.' using errcode = 'check_violation';
   end if;
-  perform 1 from public.faktury_precteni_polozky p
+  select p.odhad_horni_mikro_usd into v_rezervace from public.faktury_precteni_polozky p
    where p.tenant_id = v_b.tenant_id and p.beh = p_beh and p.faktura = p_faktura and p.stav = 'zabrano'
    for update;
   if not found then
@@ -837,7 +932,21 @@ begin
      set skutecne_mikro_usd = skutecne_mikro_usd + v_cena,
          tokeny_vstup = tokeny_vstup + v_t_vstup,
          tokeny_vystup = tokeny_vystup + v_t_vystup
-   where id = p_beh;
+   where id = p_beh
+  returning skutecne_mikro_usd into v_skutecne;
+  -- Strop je tvrdý pro rezervace; skutečnou cenu známe až po volání AI.
+  -- Stál-li doklad víc, než se pro něj rezervovalo (odhad stran nesedí),
+  -- nebo skutečná cena dosáhla stropu, další doklad se už nečte.
+  if v_cena > v_rezervace or v_skutecne >= v_b.strop_mikro_usd then
+    update public.faktury_precteni_behy
+       set stav = 'zastaveno', skonceno_kdy = now(),
+           duvod_zastaveni = case
+             when v_cena > v_rezervace then
+               format('Doklad stál %s USD, víc než kolik se pro něj rezervovalo (%s USD) — čtení se zastavilo, aby nepřerostlo rozpočet.',
+                      to_char(v_cena / 1000000.0, 'FM999990.00'), to_char(v_rezervace / 1000000.0, 'FM999990.00'))
+             else 'Skutečná cena čtení dosáhla rozpočtu — čtení se zastavilo.' end
+     where id = p_beh and stav = 'bezi';
+  end if;
 
   if v_stav in ('chyba', 'vraceno') then
     if v_stav = 'vraceno' then
@@ -879,6 +988,17 @@ begin
   v_ico := left(nullif(btrim(coalesce(v_h ->> 'dodavatel_ico', '')), ''), 20);
   if jsonb_typeof(v_rozpis) is distinct from 'array' then
     v_rozpis := '[]'::jsonb;
+  end if;
+  -- Sporné IČO: jen poznámka (IČO firmy tu nepatří — to je důvod v TS
+  -- a potvrzení ho odmítne). Při neplatném tenants.ico je to jediné
+  -- upozornění na vlastní IČO přečtené jako dodavatelovo.
+  v_ico_n := app.dodavatel_normalizovat_ico(v_ico);
+  if v_ico_n is not null and v_ico_n is distinct from app.dodavatel_ico_firmy(v_b.tenant_id)
+     and app.dodavatel_ico_sporne(v_b.tenant_id, v_ico_n, v_dodavatel) then
+    v_sporne := format('Pod IČO %s je ve firmě víc různých dodavatelů (sporné IČO) — zkontrolujte, že dodavatel sedí', v_ico_n);
+    if not (v_sporne = any (v_poznamky)) then
+      v_poznamky := (v_poznamky)[1:29] || v_sporne;
+    end if;
   end if;
 
   if v_stav = 'navrh' then
@@ -978,6 +1098,10 @@ grant execute on function public.precteni_zastavit(uuid, text) to service_role;
 --   * fakturu mimo frontu, v archivu, nebo změněnou od přečtení (stav nebo
 --     kterýkoli přepisovaný údaj — app.precteni_otisk; ROZHODNOUT: (otázka 250));
 --   * fakturu s potvrzeným párováním nebo ruční úhradou;
+--   * fakturu, která už je schválená, zaplacená, odmítnutá nebo je to
+--     upomínka (app.precteni_stav_k_prepsani — přepsat jde jen „Nutná
+--     ruční kontrola…" a „Ke schválení"; zaplacená ze staré databáze by
+--     se jinak vrátila mezi neschválené a mohla se zaplatit podruhé);
 --   * fakturu s (možnou) duplicitou — o té se rozhoduje dřív (krok 7);
 --   * IČO dodavatele, které je IČO firmy (tenants.ico, jen platné).
 -- ZAPÍŠE (jedním UPDATE pod vlastníkem tabulky — grant přihlášeného na
@@ -1029,7 +1153,8 @@ begin
   end if;
 
   if v_n.stav = 'ke_kontrole' then
-    raise exception 'Tenhle návrh má důvody ke kontrole — údaje opravte ručně u faktury.' using errcode = 'check_violation';
+    raise exception 'Tenhle návrh má důvody ke kontrole — potvrdit nejde. Zkontrolujte doklad a fakturu vyřiďte ve frontě ručně.'
+      using errcode = 'check_violation';
   end if;
   if v_n.stav <> 'navrh' then
     raise exception 'Návrh už neplatí (je potvrzený, zahozený nebo nahrazený novějším).' using errcode = 'check_violation';
@@ -1052,6 +1177,11 @@ begin
      or exists (select 1 from public.faktury_rucni_uhrady r
                  where r.faktura = v_faktura and r.tenant_id = p_tenant and r.zruseno_kdy is null) then
     raise exception 'Faktura má spárovanou platbu nebo ruční úhradu — návrh z přečtení ji nepřepíše. Zkontrolujte ji ručně.'
+      using errcode = 'check_violation';
+  end if;
+  if not app.precteni_stav_k_prepsani(v_f.stav) then
+    raise exception 'Faktura je ve stavu „%" — návrh z přečtení přepíše jen fakturu, kterou ještě nikdo neschválil (Nutná ruční kontrola nebo Ke schválení). Zkontrolujte ji ručně.',
+      coalesce(v_f.stav, '')
       using errcode = 'check_violation';
   end if;
   if app.faktura_duplicita(v_f.duplicita_rozhodnuti, v_f.duplicita, v_f.stav) is not null then

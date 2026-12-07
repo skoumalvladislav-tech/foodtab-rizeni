@@ -43,7 +43,8 @@ export const MAX_TOKENU_OBRAZKU = 4_784
 
 /**
  * Delší PDF AI nečte (doklad se přeskočí s důvodem a zůstane ve frontě).
- * Neznámý počet stran = počítá se horní mez za MAX_STRAN stran.
+ * PDF, u kterého počet stran nejde zjistit, AI taky nečte — cena by nešla
+ * předem omezit (rezervace by byla jen hádaná).
  * ROZHODNOUT: (otázka 249) 20 stran; faktura restaurace má 1–3.
  */
 export const MAX_STRAN = 20
@@ -157,37 +158,101 @@ const latin1 = (d: Uint8Array) => {
   return s
 }
 
+/** Kolik výskytů „stream" nejvýš projít (víc = nejde zjistit). */
+export const MAX_KANDIDATU_PROUDU = 20_000
+/** Kolik proudů objektů nejvýš rozbalit. */
+export const MAX_PROUDU = 200
+/** Rozbalený jeden proud nejvýš 4 MB, všechny dohromady 16 MB (ochrana proti „zip bombě"). */
+export const MAX_ROZBALENO_PROUD = 4 * 1024 * 1024
+export const MAX_ROZBALENO_CELKEM = 16 * 1024 * 1024
+/** Kolik znaků před „stream" se hledá slovník proudu. */
+const OKNO_SLOVNIKU = 800
+/** Okno kolem „/Type /Pages", ve kterém se hledá /Count. */
+const OKNO_COUNT = 600
+/** Kolik výskytů „/Pages" nejvýš projít v jednom textu. */
+const MAX_VYSKYTU_PAGES = 5_000
+
+/** Rozbalí proud; null = poškozený, 'moc' = přes limit (bomba). */
+function rozbalit(data: Uint8Array, zbyva: number): Uint8Array | null | 'moc' {
+  try {
+    const b = inflateSync(data, { maxOutputLength: Math.max(1, Math.min(MAX_ROZBALENO_PROUD, zbyva)) })
+    return new Uint8Array(b.buffer, b.byteOffset, b.byteLength)
+  } catch (e) {
+    const kod = (e as { code?: unknown })?.code
+    return kod === 'ERR_BUFFER_TOO_LARGE' || e instanceof RangeError ? 'moc' : null
+  }
+}
+
+/** Největší /Count u /Type /Pages v textu; -1 = příliš mnoho výskytů (nejde zjistit). */
+function nejvetsiCount(t: string): number {
+  let nejvic = 0
+  let vyskytu = 0
+  for (let p = t.indexOf('/Pages'); p >= 0; p = t.indexOf('/Pages', p + 6)) {
+    if (++vyskytu > MAX_VYSKYTU_PAGES) return -1
+    const za = t.charCodeAt(p + 6)
+    if (!Number.isNaN(za) && /[A-Za-z0-9_]/.test(String.fromCharCode(za))) continue
+    if (!/\/Type\s*$/.test(t.slice(Math.max(0, p - 40), p))) continue
+    // Jeden slovník = úsek bez „>" kolem výskytu (jako dřív [^>]*?), nejvýš
+    // OKNO_COUNT na každou stranu — hledá se jen v okně, ne v celém textu.
+    const pred = t.slice(Math.max(0, p - OKNO_COUNT), p)
+    const po = t.slice(p, Math.min(t.length, p + OKNO_COUNT))
+    const pravy = po.indexOf('>')
+    const usek = pred.slice(pred.lastIndexOf('>') + 1) + (pravy < 0 ? po : po.slice(0, pravy))
+    for (const m of usek.matchAll(/\/Count\s+(\d+)/g)) {
+      const n = Number(m[1])
+      if (Number.isSafeInteger(n) && n > nejvic) nejvic = n
+    }
+  }
+  return nejvic
+}
+
 /**
  * Počet stran PDF: /Count kořenového /Type /Pages (největší), i ve
  * zkomprimovaných proudech objektů (/ObjStm, FlateDecode); jinak počet
- * objektů /Type /Page. null = nejde zjistit (počítá se horní mez).
+ * objektů /Type /Page. null = nejde zjistit (doklad se AI neposílá).
+ *
+ * Jeden průchod souborem (indexOf, žádná regulárka přes celý soubor
+ * s neomezeným opakováním) a strop na rozbalení — PDF z e-mailu je cizí
+ * vstup a nesmí čtení zablokovat ani vyčerpat paměť.
  */
 export function pocetStranPdf(d: Uint8Array): number | null {
-  const texty = [latin1(d)]
-  const hlavni = texty[0]
-  const vzorProudu = /<<((?:(?!>>\s*stream)[\s\S]){0,800}?)>>\s*stream\r?\n/g
-  let m: RegExpExecArray | null
+  const hlavni = latin1(d)
+  const texty = [hlavni]
+  let rozbaleno = 0
+  let kandidatu = 0
   let proudu = 0
-  while ((m = vzorProudu.exec(hlavni)) !== null && proudu < 200) {
-    const slovnik = m[1]
-    if (!/\/Type\s*\/ObjStm/.test(slovnik) || !/\/FlateDecode/.test(slovnik)) continue
-    const zacatek = m.index + m[0].length
-    const konec = hlavni.indexOf('endstream', zacatek)
-    if (konec < 0) continue
-    proudu++
-    try {
-      const obsah = inflateSync(d.subarray(zacatek, konec))
-      texty.push(latin1(new Uint8Array(obsah.buffer, obsah.byteOffset, obsah.byteLength)))
-    } catch {
-      // Poškozený nebo jinak zakódovaný proud — počet stran zkusí zbytek.
+  let p = hlavni.indexOf('stream')
+  while (p >= 0) {
+    if (++kandidatu > MAX_KANDIDATU_PROUDU) return null
+    const dalsi = (od: number) => hlavni.indexOf('stream', od)
+    // „endstream" ani „streamX" není začátek proudu.
+    if (hlavni.startsWith('end', p - 3) || !(hlavni.startsWith('\n', p + 6) || hlavni.startsWith('\r\n', p + 6))) {
+      p = dalsi(p + 6)
+      continue
     }
+    const zacatekDat = p + (hlavni.startsWith('\r\n', p + 6) ? 8 : 7)
+    const konec = hlavni.indexOf('endstream', zacatekDat)
+    let okno = hlavni.slice(Math.max(0, p - OKNO_SLOVNIKU), p)
+    const predchozi = Math.max(okno.lastIndexOf('endobj'), okno.lastIndexOf('endstream'))
+    if (predchozi >= 0) okno = okno.slice(predchozi)
+    if (konec >= 0 && proudu < MAX_PROUDU && /\/Type\s*\/ObjStm/.test(okno) && /\/FlateDecode/.test(okno) && />>\s*$/.test(okno)) {
+      proudu++
+      const obsah = rozbalit(d.subarray(zacatekDat, konec), MAX_ROZBALENO_CELKEM - rozbaleno)
+      if (obsah === 'moc') return null
+      if (obsah !== null) {
+        rozbaleno += obsah.byteLength
+        if (rozbaleno >= MAX_ROZBALENO_CELKEM) return null
+        texty.push(latin1(obsah))
+      }
+    }
+    // Obsah proudu se přeskočí celý — každý znak souboru se projde nejvýš jednou.
+    p = konec >= 0 ? dalsi(konec + 9) : -1
   }
   let nejvic = 0
   for (const t of texty) {
-    for (const p of t.matchAll(/\/Type\s*\/Pages\b[^>]*?\/Count\s+(\d+)|\/Count\s+(\d+)[^>]*?\/Type\s*\/Pages\b/g)) {
-      const n = Number(p[1] ?? p[2])
-      if (Number.isSafeInteger(n) && n > nejvic) nejvic = n
-    }
+    const n = nejvetsiCount(t)
+    if (n < 0) return null
+    if (n > nejvic) nejvic = n
   }
   if (nejvic > 0) return nejvic
   let stran = 0
@@ -199,7 +264,13 @@ export function pocetStranPdf(d: Uint8Array): number | null {
 export function odhadDokladu(data: Uint8Array, mime: MimeDokladu): OdhadDokladu {
   if (mime === 'application/pdf') {
     const stran = pocetStranPdf(data)
-    if (stran !== null && stran > MAX_STRAN) {
+    if (stran === null) {
+      return {
+        stran, tokenyVstupBezne: 0, tokenyVstupHorni: 0, bezneMikroUsd: 0, horniMikroUsd: 0,
+        preskocit: 'Počet stran PDF nejde zjistit — AI ho nečte, cena by nešla předem omezit. Zkontrolujte ho ručně.',
+      }
+    }
+    if (stran > MAX_STRAN) {
       return {
         stran, tokenyVstupBezne: 0, tokenyVstupHorni: 0, bezneMikroUsd: 0, horniMikroUsd: 0,
         preskocit: `Doklad má ${stran} stran — AI čte nejvýš ${MAX_STRAN} (cena). Zkontrolujte ho ručně.`,
@@ -221,7 +292,11 @@ export function odhadDokladu(data: Uint8Array, mime: MimeDokladu): OdhadDokladu 
   }
 }
 
-/** Odhad PDF o daném počtu stran (null = neznámý → horní mez MAX_STRAN stran, běžný 1 strana). */
+/**
+ * Odhad PDF o daném počtu stran (null = neznámý → horní mez MAX_STRAN
+ * stran, běžný 1 strana — jen pro výpočty; odhadDokladu takové PDF AI
+ * neposílá).
+ */
 export function odhadPdf(stran: number | null): OdhadDokladu {
   const bezneStran = stran ?? 1
   const horniStran = stran ?? MAX_STRAN

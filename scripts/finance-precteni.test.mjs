@@ -4,9 +4,11 @@
  * bez sítě, bez databáze a bez placení.
  *
  *   1. Kontrola přečtení (lib/faktury-precteni-kontrola.ts): dobrý doklad
- *      → jen návrh; špatný součet, cizí sazba, vlastní IČO, splatnost před
- *      vystavením, nekladná částka → ke kontrole; chybějící IČO dodavatele
- *      ani odběratel nejsou důvod.
+ *      → jen návrh; špatný součet, cizí sazba, DPH řádku mimo základ ×
+ *      sazbu, vlastní IČO (i zapsané jako „CZ…" nebo s mezerami),
+ *      splatnost před vystavením, nekladná částka → ke kontrole; chybějící
+ *      IČO dodavatele ani odběratel nejsou důvod; holé „AI žádá kontrolu"
+ *      při chybějícím nepovinném údaji je poznámka.
  *   2. Odběratel při PRVNÍM příjmu (obě cesty: AI i ISDOC) — nález
  *      k otázce 240: chybějící odběratel tam je důvod (Ke schválení).
  *   3. Dávka (lib/faktury-precteni-davka.ts) s falešnou AI a databází:
@@ -33,7 +35,9 @@ import {
   cenaZaTokeny, formatUsd, MAX_POCET_DAVKY, MAX_STROP_MIKRO_USD, odhadDokladu, odhadFronty, odhadPdf, pocetStranPdf,
   POCET_VZORKU, tokenyObrazku, typSouboru,
 } from '../lib/faktury-precteni-odhad.ts'
-import { DUVOD_BEZ_KLICE, MIN_CAS_NA_DOKLAD_MS, smiSpustitPrecteni, souborFirmy, zpracovatKolo } from '../lib/faktury-precteni-davka.ts'
+import {
+  DUVOD_BEZ_KLICE, DUVOD_SPADLO_PO_AI, DUVOD_SPADLO_PRED_AI, MIN_CAS_NA_DOKLAD_MS, smiSpustitPrecteni, souborFirmy, zpracovatKolo,
+} from '../lib/faktury-precteni-davka.ts'
 import { platneIco, rozhodnout, zkontrolovatVytezeni } from '../lib/faktury-prijem-kontrola.ts'
 import { precistIsdoc } from '../lib/faktury-prijem-isdoc.ts'
 import { STAV_KE_KONTROLE, STAV_KE_SCHVALENI } from '../lib/faktury-types.ts'
@@ -88,7 +92,6 @@ const kontext = (jine = {}) => ({
   icoFirmy: ICO_FIRMY,
   dnes: DNES,
   async uctyDodavatele() { return [UCET] },
-  async sporneIco() { return false },
   ...jine,
 })
 
@@ -129,14 +132,24 @@ console.log('\n1. Kontrola přečtení: dobrý doklad → jen návrh, jinak ke k
   ok(`vlastní IČO → ke kontrole (${vlastni.duvody.join(' | ')})`,
     vlastni.stav === 'ke_kontrole' && vlastni.duvody.some((d) => d.includes(`IČO dodavatele (${ICO_FIRMY}) je IČO vaší firmy`)))
   const neplatnaFirma = await zkontrolovatPrecteni(precteni({ dodavatelIco: ICO_FIRMY, odberatelIco: null, odberatelNazev: null }), kontext({ icoFirmy: '21249947' }))
-  ok(`neplatné IČO firmy = prázdné: vlastní IČO se nepozná, jen poznámka v nastavení (${neplatnaFirma.stav}; ${neplatnaFirma.poznamky.join(' | ')})`,
-    neplatnaFirma.stav === 'navrh' && neplatnaFirma.poznamky.some((p) => p.includes('neplatné')))
+  ok(`neplatné IČO firmy = prázdné: vlastní IČO se nepozná a věta o nastavení firmy do poznámek nejde (${neplatnaFirma.stav}; ${neplatnaFirma.poznamky.join(' | ')})`,
+    neplatnaFirma.stav === 'navrh' && !neplatnaFirma.poznamky.some((p) => /nastaven|neplatné|IČO firmy/.test(p)))
+  for (const [popis, icoFirmy] of [['CZ21249946', 'CZ21249946'], ['212 49 946', '212 49 946'], ['nezlomitelná mezera', '212\u00a049\u00a0946'], ['mezery okolo', ' 21249946 ']]) {
+    const k = await zkontrolovatPrecteni(precteni({ dodavatelIco: ICO_FIRMY, odberatelIco: null, odberatelNazev: null }), kontext({ icoFirmy }))
+    ok(`IČO firmy zapsané jako ${popis}: vlastní IČO dodavatele je důvod (${k.stav}; ${k.duvody.join(' | ')})`,
+      k.stav === 'ke_kontrole' && k.duvody.some((d) => d.includes(`IČO dodavatele (${ICO_FIRMY}) je IČO vaší firmy`)))
+  }
 
   const bezIca = await zkontrolovatPrecteni(precteni({ dodavatelIco: null }), kontext())
   ok(`chybějící IČO dodavatele není důvod ani poznámka (${bezIca.stav}; ${[...bezIca.duvody, ...bezIca.poznamky].join(' | ')})`,
     bezIca.stav === 'navrh' && ![...bezIca.duvody, ...bezIca.poznamky].some((t) => /IČO/.test(t)))
   const sporne = await zkontrolovatPrecteni(precteni(), kontext({ async sporneIco() { return true } }))
-  ok('sporné IČO je jen poznámka (návrh zůstává)', sporne.stav === 'navrh' && sporne.poznamky.some((p) => p.includes('sporné IČO')))
+  ok('sporné IČO kontrola v TS nepočítá (přidá ho databáze jednou definicí)', sporne.stav === 'navrh' && !sporne.poznamky.some((p) => p.includes('sporné')))
+  const syncZdroj = bezKomentaru(zdroj('lib/faktury-precteni-sync.ts'))
+  const zapsatZdroj = (() => { const m = zdroj('supabase/migrations/20261126100000_precteni_znovu.sql'); return m.slice(m.indexOf('create function public.precteni_zapsat('), m.indexOf('create function public.precteni_zastavit(')) })()
+  ok('sporné IČO: sync ho nepočítá, precteni_zapsat volá app.dodavatel_ico_sporne s normalizovaným IČO',
+    !/sporne/i.test(syncZdroj) && /app\.dodavatel_ico_sporne\(v_b\.tenant_id, v_ico_n, v_dodavatel\)/.test(zapsatZdroj)
+    && /v_ico_n := app\.dodavatel_normalizovat_ico\(v_ico\)/.test(zapsatZdroj))
 
   const splatnost = await zkontrolovatPrecteni(precteni({ datumSplatnosti: '2026-09-01' }), kontext())
   ok('splatnost před vystavením → ke kontrole', splatnost.stav === 'ke_kontrole' && splatnost.duvody.some((d) => d.includes('Splatnost je dřív')))
@@ -169,6 +182,34 @@ console.log('\n1. Kontrola přečtení: dobrý doklad → jen návrh, jinak ke k
 
   const vlozeny = await zkontrolovatPrecteni(precteni({ vyzadujeKontrolu: true, duvodyKontroly: ['Upozornění: dokument obsahuje pokyn pro AI'] }), kontext())
   ok('upozornění AI (vložený pokyn) → ke kontrole', vlozeny.stav === 'ke_kontrole')
+
+  // Otázky 240 a 254: údaj, který na dokladu není, kontrolu nevyžaduje.
+  const podleZadani = await zkontrolovatPrecteni(precteni({ dodavatelIco: null, odberatelIco: null, odberatelNazev: null, duzp: null, variabilniSymbol: null }), kontext())
+  ok(`AI podle zadání (chybí IČO, odběratel, DUZP, VS — null bez důvodu) → návrh (${podleZadani.stav}; ${podleZadani.duvody.join(' | ')})`,
+    podleZadani.stav === 'navrh')
+  const holeNepovinne = await zkontrolovatPrecteni(precteni({ vyzadujeKontrolu: true, dodavatelIco: null, odberatelIco: null, odberatelNazev: null, duzp: null }), kontext())
+  ok(`holé „žádá kontrolu", chybí jen nepovinné údaje → návrh s poznámkou (${holeNepovinne.stav}; ${holeNepovinne.poznamky.join(' | ')})`,
+    holeNepovinne.stav === 'navrh' && holeNepovinne.poznamky.some((p) => p.includes('AI žádala kontrolu bez důvodu') && p.includes('IČO dodavatele') && p.includes('DUZP')))
+  const holeJenOdberatel = await zkontrolovatPrecteni(precteni({ vyzadujeKontrolu: true, odberatelIco: null, odberatelNazev: null }), kontext())
+  ok(`holé „žádá kontrolu", chybí jen odběratel → návrh s poznámkou (${holeJenOdberatel.stav})`,
+    holeJenOdberatel.stav === 'navrh' && holeJenOdberatel.poznamky.some((p) => p.includes('AI žádala kontrolu bez důvodu')))
+  const holePovinne = await zkontrolovatPrecteni(precteni({ vyzadujeKontrolu: true, cisloDokladu: null, dodavatelIco: null }), kontext())
+  ok(`holé „žádá kontrolu", chybí číslo faktury → ke kontrole (${holePovinne.stav}; ${holePovinne.duvody.join(' | ')})`,
+    holePovinne.stav === 'ke_kontrole' && holePovinne.duvody.some((d) => d.includes('neřekla proč')))
+  const holeNicNechybi = await zkontrolovatPrecteni(precteni({ vyzadujeKontrolu: true }), kontext())
+  ok(`holé „žádá kontrolu", nic nechybí → ke kontrole (${holeNicNechybi.stav})`,
+    holeNicNechybi.stav === 'ke_kontrole' && holeNicNechybi.duvody.some((d) => d.includes('neřekla proč')))
+
+  // Otázka 241: DPH řádku musí odpovídat základu × sazbě (± 1 Kč).
+  const spatnaSazba = await zkontrolovatPrecteni(precteni({ castkaCelkem: 11200 }, { celkemSDph: 11200, rozpisDph: [{ sazbaProcent: 21, zaklad: 10000, dph: 1200 }] }), kontext())
+  ok(`DPH řádku nesedí se sazbou (21 % ze 10 000 není 1 200) → ke kontrole (${spatnaSazba.stav}; ${spatnaSazba.duvody.join(' | ')})`,
+    spatnaSazba.stav === 'ke_kontrole' && spatnaSazba.duvody.some((d) => d.includes('neodpovídá základu') && d.includes('2100,00 Kč')))
+  const dvanact = await zkontrolovatPrecteni(precteni({ castkaCelkem: 11200 }, { celkemSDph: 11200, rozpisDph: [{ sazbaProcent: 12, zaklad: 10000, dph: 1200 }] }), kontext())
+  ok(`12 % ze 10 000 = 1 200 → návrh (${dvanact.stav})`, dvanact.stav === 'navrh')
+  const haleruNavic = await zkontrolovatPrecteni(precteni({ castkaCelkem: 11201 }, { celkemSDph: 11201, rozpisDph: [{ sazbaProcent: 12, zaklad: 10000, dph: 1201 }] }), kontext())
+  const haleruPres = await zkontrolovatPrecteni(precteni({ castkaCelkem: 11201.01 }, { celkemSDph: 11201.01, rozpisDph: [{ sazbaProcent: 12, zaklad: 10000, dph: 1201.01 }] }), kontext())
+  ok(`tolerance DPH řádku 1 Kč: o 1,00 Kč návrh, o 1,01 Kč ke kontrole (${haleruNavic.stav}, ${haleruPres.stav})`,
+    haleruNavic.stav === 'navrh' && haleruPres.stav === 'ke_kontrole')
 }
 
 console.log('\n2. Odběratel při PRVNÍM příjmu (obě cesty) — nález k otázce 240')
@@ -391,6 +432,52 @@ console.log('\n3. Dávka s falešnou AI a databází')
     ok('málo času do konce volání → nic se nezabírá', kola[0].stav === 'pokracovat' && db.volani.length === 0)
   }
 
+  // Nezjištěný počet stran → přeskočeno (cena by nešla předem omezit).
+  {
+    const db = falesnaDatabaze({ faktur: 1, soubor: () => bajty('%PDF-1.7\nnic\n') })
+    const ai = falesnaAI(precteno())
+    await dobehnout(db, ai)
+    ok(`PDF s nezjištěným počtem stran → přeskočeno, AI ani rezervace se nevolá (${db.zapsano.map((z) => z.stav).join(',')}; ${db.zapsano[0]?.duvod})`,
+      db.zapsano.length === 1 && db.zapsano[0].stav === 'preskoceno' && /nejde zjistit/.test(db.zapsano[0].duvod ?? '')
+      && ai.volani.length === 0 && !db.volani.includes('rezervovat'))
+  }
+
+  // Výjimka po zabrání: položka nesmí zůstat „zabrano".
+  {
+    const db = falesnaDatabaze({ faktur: 2 })
+    const puvodni = db.repo.zapsat
+    db.repo.zapsat = async (b, fa, v) => { if (v.stav === 'navrh') throw new Error('výpadek sítě při zápisu'); return puvodni(b, fa, v) }
+    const ai = falesnaAI(precteno())
+    const kola = await dobehnout(db, ai)
+    ok(`výjimka v zápisu po AI → chyba u dokladu s cenou, kolo výjimku pošle dál (${db.zapsano.map((z) => z.stav).join(',')}; ${kola.at(-1)?.stav})`,
+      db.zapsano.length === 1 && db.zapsano[0].stav === 'chyba' && db.zapsano[0].duvod === DUVOD_SPADLO_PO_AI
+      && db.zapsano[0].cena_mikro_usd === 84_000 && kola.at(-1)?.stav === 'vyjimka' && /výpadek sítě/.test(kola.at(-1)?.duvod ?? ''))
+  }
+  {
+    const db = falesnaDatabaze({ faktur: 1 })
+    const ai = falesnaAI(precteno())
+    const kola = await dobehnout(db, ai, kontext({ async uctyDodavatele() { throw new Error('dotaz na účty spadl') } }))
+    ok(`výjimka v kontextu kontroly po AI → chyba u dokladu (${db.zapsano.map((z) => z.stav).join(',')}; ${kola.at(-1)?.stav})`,
+      db.zapsano.length === 1 && db.zapsano[0].stav === 'chyba' && db.zapsano[0].tokeny_vstup === 6000 && kola.at(-1)?.stav === 'vyjimka')
+  }
+  {
+    const db = falesnaDatabaze({ faktur: 1 })
+    db.repo.rezervovat = async () => { throw new Error('rezervace spadla') }
+    const ai = falesnaAI(precteno())
+    const kola = await dobehnout(db, ai)
+    ok(`výjimka před voláním AI → doklad se vrátí bez ceny, AI se nevolá (${db.zapsano.map((z) => z.stav).join(',')}; ${kola.at(-1)?.stav})`,
+      db.zapsano.length === 1 && db.zapsano[0].stav === 'vraceno' && db.zapsano[0].duvod === DUVOD_SPADLO_PRED_AI
+      && db.zapsano[0].cena_mikro_usd === 0 && ai.volani.length === 0 && kola.at(-1)?.stav === 'vyjimka')
+  }
+  {
+    const db = falesnaDatabaze({ faktur: 1 })
+    db.repo.zapsat = async () => { throw new Error('databáze nejede') }
+    const ai = falesnaAI(precteno())
+    const kola = await dobehnout(db, ai)
+    ok(`když nejde ani zápis chyby, kolo pošle dál PŮVODNÍ výjimku (${kola.at(-1)?.stav}: ${kola.at(-1)?.duvod})`,
+      kola.at(-1)?.stav === 'vyjimka' && kola.at(-1)?.duvod === 'databáze nejede')
+  }
+
   ok('soubor ze složky firmy projde', souborFirmy(FIRMA, `${FIRMA}/abc.pdf`) && souborFirmy(FIRMA, `${FIRMA}/rucne/x.pdf`))
   ok('soubor jiné firmy, s „..", „//" nebo prefixem bez lomítka neprojde',
     !souborFirmy(FIRMA, '0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d/abc.pdf') && !souborFirmy(FIRMA, `${FIRMA}/../x.pdf`)
@@ -455,9 +542,10 @@ console.log('\n5. Odhad ceny')
   ok(`neznámý počet stran → horní mez za 20 stran (${odhadPdf(null).horniMikroUsd})`, odhadPdf(null).horniMikroUsd === (2000 + 20 * 7784) * 4 + 16000 * 20)
 
   const fronta = odhadFronty(542)
-  ok(`fronta 542: obvykle 45,53 USD, nejvýš 194,66 USD (${usd(fronta.bezneMikroUsd)}, ${usd(fronta.horniMikroUsd)})`,
+  // Jen podmíněný odhad: dnes nemá soubor ve Foodtabu žádná z 542 faktur (otázky 101 a 256).
+  ok(`fronta 542 (kdyby měly soubor): obvykle 45,53 USD, nejvýš 194,66 USD (${usd(fronta.bezneMikroUsd)}, ${usd(fronta.horniMikroUsd)})`,
     fronta.bezneMikroUsd === 45_528_000 && usd(fronta.bezneMikroUsd) === '45,53 USD' && usd(fronta.horniMikroUsd) === '194,66 USD')
-  ok(`fronta 542: rozpočet z horní meze dvou stran = 211,53 USD (${usd(fronta.stropMikroUsd)})`, fronta.stropMikroUsd === 542 * 390_272)
+  ok(`fronta 542 (kdyby měly soubor): rozpočet z horní meze dvou stran = 211,53 USD (${usd(fronta.stropMikroUsd)})`, fronta.stropMikroUsd === 542 * 390_272)
   ok(`vzorek ${POCET_VZORKU}: rozpočet 7,81 USD (${usd(odhadFronty(POCET_VZORKU).stropMikroUsd)})`, odhadFronty(POCET_VZORKU).stropMikroUsd === 7_805_440)
   ok(`dávka nejvýš ${MAX_POCET_DAVKY} faktur, aby rozpočet nepřekročil 250 USD`,
     MAX_POCET_DAVKY === 640 && odhadFronty(MAX_POCET_DAVKY).stropMikroUsd <= MAX_STROP_MIKRO_USD && (MAX_POCET_DAVKY + 1) * 390_272 > MAX_STROP_MIKRO_USD)
@@ -484,7 +572,31 @@ console.log('\n5. Odhad ceny')
   await zkus(`počet stran i ze zkomprimovaného proudu objektů (${(() => { try { return pocetStranPdf(new Uint8Array(zkomprimovane)) } catch { return 'výjimka' } })()})`,
     () => pocetStranPdf(new Uint8Array(zkomprimovane)) === 7)
   ok('nečitelné PDF = neznámý počet stran (null)', pocetStranPdf(bajty('%PDF-1.7\nnic\n')) === null)
+  ok('odhad dokladu: nezjištěný počet stran → přeskočit s důvodem (cena by nešla omezit)',
+    /nejde zjistit/.test(odhadDokladu(bajty('%PDF-1.7\nnic\n'), 'application/pdf').preskocit ?? ''))
   ok('odhad dokladu: 21 stran → přeskočit s důvodem', /21 stran/.test(odhadDokladu(pdfStran(21), 'application/pdf').preskocit ?? ''))
+
+  // „Zip bomba": proud objektů, který se rozbalí přes limit — počet stran se nezjistí, nic se nerozbalí celé.
+  const bomba = (rozbalenoBajtu, proudu = 1) => {
+    const kusy = [Buffer.from('%PDF-1.7\n')]
+    for (let i = 0; i < proudu; i++) {
+      const data = deflateSync(Buffer.concat([Buffer.from('2 0 << /Type /Pages /Kids [3 0 R] /Count 7 >>'), Buffer.alloc(rozbalenoBajtu, 0x20)]))
+      kusy.push(Buffer.from(`${5 + i} 0 obj\n<< /Type /ObjStm /N 1 /First 4 /Filter /FlateDecode /Length ${data.length} >>\nstream\n`), data, Buffer.from('\nendstream\nendobj\n'))
+    }
+    kusy.push(Buffer.from('%%EOF\n'))
+    return new Uint8Array(Buffer.concat(kusy))
+  }
+  await zkus('bomba: proud rozbalený přes 4 MB → počet stran nejde zjistit (null)', () => pocetStranPdf(bomba(8 * 1024 * 1024)) === null)
+  await zkus('bomba: pět proudů po 3,5 MB (dohromady přes 16 MB) → null', () => pocetStranPdf(bomba(3.5 * 1024 * 1024, 5)) === null)
+  await zkus('pod limitem se proud rozbalí a počet stran platí (7)', () => pocetStranPdf(bomba(1024 * 1024)) === 7)
+
+  // Cizí soubor nesmí čtení zablokovat: jeden průchod, žádná regulárka s neomezeným opakováním přes celý soubor.
+  const zaplava = (vzor, bajtu) => bajty('%PDF-1.7\n' + vzor.repeat(Math.ceil(bajtu / vzor.length)))
+  const cas = (d) => { const t = performance.now(); const v = pocetStranPdf(d); return { v, ms: Math.round(performance.now() - t) } }
+  const zavorky = cas(zaplava('<<', 1024 * 1024))
+  ok(`soubor plný „<<" (1 MB) se projde rychle (${zavorky.ms} ms, výsledek ${zavorky.v})`, zavorky.ms < 1500 && zavorky.v === null)
+  const pages = cas(zaplava('/Type /Pages ', 1024 * 1024))
+  ok(`soubor plný „/Type /Pages" bez „>" (1 MB) se projde rychle (${pages.ms} ms, výsledek ${pages.v})`, pages.ms < 1500 && pages.v === null)
   ok('odhad dokladu: 20 stran se ještě čte', odhadDokladu(pdfStran(20), 'application/pdf').preskocit === null)
 }
 
@@ -493,7 +605,7 @@ console.log('\n6. Rozpis DPH: stejné pravidlo v TS i v databázi (PRIKLADY_ROZP
   const scenar = zdroj('supabase/tests/krok118_scenar.sql')
   const blok = scenar.slice(scenar.indexOf('-- PRIKLADY_ROZPISU_ZACATEK'), scenar.indexOf('-- PRIKLADY_ROZPISU_KONEC'))
   const priklady = [...blok.matchAll(/^\s*\('(.*)', (-?\d+), (true|false)\),?\s*$/gm)].map((m) => ({ json: m[1], castka: Number(m[2]), sedi: m[3] === 'true' }))
-  ok(`příkladů je 17 (${priklady.length})`, priklady.length === 17)
+  ok(`příkladů je 21 (${priklady.length})`, priklady.length === 21)
   const spatne = priklady.filter((p) => rozpisSedi(JSON.parse(p.json), p.castka) !== p.sedi)
   ok(`rozpis DPH: rozpisSedi souhlasí se všemi sdílenými příklady (nesedí ${spatne.length}: ${spatne.map((p) => p.json.slice(0, 40)).join(' ; ')})`,
     priklady.length > 0 && spatne.length === 0)
@@ -572,12 +684,25 @@ console.log('\n7. AI přes falešný fetch: co odchází, nastavení jako příj
   ok(`schéma má rozpis DPH, celkem s DPH a částku k úhradě (${klice.length} klíčů)`,
     ['rozpis_dph', 'celkem_s_dph', 'castka_k_uhrade', 'platce_dph'].every((k) => klice.includes(k)))
   ok(`výsledek: přečteno, tokeny z usage (${r.stav}, ${r.tokenyVstup}/${r.tokenyVystup})`,
-    r.stav === 'ok' && r.tokenyVstup === 6000 && r.tokenyVystup === 3000 && r.verze === 'faktura-znovu-v1')
+    r.stav === 'ok' && r.tokenyVstup === 6000 && r.tokenyVystup === 3000 && r.verze === 'faktura-znovu-v2')
   if (r.stav === 'ok') {
     const k = await zkontrolovatPrecteni(r.precteni, kontext())
     ok(`přečteno → kontrola → návrh (${k.stav}, ${k.hodnoty.castka_haleru})`, k.stav === 'navrh' && k.hodnoty.castka_haleru === 1210000)
   } else {
     ok('přečteno → kontrola → návrh (AI nevrátila ok)', false)
+  }
+  const zadani = String(telo.system ?? '')
+  ok('zadání: údaj, který na dokladu není, je null BEZ důvodu a kontrolu nežádá (otázky 240, 254)',
+    /VŮBEC NENÍ/.test(zadani) && /null BEZ důvodu/.test(zadani) && /prostě není, kontrolu nežádá/.test(zadani)
+    && !/když je některý údaj null/.test(zadani))
+  odpovedet = zpravaModelu({ ...VYSTUP, dodavatel_ico: null, odberatel_ico: null, odberatel_nazev: null, duzp: null, vyzaduje_kontrolu: true })
+  const bezUdaju = await znovu.precistZnovuAI({ data: PDF, mime: 'application/pdf' })
+  if (bezUdaju.stav === 'ok') {
+    const k = await zkontrolovatPrecteni(bezUdaju.precteni, kontext())
+    ok(`AI bez IČO, odběratele a DUZP, holé „žádá kontrolu" → návrh s poznámkou (${k.stav}; ${k.poznamky.join(' | ')})`,
+      k.stav === 'navrh' && k.poznamky.some((p) => p.includes('AI žádala kontrolu bez důvodu')))
+  } else {
+    ok('AI bez IČO, odběratele a DUZP → návrh (AI nevrátila ok)', false)
   }
 
   // Třídění chyb: stejné odpovědi API → stejná kategorie v příjmu i tady.
