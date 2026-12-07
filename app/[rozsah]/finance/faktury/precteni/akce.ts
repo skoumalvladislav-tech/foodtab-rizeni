@@ -198,6 +198,10 @@ export async function zastavitPrecteni(formData: FormData): Promise<void> {
 /**
  * Potvrdit návrh: databáze ověří, že se faktura od přečtení nezměnila,
  * nemá platbu ani duplicitu, a nastaví ji na „Ke schválení".
+ *
+ * ROZHODNOUT: (otázka 252) potvrdit (i zahodit) smí, kdo má
+ * „Zadávat, schvalovat a mazat faktury" (faktury.manage), nejen majitel —
+ * potvrzení nic neschvaluje ani neplatí a AI už nestojí nic dalšího.
  */
 export async function potvrditNavrhPrecteni(formData: FormData): Promise<void> {
   const rozsah = String(formData.get('rozsah') ?? '')
