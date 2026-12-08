@@ -1222,15 +1222,24 @@ returns text[] language sql as $$
   select coalesce(array_agg((e ->> 'faktura') || '|' || (e ->> 'stav') || '|' || coalesce(e ->> 'duvod', '-')), '{}')
     from jsonb_array_elements(coalesce(p -> 'polozky', '[]'::jsonb)) e
 $$;
+-- Volání přihlášeného bez pádu scénáře: chyba se vrátí jako {"chyba": …}
+-- a spadne jmenovaná kontrola níž (ne výjimka uprostřed přípravy).
+create or replace function pg_temp.neprectene_volat(p_tenant uuid, p_limit integer)
+returns text language plpgsql as $$
+begin
+  return public.precteni_neprectene(p_tenant, p_limit)::text;
+exception when others then
+  return jsonb_build_object('chyba', sqlstate || ': ' || sqlerrm)::text;
+end $$;
 
 set role authenticated;
 select set_config('test.user_id', :'cmaj', false);
-select public.precteni_neprectene(:'firma_c', 200)::text as np_pred \gset
+select pg_temp.neprectene_volat(:'firma_c', 200) as np_pred \gset
 -- Majitel dvě faktury vyřídí: jednu archivuje, druhou pošle Ke schválení.
 select pg_temp.zmeneno(format('update public.faktury set archivovano = true where id = %L', :'x_arch')) as u_xarch \gset
 select pg_temp.zmeneno(format($s$update public.faktury set stav = 'Ke schválení' where id = %L$s$, :'x_ven')) as u_xven \gset
-select public.precteni_neprectene(:'firma_c', 200)::text as np_po \gset
-select public.precteni_neprectene(:'firma_c', 1)::text as np_jeden \gset
+select pg_temp.neprectene_volat(:'firma_c', 200) as np_po \gset
+select pg_temp.neprectene_volat(:'firma_c', 1) as np_jeden \gset
 select set_config('test.user_id', :'cizi', false);
 select pg_temp.spadne_hlaskou(format('select public.precteni_neprectene(%L)', :'firma_c'), '42501', 'Vidět přijaté faktury') as np_cizi \gset
 reset role;
@@ -1240,26 +1249,30 @@ select pg_temp.check('příprava: tři výsledky zapsané, majitel archivoval je
     || :'xz' || ' / ' || :'xa' || ' / ' || :'xv' || ' / ' || :'u_xarch' || ' / ' || :'u_xven',
   :'xz' like 'ok:%' and :'xa' like 'ok:%' and :'xv' like 'ok:%' and :'u_xarch' = '1' and :'u_xven' = '1');
 select pg_temp.check('nepřečtené: před vyřízením jsou tam všechny tři se stavem a důvodem — naměřeno: '
-    || coalesce(array_to_string(pg_temp.neprectene(:'np_pred'::jsonb), ' ; '), '-'),
+    || coalesce(array_to_string(pg_temp.neprectene(:'np_pred'::jsonb), ' ; '), '-')
+    || coalesce(' — chyba ' || (:'np_pred'::jsonb ->> 'chyba'), ''),
   pg_temp.neprectene(:'np_pred'::jsonb) @> array[
     :'x_zustava' || '|preskoceno|Soubor faktury v úložišti Foodtabu není.',
     :'x_arch' || '|chyba|Model odmítl doklad zpracovat.',
     :'x_ven' || '|preskoceno|PDF má 21 stran.']);
 select pg_temp.check('nepřečtené: archivovaná ani vyřízená faktura tam už není, ta ve frontě zůstává, počet o 2 menší — naměřeno: '
-    || coalesce(:'np_pred'::jsonb ->> 'pocet', '-') || ' → ' || coalesce(:'np_po'::jsonb ->> 'pocet', '-'),
+    || coalesce(:'np_pred'::jsonb ->> 'pocet', '-') || ' → ' || coalesce(:'np_po'::jsonb ->> 'pocet', '-')
+    || coalesce(' — chyba ' || (:'np_po'::jsonb ->> 'chyba'), ''),
   pg_temp.neprectene(:'np_po'::jsonb) @> array[:'x_zustava' || '|preskoceno|Soubor faktury v úložišti Foodtabu není.']
   and not exists (select 1 from unnest(pg_temp.neprectene(:'np_po'::jsonb)) t
                    where t like :'x_arch' || '|%' or t like :'x_ven' || '|%')
   and (:'np_po'::jsonb ->> 'pocet')::int = (:'np_pred'::jsonb ->> 'pocet')::int - 2);
 select pg_temp.check('nepřečtené: počet je skutečný počet, ne délka seznamu — s limitem 1 je v seznamu jedna, počet stejný — naměřeno: '
-    || coalesce(:'np_jeden'::jsonb ->> 'pocet', '-') || ' / ' || coalesce(jsonb_array_length(:'np_jeden'::jsonb -> 'polozky')::text, '-'),
+    || coalesce(:'np_jeden'::jsonb ->> 'pocet', '-') || ' / ' || coalesce(jsonb_array_length(:'np_jeden'::jsonb -> 'polozky')::text, '-')
+    || coalesce(' — chyba ' || (:'np_jeden'::jsonb ->> 'chyba'), ''),
   jsonb_array_length(:'np_jeden'::jsonb -> 'polozky') = 1
   and (:'np_jeden'::jsonb ->> 'pocet')::int = (:'np_po'::jsonb ->> 'pocet')::int
   and (:'np_po'::jsonb ->> 'pocet')::int > 1);
 select pg_temp.check('nepřečtené: cizí majitel nepřečtené firmy C nedostane — 42501', :'np_cizi'::boolean);
 select pg_temp.check('nepřečtené: doklad přečtený ke kontrole ani nepřečtený doklad cizí firmy tam nejsou — naměřeno: '
     || coalesce(array_to_string(pg_temp.neprectene(:'np_pred'::jsonb), ' ; '), '-'),
-  not exists (select 1 from unnest(pg_temp.neprectene(:'np_pred'::jsonb)) t
+  (:'np_pred'::jsonb ->> 'pocet')::int >= 1
+  and not exists (select 1 from unnest(pg_temp.neprectene(:'np_pred'::jsonb)) t
                where t like :'p_bezcisla' || '|%' or t like :'x_cizi' || '|%')
   and exists (select 1 from public.faktury_precteni_polozky
                where faktura = :'p_bezcisla' and stav = 'ke_kontrole')
