@@ -734,7 +734,7 @@ console.log('\n== 6. Přílohy akcí na skutečné tiskové stránce ==\n')
   const css = cti('app/_tisk.css')
   const papir = css.slice(css.indexOf('@media print'))
   ok('každá příloha na novém papíře a její list má výšku jednoho papíru',
-    /\.ds-tisk-priloha \{ break-before: page; \}/.test(papir) && /\.ds-tisk-strana \{[^}]*height: 262mm;/.test(papir))
+    /\.ds-tisk-priloha \{ break-before: page; \}/.test(papir) && /\.ds-tisk-strana \{[^}]*[{;]\s*height: 262mm;[^}]*overflow: hidden;/.test(papir))
   ok('tabulka z Wordu se na papíře neuřízne posuvníkem', /\.ds-tisk-priloha \.ds-dokument-tabulka \{ overflow: visible; \}/.test(papir))
   // Soubor si prohlížeč bere z adresy, která ověřuje právo a vydá podepsaný odkaz — jinou cestu tisk nemá.
   const adresy = [...cti('app/[rozsah]/rezervace/tisk/prilohy.tsx').matchAll(/fetch\(([^,)]+)/g)].map((m) => m[1])
