@@ -2641,3 +2641,59 @@ přesunul bych ho do archivu“). Hlášení
 - **e) PIN na kiosku** zůstává uložený a po vrácení platí. Kiosek
   člověka v Archivu nepřijme. Mazat PIN při přesunu by znamenalo
   nastavovat ho po vrácení znovu.
+
+## 323. Tisk akcí: přílohy — kdy, v jakém pořadí a co se netiskne
+
+**Vzniklo:** 7. 12. 2026, větev `rezervace-tisk-prilohy` (zadání 3. 12.
+„když je u akce příloha tzn. nahraný word nebo pdf s podrobnostmi, tak
+aby se tato příloha také vytiskla jako příloha k akci“). Hlášení
+`docs/hlaseni/stav-2026-12-07-tisk-priloh.md`.
+
+- **Stav:** Vytisknout v Rezervacích (i Tisk akcí v Rozpisu) tiskne za
+  přehledem i přílohy akcí, rezervací a dnů, které v přehledu jsou.
+  Každá příloha začíná na novém listu a nahoře má, ke které akci patří,
+  její den, čas, pobočku a název souboru. Word jde jako text a tabulky
+  (stejně jako náhled), PDF stránka po stránce, fotka na celý list.
+- **a) Výchozí — zvoleno: přílohy se tisknou, zaškrtávátko „Bez příloh“
+  je vypne.** Proč: zadání chce přílohu vytisknout s akcí; kdyby se
+  musela zapínat, kuchyně dostane přehled bez podrobností a nikdo si
+  toho nevšimne. S „Bez příloh“ zůstanou názvy příloh u akcí, takže je
+  vidět, že nějaké jsou. Volba se nepamatuje — každý tisk začíná
+  s přílohami. **Otázka:** Má to tak zůstat, nebo je lepší výchozí
+  „jen přehled“ (méně papíru) a přílohy na zaškrtnutí? Přepnutí je jeden
+  řádek v `lib/rezervace-tisk.ts` (`bezPriloh`) a popisek zaškrtávátka.
+- **b) Pořadí — zvoleno: všechny přílohy ZA přehledem**, v pořadí akcí
+  v přehledu (pobočka, den, nejdřív přílohy dne, pak akce podle času).
+  Proč: přehled zůstane vcelku na prvních listech a jde pověsit na zeď,
+  přílohy se od něj dají oddělit. Za každou akcí by se přehled roztrhal
+  stránkami smluv a menu. U akce v přehledu je napsané „Příloha: …“,
+  na listu přílohy zase akce. **Otázka:** Nebo chcete přílohu hned za
+  její akcí?
+- **c) Word — zvoleno: text a tabulky, ne přesné rozvržení.** Je to
+  týž převod jako v náhledu dokumentu; na listu je to napsané („Přesné
+  rozvržení má jen originál“). Obrázky, záhlaví, zápatí a písma
+  z dokumentu se netisknou. Přesná kopie by znamenala posílat dokumenty
+  do cizí převodní služby nebo provozovat vlastní (LibreOffice) — to
+  bez rozhodnutí nedělám. **Otázka:** Stačí to, nebo je potřeba
+  přesný vzhled Wordu? Do té doby jde nahrát i PDF verze dokumentu —
+  ta se tiskne přesně.
+- **d) Zrušené akce a rezervace — zvoleno: příloha se netiskne.**
+  Přehled je vypisuje jen se zaškrtnutým „I zrušené a nedorazivší“; pak je jejich
+  příloha na konci přehledu v seznamu „Tyhle přílohy se netisknou“
+  s důvodem „akce nebo rezervace se nekoná“. Co přehled nevypisuje
+  vůbec (rezervace hostů při „Jen akce“, zrušené bez toho zaškrtnutí),
+  nemá ani přílohu.
+- **e) Stropy na jeden tisk — zvoleno: 40 příloh, 80 MB, 100 stran
+  PDF, 300 000 znaků z Wordu (zhruba 120 stran).** Co se nevejde, se
+  netiskne celé (ne půlka smlouvy) a je v seznamu s radou „vytiskněte
+  kratší období“. Proč: měsíc plný akcí by jinak zahltil telefon nebo
+  server. **Otázka:** Jsou stropy rozumné? Mění se v
+  `lib/rezervace-tisk-prilohy.ts`.
+- **f) Jiné soubory** (Excel apod., obrázek, který prohlížeč neotevře,
+  PDF zamčené heslem nebo poškozené, soubor, který se nepodařilo
+  stáhnout) se netisknou a jsou v témž seznamu s důvodem. Nic se
+  nevynechá potichu.
+- **g) Kdo co vytiskne:** jen přílohy, které by dotyčný mohl otevřít
+  i v aplikaci (právo na rezervace ve firmě nebo na pobočce). Tisk si
+  bere soubory stejnou cestou jako tlačítko „Otevřít“ — přes
+  podepsaný odkaz na 120 s; vlastní cestu k úložišti nemá.

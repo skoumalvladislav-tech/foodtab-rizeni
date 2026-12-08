@@ -156,7 +156,7 @@ export function popisPriloh(celkem: number, tisknout: boolean): string {
 }
 
 /** Kolik příloh je u položek a dnů přehledu, ať se tisknou, nebo ne. */
-export function pocetPriloh(p: Pick<PrilohyTisku, 'kPolozce' | 'kDni'>): number {
+export function pocetPriloh(p: { kPolozce: ReadonlyMap<string, string[]>; kDni: ReadonlyMap<string, string[]> }): number {
   let n = 0
   for (const m of [p.kPolozce, p.kDni]) for (const nazvy of m.values()) n += nazvy.length
   return n
