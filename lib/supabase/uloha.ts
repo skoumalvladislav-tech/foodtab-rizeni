@@ -78,8 +78,8 @@ import { funkceNeexistuje } from '@/lib/supabase/dotaz'
  *   * `lib/kb-adaa-sync.ts` z `app/[rozsah]/finance/integrace/banka/akce.ts`
  *     („Synchronizovat teď", výběr účtu) a `app/api/integrace/kb/vratit`
  *     (první stažení po souhlasu v KB) — až po dohledání připojení
- *     uživatelským klientem (RLS) a uložení tajemství přes RPC, které
- *     samo ověří `integrace.manage`.
+ *     uživatelským klientem (RLS) a uložení souhlasu službou po ověření
+ *     `integrace.manage` (`zapsatSouhlasBanky`, níž).
  *   * `lib/banka/tajemstvi.ts` (`precistTajemstviBanky`) z
  *     `app/[rozsah]/finance/integrace/banka/akce.ts` (obnova souhlasu)
  *     a `app/api/integrace/kb/{registrace,vratit}` — šifra přístupových
@@ -88,6 +88,34 @@ import { funkceNeexistuje } from '@/lib/supabase/dotaz'
  *     a jen řádek firmy, kterou vrátila databáze. Dřív RPC
  *     `integrace_precti_tajemstvi`, které šifru vydalo i do prohlížeče
  *     (migrace 20261119100000).
+ *   * `lib/banka/strana-pripojeni.ts` (`zapsatSouhlasBanky`) z
+ *     `app/api/integrace/kb/vratit` a `app/api/integrace/enablebanking/vratit`
+ *     — co vrátila banka (seznam účtů ze souhlasu, platnost) a kdo souhlas
+ *     v bance dal (`souhlas_dal` = přihlášený, který se z banky vrátil).
+ *     Přihlášený bez práva udělovat schvalování údaje ze souhlasu
+ *     nezapíše (spoušť 14d, migrace 20261122100000). Až když databáze pod
+ *     účtem přihlášeného potvrdí `integrace.manage`
+ *     (`integrace_overit_spravu`), jen řádek firmy, kterou vrátila,
+ *     a NIKDY se tím nemění vybraný bankovní účet ani spojení — ty
+ *     zůstanou, jak jsou, jinak se neuloží nic. Účet pak vybere
+ *     `vybrat_bankovni_ucet` pod přihlášeným (14e). Návrat přijme jen od
+ *     toho, kdo pokus zahájil, s posledním pokusem; nový přístup k bance
+ *     (refresh token KB) uloží `banka_uloz_tajemstvi` (14f, jen service_role).
+ *   * `lib/banka/strana-pripojeni.ts` (`zahajitPokusBanky`,
+ *     `ulozitTajemstviPokusu`, `dokoncitPripojeniFio`) z
+ *     `app/[rozsah]/finance/integrace/banka/akce.ts` (zahájení KB, Enable
+ *     Banking, obnova souhlasu KB, Fio) a `app/api/integrace/kb/registrace`
+ *     — kdo pokus zahájil (`zahajil`), klíč pokusu, přístup k bance
+ *     (`banka_uloz_tajemstvi`) a u Fio číslo účtu s tokenem
+ *     (`banka_dokoncit_fio`). Přihlášenému přístup k bance databáze
+ *     neuloží vůbec (14f, kontrola 2. 12., kolo 4). Vždy až když databáze
+ *     pod účtem přihlášeného potvrdí `integrace.manage`
+ *     (`integrace_overit_spravu`), jen řádek firmy, kterou vrátila.
+ *   * `app/api/integrace/saltedge/webhook` → `zpracovatCallbackSaltEdge`
+ *     (`lib/banka/strana-pripojeni.ts`) — podepsaný callback bez
+ *     přihlášeného; jen obnoví stav připojení, které spojení už zná
+ *     (právě jedno, živé, Salt Edge). Čekajícímu připojení spojení
+ *     nepřiděluje (kontrola 2. 12., otázka 169).
  *   * Jiné platby — `app/[rozsah]/finance/trzby/jine-platby/akce-pos.ts`
  *     a `akce-ai.ts` (a přes ně `lib/pokladna-relace.ts`): otevření relace
  *     pokladny (rozšifrování tokenu), výsledek dohledání v pokladně

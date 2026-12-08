@@ -11,6 +11,12 @@
  * Pohyb stažený z banky se kvůli obsahu jiného řádku nikdy nezahodí:
  * buď „zabere" stejný řádek nahraného výpisu, nebo se zapíše.
  *
+ * Pohyby z banky (`banka_api`) jdou funkcí `importovat_vypis_banky` s id
+ * připojení: databáze v téže transakci zamkne připojení a zápis odmítne,
+ * když ho někdo mezitím odpojil nebo když míří na jiný platební účet
+ * (migrace 20261122100000, 14g; kontrola 7. kola, nález 0). Firmu
+ * bere z připojení. Kontrola v appce před zápisem by okno jen zúžila.
+ *
  * Bez `server-only` a bez vlastního klienta: klienta dává volající
  * (přihlášený u importu souboru, služba u úlohy), takže kód jde zkusit
  * s podstrčeným klientem (scripts/banka-konektor.test.mjs).
@@ -27,22 +33,39 @@ export type VysledekZapisu =
   | { stav: 'ok'; davkaId: string | null; pocetNovych: number }
   | { stav: 'chyba'; kod: string | null; duvod: string }
 
+/** Stažení z banky nese připojení, ze kterého pohyby přišly; soubor ne. */
+export type VstupVypisu = { tenantId: string; ucetId: string; souborNazev: string; souborHash: string; pohyby: readonly PohybBanky[] }
+  & ({ zdroj: typeof ZDROJ_BANKY_API; pripojeniId: string } | { zdroj: Exclude<ZdrojVypisu, typeof ZDROJ_BANKY_API>; pripojeniId?: undefined })
+
 export async function zapsatVypis(
   supabase: Pick<SupabaseClient, 'rpc'>,
-  v: { tenantId: string; ucetId: string; zdroj: ZdrojVypisu; souborNazev: string; souborHash: string; pohyby: readonly PohybBanky[] },
+  v: VstupVypisu,
 ): Promise<VysledekZapisu> {
   // Prázdné stažení nic nezakládá (stejně jako dřív) — dávka bez řádků by
   // jen zabrala hash.
   if (v.pohyby.length === 0) return { stav: 'ok', davkaId: null, pocetNovych: 0 }
 
-  const { data, error } = await supabase.rpc('importovat_vypis', {
-    p_tenant: v.tenantId,
-    p_ucet: v.ucetId,
-    p_zdroj: v.zdroj,
-    p_soubor_nazev: v.souborNazev,
-    p_soubor_hash: v.souborHash,
-    p_radky: radkyProImport(v.pohyby),
-  })
+  let odpoved
+  if (v.zdroj === ZDROJ_BANKY_API) {
+    if (!v.pripojeniId) return { stav: 'chyba', kod: null, duvod: 'Pohyby z banky se zapisují jen s připojením, ze kterého přišly.' }
+    odpoved = await supabase.rpc('importovat_vypis_banky', {
+      p_pripojeni: v.pripojeniId,
+      p_ucet: v.ucetId,
+      p_soubor_nazev: v.souborNazev,
+      p_soubor_hash: v.souborHash,
+      p_radky: radkyProImport(v.pohyby),
+    })
+  } else {
+    odpoved = await supabase.rpc('importovat_vypis', {
+      p_tenant: v.tenantId,
+      p_ucet: v.ucetId,
+      p_zdroj: v.zdroj,
+      p_soubor_nazev: v.souborNazev,
+      p_soubor_hash: v.souborHash,
+      p_radky: radkyProImport(v.pohyby),
+    })
+  }
+  const { data, error } = odpoved
   if (error) return { stav: 'chyba', kod: error.code ?? null, duvod: error.message }
 
   // Funkce vrací tabulku o jednom řádku.

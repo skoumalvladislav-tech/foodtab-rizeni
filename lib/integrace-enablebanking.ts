@@ -228,11 +228,12 @@ export async function nactiBanky(): Promise<{ stav: 'ok'; banky: NabizenaBanka[]
 type EbAuthOdpoved = { url: string }
 
 /**
- * Zahájení souhlasu (PSD2 redirect). `navratovaAdresa` si appka
- * SAMA opatří o `?pripojeni=<id>` — Enable Banking k ní jen přidá
- * `code`/`state`/`error` (ověřeno živě: „additional parameters added
- * in its query string"), appka tedy svoje id z adresy dostane zpátky
- * beze ztráty i bez spoléhání na `state`.
+ * Zahájení souhlasu (PSD2 redirect). Enable Banking k `navratovaAdresa`
+ * přidá `code`/`state`/`error` (ověřeno živě: „additional parameters
+ * added in its query string"). Id připojení a pokus nese PODEPSANÝ
+ * `state` (lib/kb-adaa-stav.ts, fáze `enablebanking`) — z nepodepsané
+ * adresy je dřív šlo podvrhnout (kontrola 2. 12., kolo 4). Bez `state`
+ * se pošle návratová adresa jako dřív.
  *
  * Platnost souhlasu appka žádá na 90 dní — rozumný strop, NE
  * domyšlené maximum konkrétní banky (to appka čte z `nactiBanky()`
@@ -241,6 +242,7 @@ type EbAuthOdpoved = { url: string }
 async function zahajitPripojeni(
   navratovaAdresa: string,
   aspspNazev: string,
+  state?: string,
 ): Promise<{ stav: 'ok'; presmerovatNa: string } | { stav: 'chyba'; duvod: string }> {
   if (!jeNakonfigurovano()) return { stav: 'chyba', duvod: NENAKONFIGUROVANO }
   let token: string
@@ -259,7 +261,7 @@ async function zahajitPripojeni(
       aspsp: { name: aspspNazev, country: 'CZ' },
       access: { valid_until: platnostDo },
       redirect_url: navratovaAdresa,
-      state: navratovaAdresa,
+      state: state ?? navratovaAdresa,
       psu_type: 'business',
     }),
   })

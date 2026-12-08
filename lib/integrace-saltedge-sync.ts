@@ -90,7 +90,7 @@ export async function synchronizovatSaltEdgePripojeni(integracePripojeniId: stri
       // „vyzaduje_pozornost" — a protože výběr pro úlohu bere jen
       // „pripojeno", po jediné přechodné chybě API se už nikdy znovu
       // nesynchronizovalo (nález 11. 10. 2026). Další běh to zkusí sám.
-      await supabase.from('integrace_pripojeni').update({ posledni_chyba: vysledekStranky.duvod }).eq('id', integracePripojeniId)
+      await supabase.from('integrace_pripojeni').update({ posledni_chyba: vysledekStranky.duvod }).eq('id', integracePripojeniId).is('odpojeno_kdy', null)
       return dokoncit({ stav: 'chyba', duvod: vysledekStranky.duvod })
     }
 
@@ -99,6 +99,8 @@ export async function synchronizovatSaltEdgePripojeni(integracePripojeniId: stri
       tenantId: pripojeni.tenant_id,
       ucetId: pripojeni.platebni_ucet_id,
       zdroj: ZDROJ_BANKY_API,
+      // Databáze zápis odmítne, když připojení mezitím někdo odpojil (14g).
+      pripojeniId: integracePripojeniId,
       souborNazev: `saltedge-sync-${new Date().toISOString().slice(0, 10)}`,
       souborHash: `saltedge-${integracePripojeniId}-${Date.now()}-${odId ?? 'p1'}`,
       pohyby: vysledekStranky.radky,
@@ -141,7 +143,7 @@ export async function synchronizovatSaltEdgePripojeni(integracePripojeniId: stri
     posledni_sync_kdy: new Date().toISOString(),
     posledni_sync_pocet_radku: pocetCelkem,
     posledni_chyba: poznamkaZustatku,
-  }).eq('id', integracePripojeniId)
+  }).eq('id', integracePripojeniId).is('odpojeno_kdy', null)
 
   return dokoncit({ stav: 'ok', pocetNovychRadku: pocetCelkem })
 }

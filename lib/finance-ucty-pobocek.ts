@@ -353,6 +353,79 @@ export function popisUctuPlatby(
   return { ucet: nazev, kam: pobocka.active ? pobocka.name : `${pobocka.name} (vypnutá)` }
 }
 
+/**
+ * Volba platebního účtu u připojení banky (Finance → Integrace → Banka).
+ * Popis říká i pobočku: dva účty se smí jmenovat stejně nebo podobně
+ * a platby účtu pobočky schvaluje, kdo schvaluje na té pobočce — banka
+ * připojená k nesprávnému účtu mu dá schvalovat platby firmy (Fáze 0,
+ * krok 4, otázka 167). Hodnota nese i pobočku, kterou člověk viděl:
+ * účet, který se mezitím přesunul jinam, server nepřipojí
+ * (`ucetZustalNaPobocce`).
+ */
+export type VolbaUctu = { hodnota: string; popis: string }
+
+export function volbaUctu(
+  ucet: { id: string; nazev: string; branch_id: string | null },
+  pobocky: readonly Pobocka[],
+): VolbaUctu {
+  const { ucet: nazev, kam } = popisUctuPlatby(ucet, pobocky)
+  return { hodnota: `${ucet.id}::${ucet.branch_id ?? FIREMNI_VOLBA}`, popis: `${nazev} — ${kam}` }
+}
+
+export type VybranyUcet = { ucetId: string; pobocka: string | null }
+
+/** Volby všech platebních účtů podle id (stránka Banka). */
+export function volbyUctuPodleId(
+  ucty: readonly { id: string; nazev: string; branch_id: string | null }[],
+  pobocky: readonly Pobocka[],
+): Map<string, VolbaUctu> {
+  return new Map(ucty.map((u) => [u.id, volbaUctu(u, pobocky)]))
+}
+
+/**
+ * Platební účet připojení na stránce Banka (DetailKb): název i s pobočkou
+ * a hodnota volby `id::pobočka|firma`, kterou tlačítko „Dokončit
+ * připojení v KB" posílá do zahajitPripojeniKb — holé id by akce
+ * odmítla („Vyberte platební účet."). `null` = účet v seznamu není
+ * (vypnutý). Kontrola 7. kola, nález 11.
+ */
+export function ucetPripojeniKb(
+  platebniUcetId: string | null,
+  volbyPodleId: ReadonlyMap<string, VolbaUctu>,
+): { nazevPlatebnihoUctu: string; volbaPlatebnihoUctu: string | null } {
+  const v = platebniUcetId ? volbyPodleId.get(platebniUcetId) : undefined
+  return { nazevPlatebnihoUctu: v?.popis ?? '—', volbaPlatebnihoUctu: v?.hodnota ?? null }
+}
+
+/** Účet a pobočka z hodnoty volby; hodnota bez pobočky (nebo rozbitá) = nic nevybráno. */
+export function ucetZVolby(hodnota: unknown): VybranyUcet | null {
+  const casti = String(hodnota ?? '').split('::')
+  if (casti.length !== 2 || !casti[0] || !casti[1]) return null
+  return { ucetId: casti[0], pobocka: casti[1] === FIREMNI_VOLBA ? null : casti[1] }
+}
+
+export const UCET_SE_PRESUNUL = 'Platební účet mezitím někdo přesunul na jinou pobočku (nebo na celou firmu), takže se banka nepřipojila. Zkontrolujte, kam účet patří, a vyberte ho znovu.'
+
+/**
+ * Patří účet pořád tam, kde ho člověk při výběru viděl? Ptá se až PO
+ * založení připojení: od té chvíle účet přesune jen ten, kdo smí udělovat
+ * schvalování (migrace 20261122100000, 14a). Chyba dotazu = ne.
+ */
+export async function ucetZustalNaPobocce(klient: KlientUctu, tenantId: string, vybrany: VybranyUcet): Promise<boolean> {
+  try {
+    const { data, error } = await klient
+      .from('platebni_ucty')
+      .select('branch_id')
+      .eq('id', vybrany.ucetId)
+      .eq('tenant_id', tenantId)
+      .maybeSingle()
+    if (error || !data) return false
+    return ((data as { branch_id: string | null }).branch_id ?? null) === vybrany.pobocka
+  } catch {
+    return false
+  }
+}
+
 export type UcetMimoPobocky = { id: string; nazev: string; duvod: 'vypnuta' | 'mimo_seznam'; pobocka: string | null }
 
 /**

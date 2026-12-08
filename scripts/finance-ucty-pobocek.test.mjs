@@ -30,6 +30,7 @@ const {
   nactiFiremniUcet, platiPresFiremniUcet, rozhodnoutBezUctuFirmy, vetaPobockyPresFiremniUcet, stitekPobockyBezUctu,
   CHYBA_FIREMNIHO_UCTU, PRES_FIREMNI_UCET_POBOCKA, KRATCE_PRES_FIREMNI_UCET, ODKAZ_VLASTNI_UCET, pobockyProKpi,
   vetaVybranePobockyBezUctu,
+  volbaUctu, ucetZVolby, ucetZustalNaPobocce,
 } = await import('../lib/finance-ucty-pobocek.ts')
 const { upravaUctu, hodnotaPobockyUctu, hlaskaZapisuPlatby, VYPNUTY_UCET_ZAPIS, NEPODARILO_ZAPSAT_PLATBU } =
   await import('../lib/finance-platby-pobocka.ts')
@@ -338,6 +339,39 @@ ok('účet aktivní pobočky → její jméno', popisUctuPlatby({ nazev: 'KB', b
 ok('účet vypnuté pobočky → „(vypnutá)"', popisUctuPlatby({ nazev: 'KB', branch_id: VYPNUTA }, POBOCKY).kam === 'Stará výdejna (vypnutá)')
 ok('účet smazané nebo cizí pobočky → „Pobočka mimo seznam", nepředstírá firemní', popisUctuPlatby({ nazev: 'KB', branch_id: 'b-smazana' }, POBOCKY).kam === 'Pobočka mimo seznam')
 ok('platba bez načteného účtu → pomlčka, ne firemní účet', popisUctuPlatby(null, POBOCKY).ucet === '—' && popisUctuPlatby(null, POBOCKY).kam === '')
+
+// Výběr platebního účtu u připojení banky (Fáze 0, krok 4, otázka 167).
+ok('připojení banky: dva stejně pojmenované účty se v nabídce liší pobočkou — firemní a Bernardu', (() => {
+  const firemni = volbaUctu({ id: 'u1', nazev: 'KB', branch_id: null }, POBOCKY)
+  const bernard = volbaUctu({ id: 'u2', nazev: 'KB', branch_id: BERNARD }, POBOCKY)
+  return firemni.popis === 'KB — Firemní účet (bez pobočky)' && bernard.popis === 'KB — Bernard Bar'
+})())
+ok('připojení banky: hodnota volby nese účet i pobočku, kterou člověk viděl', (() => {
+  const zpet = (branch_id) => ucetZVolby(volbaUctu({ id: 'u1', nazev: 'KB', branch_id }, POBOCKY).hodnota)
+  return JSON.stringify(zpet(BERNARD)) === JSON.stringify({ ucetId: 'u1', pobocka: BERNARD })
+    && JSON.stringify(zpet(null)) === JSON.stringify({ ucetId: 'u1', pobocka: null })
+})())
+ok('připojení banky: volba bez pobočky, prázdná nebo s něčím navíc nevybere nic',
+  ['u1', '', '::', 'u1::', '::b', 'u1::b::c', null, undefined].every((h) => ucetZVolby(h) === null))
+{
+  const klientUctu = (odpoved) => {
+    const filtry = []
+    const d = { select: () => d, eq: (s, v) => (filtry.push([s, v]), d), maybeSingle: async () => { if (odpoved instanceof Error) throw odpoved; return odpoved } }
+    return { filtry, from: () => d }
+  }
+  const zustal = async (odpoved, pobocka) => ucetZustalNaPobocce(klientUctu(odpoved), 'f', { ucetId: 'u1', pobocka })
+  const vysledky = [
+    await zustal({ data: { branch_id: BERNARD }, error: null }, BERNARD),
+    await zustal({ data: { branch_id: null }, error: null }, null),
+    await zustal({ data: { branch_id: BERNARD }, error: null }, null),
+    await zustal({ data: { branch_id: null }, error: null }, BERNARD),
+    await zustal({ data: null, error: null }, null),
+    await zustal({ data: null, error: { message: 'x' } }, null),
+    await zustal(new Error('síť'), null),
+  ]
+  ok(`připojení banky: účet zůstal jen tehdy, když jeho pobočka sedí s tou vybranou; přesunutý, nenalezený a chyba = ne — naměřeno: ${vysledky.join(',')}`,
+    JSON.stringify(vysledky) === JSON.stringify([true, true, false, false, false, false, false]))
+}
 
 const mimo = uctyMimoAktivnichPobocek([
   { id: 'u-firma', nazev: 'Firemní', branch_id: null },

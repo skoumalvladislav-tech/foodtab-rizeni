@@ -8,6 +8,7 @@ import { prvniDenMesice, sazbaZaHodinu } from "@/lib/mzdy";
 import { smimPridelit } from "@/lib/prideleni";
 import { DotazSelhal, funkceNeexistuje, seznam } from "@/lib/supabase/dotaz";
 import { getServerSupabase } from "@/lib/supabase/server";
+import { nactiLimitySchvalovani, PRAVO_SCHVALOVAT, smiUdelitSchvalovani } from "@/lib/schvalovani";
 import { kratkyUvazek, UVAZKY } from "@/lib/uvazky";
 import { BARVY_LIDI, NAZVY_BAREV_LIDI } from "@/lib/barvy-lidi";
 import ZnackaOsoby from "@/app/znacka-osoby";
@@ -18,6 +19,7 @@ import Nadpis from "../../nadpis";
 import { nastavitSazbu, upravitZamestnance, smazatZamestnance, obnovitZamestnance } from "./akce";
 import PolePozice from "./pole-pozice";
 import PanelOpravneni from "./panel-opravneni";
+import LimitSchvalovani from "../limit-schvalovani";
 import PanelPinu from "./pin";
 import SmazatZamestnance from "./smazani";
 import ObnovitZamestnance from "./obnoveni";
@@ -78,6 +80,9 @@ export default async function NastaveniLide({
     pin?: string;
     /** Formulář pozvánky rovnou rozbalený (odkaz „Pozvat z Lidí" z okna čekajících). */
     pozvat?: string;
+    /** Po uložení limitu schvalování (krok 4): 'ulozen' | 'zrusen'. */
+    limit?: string;
+    limit_chyba?: string;
   }>;
 }) {
   const { rozsah } = await params;
@@ -95,6 +100,8 @@ export default async function NastaveniLide({
     nazev: nazevPozice,
     pin: pinProId,
     pozvat,
+    limit: limitStav,
+    limit_chyba: limitChyba,
   } = await searchParams;
 
   const tenantId = await getCurrentTenantId();
@@ -227,7 +234,16 @@ export default async function NastaveniLide({
     pravaZarazeni.get(v.position_id)!.push(v.permission_key);
   }
 
+  /*
+    Právo „Schvalovat nákupy a platby" (Finance Fáze 0, krok 4) přiděluje
+    jen majitel nebo ten, kdo sám schvaluje bez limitu a za celou firmu
+    (app.smi_udelit_schvalovani). Ostatním se zaškrtávátko ani zařazení
+    s tím právem nenabízí — jinak by uložení spadlo v databázi.
+  */
+  const smiUdelit = await smiUdelitSchvalovani(supabase, tenantId);
+
   const nabizenaZarazeni = zarazeniFirmy
+    .filter((z) => smiUdelit || !(pravaZarazeni.get(z.id) ?? []).includes(PRAVO_SCHVALOVAT))
     .filter((z) =>
       smimPridelit(ctx, {
         // Majitel není zařazení — tudy nikdy neprochází.
@@ -250,6 +266,7 @@ export default async function NastaveniLide({
   */
   const nabizenaPrava = katalogPrav
     .filter((p) => ziva.has(p.key))
+    .filter((p) => smiUdelit || p.key !== PRAVO_SCHVALOVAT)
     .filter((p) => smimPridelit(ctx, { isOwner: false, prava: [p.key] }))
     .map((p) => ({ key: p.key, label: p.label }));
 
@@ -424,6 +441,11 @@ export default async function NastaveniLide({
   */
   const prideluje = opravneniProId
     ? (zamestnanci ?? []).find((z) => z.id === opravneniProId) ?? null
+    : null;
+
+  // Limity schvalování čte jen ten, kdo je smí nastavit (krok 4).
+  const limityProPanel = prideluje && smiUdelit
+    ? await nactiLimitySchvalovani(supabase, tenantId)
     : null;
 
   const clenstviProPanel = prideluje?.user_id
@@ -924,6 +946,24 @@ export default async function NastaveniLide({
             jaSam={clenstviProPanel?.user_id === uzivatel?.id}
             posledniMajitel={posledniMajitel(prideluje.id)}
           />
+          {/* Limit schvalování — jen tomu, kdo ho smí nastavit, a jen u člověka se schvalováním.
+              Vlastní limit si nikdo nemění (databáze to odmítne), proto u sebe ne. */}
+          {limityProPanel && !prideluje.je_majitel && prideluje.user_id !== uzivatel?.id
+            && (vyjimkyCloveka[PRAVO_SCHVALOVAT] ?? (pravaZarazeni.get(prideluje.position_id ?? "") ?? []).includes(PRAVO_SCHVALOVAT)) ? (
+            <LimitSchvalovani
+              rozsah={rozsah}
+              kam="zamestnanec"
+              id={prideluje.id}
+              nazev={prideluje.full_name}
+              radek={limityProPanel.lidi.get(prideluje.id) ?? null}
+              zeZarazeni={prideluje.position_id ? limityProPanel.zarazeni.get(prideluje.position_id) ?? null : null}
+              pobocky={ctx.branches.map((b) => ({ id: b.id, nazev: b.name }))}
+              zprava={{
+                ok: limitStav === "ulozen" || limitStav === "zrusen" ? limitStav : undefined,
+                chyba: limitChyba,
+              }}
+            />
+          ) : null}
         </div>
       ) : null}
 

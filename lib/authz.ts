@@ -114,6 +114,13 @@ export const PERMISSIONS = [
   'jine_platby.vydej_pos',
   'jine_platby.faktura',
   'jine_platby.oprava',
+  // Schvalovat nákupy a platby (Finance Fáze 0, krok 4, migrace
+  // 20261122100000). Samostatné, ne součást finance.manage: spárovat,
+  // zaplatit nebo schválit fakturu = pustit peníze z firmy. Rozhoduje jen
+  // `app.smi_schvalit` (majitel vždy, jinak právo + volitelný limit
+  // v haléřích a pobočky). Bez zpětného dosazení — po nasazení ho má jen
+  // majitel, ostatním ho přidělí v Lidech.
+  'finance.approve',
 ] as const
 
 export type Permission = (typeof PERMISSIONS)[number]

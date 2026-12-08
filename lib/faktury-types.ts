@@ -46,16 +46,19 @@ export const STAV_KE_KONTROLE = 'Ke kontrole úhrady'
 export const STAV_KE_SCHVALENI = 'Ke schválení'
 
 /**
- * Stavy a měny, které smí mít RUČNĚ zadaná faktura (Faktury → Nová).
- * Akce je ověřuje na serveru — formulář jde poslat i podvržený.
+ * Stavy, ve kterých může RUČNĚ zadaná faktura (Faktury → Nová) skončit,
+ * a měny, které formulář nabízí (akce měnu ověřuje na serveru — formulář
+ * jde poslat i podvržený).
  *
- * Bez „Uhrazeno" a „Částečně uhrazeno" (Finance Fáze 0, krok 2):
- * zaplacenou fakturu udělá jen párování s platbou nebo ruční úhrada
- * s důvodem — databáze založení rovnou zaplacené faktury odmítne
- * (spoušť trg_faktury_hlida_uhradu). Zaplaceno na místě = založit
- * a pak „Označit jako uhrazenou" s důvodem.
+ * Stav formulář NEURČUJE (Finance Fáze 0, krok 4): rozhodne databáze
+ * (`zalozit_fakturu`). S právem „Schvalovat nákupy a platby" a v limitu
+ * „Ke kontrole úhrady", jinak „Ke schválení". „Neuhrazeno" už ruční
+ * zadání nenabízí — ROZHODNOUT (otázka 165). Bez „Uhrazeno" a „Částečně
+ * uhrazeno" (krok 2): zaplacenou fakturu udělá jen párování s platbou
+ * nebo ruční úhrada s důvodem. Zaplaceno na místě = založit a pak
+ * „Označit jako uhrazenou" s důvodem.
  */
-export const STAVY_RUCNIHO_ZADANI: readonly string[] = ['Ke kontrole úhrady', 'Neuhrazeno']
+export const STAVY_RUCNIHO_ZADANI: readonly string[] = ['Ke kontrole úhrady', 'Ke schválení']
 export const MENY_RUCNIHO_ZADANI: readonly string[] = ['CZK', 'EUR', 'USD']
 export const STAV_ODMITNUTO = 'Odmítnuto'
 

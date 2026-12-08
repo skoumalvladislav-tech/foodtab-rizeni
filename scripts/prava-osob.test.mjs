@@ -350,6 +350,9 @@ const SPOLECNE = [
 ]
 
 const AKCE_LIDE = adresaModulu('app/[rozsah]/nastaveni/lide/akce.ts', SPOLECNE)
+// Limit schvalování (Finance Fáze 0, krok 4) — sdílený formulář Lidí
+// a Zařazení. Skutečný kód; podstrčené jsou jen moduly ze SPOLECNE.
+const AKCE_SCHVALOVANI = adresaModulu('app/[rozsah]/nastaveni/schvalovani-akce.ts', SPOLECNE)
 const AKCE_ROLE = adresaModulu('app/[rozsah]/nastaveni/role/akce.ts', SPOLECNE)
 const NABIDKA = adresaModulu('app/[rozsah]/nabidka.ts', SPOLECNE)
 // Karta „čekají na oprávnění" v Lidech (25. 9. 2026) si bere akci
@@ -362,9 +365,10 @@ const akceLide = await import(AKCE_LIDE)
 const akceRole = await import(AKCE_ROLE)
 const StrankaLide = (await nactiModul('app/[rozsah]/nastaveni/lide/page.tsx', [
   ...SPOLECNE, ['./akce', AKCE_LIDE], ['./ceka-akce', CEKA_AKCE], ['./pozvanky-akce', POZVANKY_AKCE],
+  ['./schvalovani-akce', AKCE_SCHVALOVANI],
 ])).default
 const StrankaRole = (await nactiModul('app/[rozsah]/nastaveni/role/page.tsx', [
-  ...SPOLECNE, ['./akce', AKCE_ROLE], ['../../nabidka', NABIDKA],
+  ...SPOLECNE, ['./akce', AKCE_ROLE], ['../../nabidka', NABIDKA], ['./schvalovani-akce', AKCE_SCHVALOVANI],
 ])).default
 
 /** Nový svět s přihlášeným člověkem. */

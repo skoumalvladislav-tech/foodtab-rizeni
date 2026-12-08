@@ -12,6 +12,7 @@ import { formatCastku, formatDatum } from '@/lib/faktury-format'
 import { STAV_CASTECNE, STAV_ODMITNUTO, STAV_UHRAZENO } from '@/lib/faktury-types'
 import { menaNeboCzk, smiOznacitUhrazenou, STAVY_PRO_RUCNI_UHRAZENI, zbyvaZaplatit } from '@/lib/finance-parovani'
 import { pouzitFiltry, type FakturyFiltry } from '@/lib/faktury-filtry'
+import { PROC_NESMI_OBNOVIT, PROC_NESMI_RUCNE, smiSchvalit, smiSchvalitVice, STAVY_SCHVALENE } from '@/lib/schvalovani'
 import Sdeleni from '@/app/sdeleni'
 import Ikona from '../../../ikona'
 import Nadpis from '../../../nadpis'
@@ -124,6 +125,13 @@ export default async function FakturySeznam({
     return <Sdeleni nadpis={h.nadpis}>{h.text}</Sdeleni>
   }
   const od = (pozadovanaStrana - 1) * NA_STRANU
+  // Krok 4: ruční úhrada, započtení dobropisu, jejich zrušení i „Vrátit
+  // mezi neuhrazené" pouští databáze (app.smi_rucne_uhradit) jen tomu,
+  // kdo schvaluje bez limitu a za celou firmu — částka ručně zapsané
+  // úhrady se nedá svázat s limitem (ROZHODNOUT, otázka 162).
+  const smiRucne = smiSpravovat
+    ? await smiSchvalit(pristupFaktury.supabase, tenantId, { castkaHaleru: null, mena: null, pobockaId: null })
+    : false
 
   let dotazDat = fakturyFirmy(pristupFaktury, SLOUPCE_FAKTURY)
     .order('duzp', { ascending: false, nullsFirst: false }).order('id', { ascending: true })
@@ -188,6 +196,23 @@ export default async function FakturySeznam({
       if (nalezene.size > 0) kZapocteni.set(d.id, [...nalezene.values()])
     }
   }
+
+  // Krok 4: archivovanou fakturu ve schváleném stavu obnovení vrací
+  // k úhradě — databáze to pustí jen s právem „Schvalovat nákupy
+  // a platby" na její částku (obnovit_fakturu_z_archivu). Faktura
+  // pobočku nemá. Tlačítko podle toho jen zamkne — rozhoduje databáze.
+  const smiObnovit = new Map<string, boolean>()
+  const kObnoveni = smiSpravovat ? radky.filter((f) => f.is_archived && STAVY_SCHVALENE.includes(f.status ?? '')) : []
+  if (kObnoveni.length > 0) {
+    const ano = await smiSchvalitVice(pristupFaktury.supabase, tenantId, kObnoveni.map((f) => ({
+      castkaHaleru: f.castka_haleru,
+      mena: f.currency ?? '',
+      pobockaId: null,
+    })))
+    kObnoveni.forEach((f, i) => smiObnovit.set(f.id, ano[i] === true))
+  }
+  const obnovitNejde = (f: { id: string; is_archived: boolean; status: string | null }) =>
+    f.is_archived && STAVY_SCHVALENE.includes(f.status ?? '') && !smiObnovit.get(f.id)
 
   // Měsíce DUZP pro chipy — nezávisle na ostatních filtrech, čte se jen sloupec duzp.
   const mesicniDotaz = fakturyFirmy(pristupFaktury, 'duzp').eq('archivovano', filtry.archiv)
@@ -343,11 +368,17 @@ export default async function FakturySeznam({
                             <Ikona klic="tecky" />
                           </summary>
                           <div className="ft-kebab-panel">
+                            {!smiRucne && (f.status === STAV_UHRAZENO || f.status === STAV_CASTECNE || smiOznacitUhrazenou(f.status)
+                              || (aktivniUhrady.get(f.id) ?? []).length > 0) ? (
+                              <small style={{ display: 'block', padding: '6px 10px', fontSize: '12px', color: 'var(--mosaz)', maxWidth: '260px' }}>
+                                {PROC_NESMI_RUCNE}
+                              </small>
+                            ) : null}
                             {f.status === STAV_UHRAZENO || f.status === STAV_CASTECNE ? (
                               <form action={vratitNeuhrazenou}>
                                 <input type="hidden" name="rozsah" value={rozsah} />
                                 <input type="hidden" name="id" value={f.id} />
-                                <button type="submit" className="ft-kebab-polozka" style={tlacitkoNabidky}>
+                                <button type="submit" className="ft-kebab-polozka" style={tlacitkoNabidky} disabled={!smiRucne} title={smiRucne ? undefined : PROC_NESMI_RUCNE}>
                                   Vrátit mezi neuhrazené
                                 </button>
                               </form>
@@ -377,7 +408,7 @@ export default async function FakturySeznam({
                                   aria-label="Důvod ruční úhrady"
                                   style={polickoNabidky}
                                 />
-                                <button type="submit" className="ft-kebab-polozka" style={tlacitkoNabidky}>
+                                <button type="submit" className="ft-kebab-polozka" style={tlacitkoNabidky} disabled={!smiRucne} title={smiRucne ? undefined : PROC_NESMI_RUCNE}>
                                   {f.castka_haleru < 0 ? 'Označit dobropis jako vyrovnaný' : 'Označit jako uhrazenou'}
                                 </button>
                               </form>
@@ -413,7 +444,7 @@ export default async function FakturySeznam({
                                   aria-label="Důvod započtení dobropisu"
                                   style={polickoNabidky}
                                 />
-                                <button type="submit" className="ft-kebab-polozka" style={tlacitkoNabidky}>
+                                <button type="submit" className="ft-kebab-polozka" style={tlacitkoNabidky} disabled={!smiRucne} title={smiRucne ? undefined : PROC_NESMI_RUCNE}>
                                   Započíst proti faktuře
                                 </button>
                               </form>
@@ -436,15 +467,21 @@ export default async function FakturySeznam({
                                   aria-label="Důvod zrušení ruční úhrady"
                                   style={polickoNabidky}
                                 />
-                                <button type="submit" className="ft-kebab-polozka" style={tlacitkoNabidky}>
+                                <button type="submit" className="ft-kebab-polozka" style={tlacitkoNabidky} disabled={!smiRucne} title={smiRucne ? undefined : PROC_NESMI_RUCNE}>
                                   {u.zapocet_id ? 'Zrušit započtení' : 'Zrušit ruční úhradu'}
                                 </button>
                               </form>
                             ))}
+                            {obnovitNejde(f) ? (
+                              <small style={{ display: 'block', padding: '6px 10px', fontSize: '12px', color: 'var(--mosaz)', maxWidth: '260px' }}>
+                                {PROC_NESMI_OBNOVIT}
+                              </small>
+                            ) : null}
                             <form action={f.is_archived ? obnovitFakturu : archivovatFakturu}>
                               <input type="hidden" name="rozsah" value={rozsah} />
                               <input type="hidden" name="id" value={f.id} />
-                              <button type="submit" className="ft-kebab-polozka" style={{ border: 0, background: 'none', cursor: 'pointer', font: 'inherit', textAlign: 'left' }}>
+                              <button type="submit" className="ft-kebab-polozka" style={{ border: 0, background: 'none', cursor: 'pointer', font: 'inherit', textAlign: 'left' }}
+                                disabled={obnovitNejde(f)} title={obnovitNejde(f) ? PROC_NESMI_OBNOVIT : undefined}>
                                 {f.is_archived ? 'Obnovit' : 'Archivovat'}
                               </button>
                             </form>
