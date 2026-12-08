@@ -111,6 +111,7 @@ jobs:
             web-push xlsx zalohy ziva-aktualizace
             finance-dodavatele finance-duplicity
             finance-precteni
+            finance-sucha-uhrada finance-uklid-faktur
           )
 
           # SERVEROVÉ. Testují moduly s `import 'server-only'`, který bez

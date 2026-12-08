@@ -560,6 +560,10 @@ export default async function FinancePlatby({
             <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
               <Link href={`/${rozsah}/finance/platby/navrhy`} className={pocetNavrhu > 0 ? 'ft-tl ft-tl-hlavni' : 'ft-tl'}>Návrhy párování</Link>
               <Link href={`/${rozsah}/finance/platby/bez-faktury`} className="ft-tl">Platby bez faktury</Link>
+              {/* Úklid jen pro majitele, i po kroku 4 (otázka 264) — stejně jako databáze. */}
+              {pristup.ctx.jeMajitel ? (
+                <Link href={`/${rozsah}/finance/platby/uklid`} className="ft-tl">Úklid starých faktur</Link>
+              ) : null}
             </div>
           </section>
         ) : null}
