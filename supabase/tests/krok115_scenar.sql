@@ -723,9 +723,16 @@ reset role;
 set role authenticated;
 select set_config('test.user_id', :'maj', false);
 select pg_temp.faktura(:'firma', 'Krok115 Pivovar s.r.o.', '12345679', 'K115-PV5',
-  p_stav => 'Ke schválení') as f_p5 \gset  -- krok 4: přihlášený jen „Ke schválení"
+  p_stav => 'Ke schválení') as f_p5 \gset
+-- Krok 4: přihlášený zakládá jen „Ke schválení" a schválí majitelka
+-- (schvalit_fakturu) — tak jde faktura zapsaná v appce do nákladů a počítá
+-- se v přehledu a hromadném zařazení níž stejně jako před krokem 4.
+select public.schvalit_fakturu(:'firma', :'f_p5') as schv_p5 \gset
 reset role;
 select set_config('test.user_id', '', false);
+select pg_temp.check('faktura zapsaná přihlášeným: „Ke schválení", majitelka ji schválí („Ke kontrole úhrady", krok 4) — naměřeno: ' || :'schv_p5',
+  :'schv_p5' = 'Ke kontrole úhrady'
+  and (select stav from public.faktury where id = :'f_p5') = 'Ke kontrole úhrady');
 select pg_temp.check('nová faktura potvrzeného dodavatele: návrh Pivo, kategorie NE (návrh se nepromítne bez potvrzení)',
   pg_temp.kat(:'f_p3') = '-/' || :'k_pivo');
 select pg_temp.check('IČO v jiném zápisu (CZ, mezery), název velkými a s formou za čárkou: tentýž dodavatel, návrh Pivo',
