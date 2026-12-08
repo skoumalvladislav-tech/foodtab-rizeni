@@ -2581,8 +2581,9 @@ select pg_temp.check('pohyby z banky: k připojení odpojenému během stahován
 -- PO zápisu (rozbití LATE ověřovatele kola 7, 8. 12.): odpojení během
 -- zápisu by pak nečekalo. Co ani tohle nezměří: že zámek bere tentýž
 -- příkaz, který čte stav připojení (stav přečtený bez zámku a zamčený až
--- těsně před zápisem nechá okno mezi čtením a zámkem). To pozná jen
--- souběh dvou spojení — otázka 179 (c).
+-- těsně před zápisem nechá okno mezi čtením a zámkem), ani záložní
+-- čtení bez zámku, když zámek nejde vzít (nowait, lock_timeout — rozbití
+-- NOWF). To pozná jen souběh dvou spojení — otázka 179 (c), bod (5).
 -- Zámek musí v obou chvílích i PLATIT: pg_xact_status(xmax) = 'in progress'.
 -- Zámek vzatý v podtransakci, která se hned vrátí, nechá v hlavičce xmax
 -- i bity FOR SHARE, ale nikoho nezdrží (rozbití SUBX ověřovatele kola 3,
