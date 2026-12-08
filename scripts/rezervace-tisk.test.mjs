@@ -19,7 +19,10 @@
  *      žádné ovládání;
  *   4. TLAČÍTKA: kalendář Rezervací (prvky.tsx, `NastrojePohledu`) a celý
  *      Rozpis směn (rozpis.tsx) vedou na tisk TÉHOŽ období, které ukazují;
- *   5. PAPÍR (app/_tisk.css): bez navigace a ovládání, A4, jen černá a bílá.
+ *   5. PAPÍR (app/_tisk.css): bez navigace a ovládání, A4, jen černá a bílá;
+ *   6. PŘÍLOHY AKCÍ na skutečné stránce: kdo je smí vytisknout, Word
+ *      převedený na serveru, PDF a fotka na přípravu v prohlížeči. Co se
+ *      tiskne a PDF na obrázky zkouší scripts/rezervace-tisk-prilohy.test.mjs.
  *
  * Jak to vypadá na papíře, ukazují snímky tiskového náhledu v PR
  * (headless Chrome, `Emulation.setEmulatedMedia` print + `Page.printToPDF`).
@@ -42,6 +45,7 @@ import {
   volbyZAdresy,
   zpatkyZTisku,
 } from '../lib/rezervace-tisk.ts'
+import { vzorDocx } from './vzorove-soubory.mjs'
 import { adresaModulu, nactiModul } from './vykreslit.mjs'
 
 const KOREN = path.join(import.meta.dirname, '..')
@@ -114,6 +118,12 @@ const POZNAMKY = [
   // Poznámka k rezervaci (den null) — mezi poznámky ke dni nepatří.
   PZ(B, null, '', 'K rezervaci, ne ke dni', { rezervace_id: 'r-b1' }),
 ]
+
+/* Řádek `rezervace_prilohy`. Soubor je jen vzorový, sestaví ho vzorove-soubory.mjs. */
+const PRILOHA = (id, o = {}) => ({
+  id, tenant_id: 't1', branch_id: B, rezervace_id: null, den: null, nazev: `${id}.pdf`, mime: 'application/pdf', velikost: 1000,
+  nahrano: '2026-11-20T10:00:00+00:00', cesta: `t1/b/${id}`, ...o,
+})
 
 /* ---------------------------------------------------------------------
  * 1. Čisté funkce
@@ -219,6 +229,15 @@ function sloupce(select) {
  */
 function databaze() {
   return {
+    storage: {
+      from: (kbelik) => ({
+        async download(cesta) {
+          globalThis.__tStazeno.push(`${kbelik}/${cesta}`)
+          const bajty = globalThis.__tSoubory[cesta]
+          return bajty ? { data: new Blob([bajty]), error: null } : { data: null, error: { message: 'Object not found' } }
+        },
+      }),
+    },
     from(tabulka) {
       const dotaz = { tabulka, select: '', podminky: [] }
       globalThis.__tDotazy.push(dotaz)
@@ -277,6 +296,10 @@ const DATA = adresaModulu('app/[rozsah]/rezervace/data.ts', [
   ['@/lib/supabase/dotaz', DOTAZ],
   ['@/lib/supabase/server', SUPABASE],
 ])
+const WORD = adresaModulu('app/[rozsah]/rezervace/tisk/word.ts', [
+  ['server-only', PRAZDNY],
+  ['../data', DATA],
+])
 const stranka = await nactiModul('app/[rozsah]/rezervace/tisk/page.tsx', [
   ['next/link', ODKAZ],
   ['next/navigation', NAVIGACE_SERVER],
@@ -284,14 +307,17 @@ const stranka = await nactiModul('app/[rozsah]/rezervace/tisk/page.tsx', [
   ['@/lib/prihlaseni-adresa', PRIHLASENI],
   ['../data', DATA],
   ['../pristup', PRISTUP],
+  ['./word', WORD],
 ])
 
 const FIRMA_S = { level: 'tenant', branchId: null }
 const PLNA = [['rezervace.read', B], ['rezervace.manage', B], ['rezervace.read', P]]
 const JEN_CTENI = [['rezervace.read', B], ['rezervace.read', P]]
 
-async function tisk({ rozsah = 'firma', hledani = { od: '2026-11-23', do: '2026-11-29' }, prava = PLNA, pristupJen = null, scope = FIRMA_S, tenant = 't1', stav = 'ok', tabulky = null, chyba = null } = {}) {
+async function tisk({ rozsah = 'firma', hledani = { od: '2026-11-23', do: '2026-11-29' }, prava = PLNA, pristupJen = null, scope = FIRMA_S, tenant = 't1', stav = 'ok', tabulky = null, chyba = null, soubory = {} } = {}) {
   globalThis.__tDotazy = []
+  globalThis.__tStazeno = []
+  globalThis.__tSoubory = soubory
   globalThis.__tProvozni = []
   globalThis.__tPrava = prava
   globalThis.__tTenant = tenant
@@ -299,7 +325,7 @@ async function tisk({ rozsah = 'firma', hledani = { od: '2026-11-23', do: '2026-
   globalThis.__tTabulky = tabulky ?? { rezervace: REZERVACE, rezervace_poznamky: POZNAMKY }
   globalThis.__tPristup = (pravo) =>
     stav !== 'ok' ? { stav } : pristupJen && !pristupJen.includes(pravo) ? { stav: 'odepren' } : { stav: 'ok', ctx: { branches: VETVE }, scope }
-  const vysledek = { html: '', dotazy: globalThis.__tDotazy, provozni: globalThis.__tProvozni, presmerovani: null, vyjimka: null }
+  const vysledek = { html: '', stazeno: globalThis.__tStazeno, dotazy: globalThis.__tDotazy, provozni: globalThis.__tProvozni, presmerovani: null, vyjimka: null }
   try {
     const prvek = await stranka.default({ params: Promise.resolve({ rozsah }), searchParams: Promise.resolve(hledani) })
     vysledek.html = renderToStaticMarkup(prvek)
@@ -331,10 +357,10 @@ await zkus('účet bez firmy: sdělení, žádný dotaz', async () => {
   return v.html.includes('nepatří k žádné firmě') && v.dotazy.length === 0 && v.provozni.length === 0
 })
 
-await zkus('plné právo na firmě: rezervace, poznámky ke dnům a telefony — vždy firma, pobočky s právem a období', async () => {
+await zkus('plné právo na firmě: rezervace, poznámky a přílohy ke dnům a telefony — vždy firma, pobočky s právem a období', async () => {
   const v = await tisk()
   const d = naRezervace(v)
-  return d.length === 3 && d.every((x) => podminka(x, 'eq', 'tenant_id') === 't1' && podminka(x, 'gte', 'den') === '2026-11-23' && podminka(x, 'lte', 'den') === '2026-11-29')
+  return d.length === 4 && d.every((x) => podminka(x, 'eq', 'tenant_id') === 't1' && podminka(x, 'gte', 'den') === '2026-11-23' && podminka(x, 'lte', 'den') === '2026-11-29')
     && JSON.stringify(podminka(hlavni(v), 'in', 'branch_id')) === JSON.stringify([B, P])
 })
 await zkus('hlavní dotaz nenese kontakty (telefon ani e-mail)', async () => {
@@ -348,7 +374,7 @@ await zkus('telefony jen z poboček s rezervace.manage (Bernard), ne z Perly', a
 })
 await zkus('jen čtení všude: na telefony se neptá vůbec a žádný se netiskne', async () => {
   const v = await tisk({ prava: JEN_CTENI })
-  return !telefonni(v) && naRezervace(v).length === 2 && !v.html.includes('+420') && v.html.includes('Jana Nováková')
+  return !telefonni(v) && naRezervace(v).length === 3 && !v.html.includes('+420') && v.html.includes('Jana Nováková')
 })
 await zkus('pobočkový rozsah (Perla): jen Perla v dotazech i v listu, i když člověk vidí obě', async () => {
   const v = await tisk({ rozsah: 'cerna-perla', scope: { level: 'branch', branchId: P } })
@@ -357,7 +383,11 @@ await zkus('pobočkový rozsah (Perla): jen Perla v dotazech i v listu, i když 
 })
 await zkus('právo jen na Perlu (firma): Bernard se nečte ani netiskne', async () => {
   const v = await tisk({ prava: [['rezervace.read', P]] })
-  return naRezervace(v).every((d) => !(podminka(d, 'in', 'branch_id') ?? []).includes(B)) && !v.html.includes('Jana Nováková') && v.html.includes('Novákovi')
+  // Dotaz BEZ filtru pobočky se nepočítá jako „bez Bernardu“ — čte všechny.
+  return naRezervace(v).every((d) => {
+    const pobocky = podminka(d, 'in', 'branch_id')
+    return Array.isArray(pobocky) && !pobocky.includes(B)
+  }) && !v.html.includes('Jana Nováková') && v.html.includes('Novákovi')
 })
 await zkus('kdo jen spravuje (rezervace.manage), tiskne taky — i s telefonem své pobočky', async () => {
   const v = await tisk({ prava: [['rezervace.manage', P]], pristupJen: ['rezervace.manage'] })
@@ -400,7 +430,12 @@ await zkus('víc poznámek ke dnům než strop: taky sdělení „moc“, ne zkr
   const v = await tisk({ prava: JEN_CTENI, tabulky: { rezervace: REZERVACE, rezervace_poznamky: mnoho } })
   return v.html.includes('Na jeden přehled je toho moc') && !v.html.includes('ds-tisk-list')
 })
-// Chyba každého ze tří dotazů zvlášť — výjimka musí jmenovat PRÁVĚ ten dotaz.
+await zkus('víc příloh ke dnům než strop: taky sdělení „moc“, ne zkrácený list', async () => {
+  const mnoho = Array.from({ length: 3001 }, (_, i) => PRILOHA(`x${i}`, { den: '2026-11-27' }))
+  const v = await tisk({ prava: JEN_CTENI, tabulky: { rezervace: REZERVACE, rezervace_poznamky: POZNAMKY, rezervace_prilohy: mnoho } })
+  return v.html.includes('Na jeden přehled je toho moc') && !v.html.includes('ds-tisk-list')
+})
+// Chyba každého ze čtyř dotazů zvlášť — výjimka musí jmenovat PRÁVĚ ten dotaz.
 const ODEPRENO = { code: '42501', message: 'permission denied' }
 const chybaDotazu = async (ktery) => {
   const v = await tisk({ chyba: (d) => (ktery(d) ? ODEPRENO : null) })
@@ -413,6 +448,10 @@ await zkus('chyba dotazu na rezervace se nespolkne (výjimka „rezervace k tisk
 await zkus('chyba dotazu na poznámky ke dnům se nespolkne (výjimka „poznámky ke dnům k tisku“)', async () => {
   const c = await chybaDotazu((d) => d.tabulka === 'rezervace_poznamky')
   return c.zprava.includes('„poznámky ke dnům k tisku“') && c.html === ''
+})
+await zkus('chyba dotazu na přílohy ke dnům se nespolkne (výjimka „přílohy ke dnům k tisku“)', async () => {
+  const c = await chybaDotazu((d) => d.tabulka === 'rezervace_prilohy')
+  return c.zprava.includes('„přílohy ke dnům k tisku“') && c.html === ''
 })
 await zkus('chyba dotazu na telefony se nespolkne (výjimka „telefony k tisku“), netiskne se bez nich', async () => {
   const c = await chybaDotazu((d) => d.select.includes('rezervace_kontakty'))
@@ -431,7 +470,7 @@ await zkus('zpět z Rozpisu → „Zpět na Rozpis směn“; zpět ven → do Re
 
 {
   // Data jdou JEN uživatelským klientem — služební klíč by obešel RLS.
-  const soubory = ['app/[rozsah]/rezervace/tisk/page.tsx', 'app/[rozsah]/rezervace/tisk/obsah.tsx', 'app/[rozsah]/rezervace/tisk/tlacitko.tsx', 'app/[rozsah]/rezervace/data.ts']
+  const soubory = ['app/[rozsah]/rezervace/tisk/page.tsx', 'app/[rozsah]/rezervace/tisk/obsah.tsx', 'app/[rozsah]/rezervace/tisk/tlacitko.tsx', 'app/[rozsah]/rezervace/tisk/prilohy.tsx', 'app/[rozsah]/rezervace/tisk/word.ts', 'app/[rozsah]/rezervace/data.ts']
   const podezrele = soubory.filter((f) => {
     const s = cti(f)
     const supabase = [...s.matchAll(/from ['"](@\/lib\/supabase\/[^'"]+|@supabase\/[^'"]+)['"]/g)].map((m) => m[1])
@@ -628,6 +667,82 @@ console.log('\n== 5. Papír (app/_tisk.css) ==\n')
   ok('písmo listu černé i z tmavého režimu (!important na list i potomky)', /color:\s*#000\s*!important/.test(pravidlo('.ds-tisk-list, .ds-tisk-list *')))
   ok('zrušená se pozná přeškrtnutím, ne barvou', /text-decoration:\s*line-through/.test(css.match(/tr\[data-zrusena\] \.ds-tisk-nazev[^{]*\{([^}]*)\}/)?.[1] ?? ''))
   ok('každá pobočka od nové stránky, řádek se nepůlí', /break-before:\s*page/.test(pravidlo('.ds-tisk-oddil + .ds-tisk-oddil')) && /break-inside:\s*avoid/.test(pravidlo('.ds-tisk-tabulka tr')))
+}
+
+/* ---------------------------------------------------------------------
+ * 6. Přílohy akcí
+ * ------------------------------------------------------------------ */
+
+console.log('\n== 6. Přílohy akcí na skutečné tiskové stránce ==\n')
+{
+  const MIME_WORD = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+  const sPrilohami = {
+    rezervace: REZERVACE.map((r) =>
+      r.id === 'r-b2'
+        ? { ...r, rezervace_prilohy: [PRILOHA('menu', { rezervace_id: r.id, nazev: 'Menu.docx', mime: MIME_WORD }), PRILOHA('plan', { rezervace_id: r.id, nazev: 'Plán sálu.pdf', nahrano: '2026-11-21T10:00:00+00:00' })] }
+        : r.id === 'r-p1'
+          ? { ...r, rezervace_prilohy: [PRILOHA('perla', { rezervace_id: r.id, branch_id: P, nazev: 'Perla.docx', mime: MIME_WORD })] }
+          : r,
+    ),
+    rezervace_poznamky: POZNAMKY,
+    rezervace_prilohy: [PRILOHA('kapela', { den: '2026-11-27', nazev: 'Kapela.jpg', mime: 'image/jpeg' }), PRILOHA('cizi-den', { den: '2026-11-27', nazev: 'Cizí den.pdf', tenant_id: 't-jina' })],
+  }
+  const soubory = { 't1/b/menu': vzorDocx(['Polévka dne', [['Stůl 1', 'raut']]]), 't1/b/perla': vzorDocx(['Svatební menu Perla']) }
+  const zavolat = (o = {}) => tisk({ tabulky: sPrilohami, soubory, ...o })
+  const list = (html) => html.match(/<article class="ds-tisk-list"[\s\S]*?<\/article>/)?.[0] ?? ''
+  const prilohy = (html) => html.slice(html.indexOf('</article>'))
+
+  await zkus('Word se vytiskne za přehledem, s akcí a názvem souboru nad textem', async () => {
+    const h = text(prilohy((await zavolat()).html))
+    return h.includes('Příloha Firemní večírek Alfa Akce · Firemní večírek · Předběžná · Pátek 27. listopadu 2026 · 17:00–23:00 · Bernard Bar Tábor Menu.docx')
+      && h.indexOf('Menu.docx') < h.indexOf('Polévka dne') && h.includes('Stůl 1 raut')
+  })
+  await zkus('PDF a fotka čekají na prohlížeč: tlačítko to řekne a na papíře by stálo, že se načítají', async () => {
+    const v = await zavolat()
+    return /<button[^>]*disabled=""[^>]*>[\s\S]*Připravují se přílohy \(0 z 2\)…<\/button>/.test(v.html)
+      && (prilohy(v.html).match(/Příloha se ještě načítá/g) ?? []).length === 2 && text(prilohy(v.html)).includes('Plán sálu.pdf')
+  })
+  await zkus('v přehledu stojí u akce i u dne, jaké má přílohy, a v záhlaví kolik', async () => {
+    const h = list((await zavolat()).html)
+    return h.includes('Přílohy: Menu.docx, Plán sálu.pdf') && h.includes('Příloha: Kapela.jpg') && h.includes(' · 4 přílohy · ')
+  })
+  await zkus('přílohy ke dni cizí firmy se netisknou', async () => !(await zavolat()).html.includes('Cizí den'))
+  await zkus('kdo smí jen Perlu, dostane jen její přílohu — z Bernardu se nic nestáhne', async () => {
+    const v = await zavolat({ prava: [['rezervace.read', P]] })
+    return v.html.includes('Svatební menu Perla') && !v.html.includes('Menu.docx') && !v.html.includes('Kapela') && v.stazeno.join() === 'rezervace/t1/b/perla'
+  })
+  await zkus('bez práva se nestáhne žádný soubor', async () => {
+    const v = await zavolat({ prava: [] })
+    return v.stazeno.length === 0 && !v.html.includes('Menu.docx')
+  })
+  await zkus('cesta v úložišti se do stránky nedostane', async () => !(await zavolat()).html.includes('t1/b/'))
+  await zkus('?prilohy=0: nic se nestahuje ani netiskne, u akce název zůstane a záhlaví řekne, kolik jich chybí', async () => {
+    const v = await zavolat({ hledani: { od: '2026-11-23', do: '2026-11-29', prilohy: '0' } })
+    return v.stazeno.length === 0 && !v.html.includes('Polévka') && !v.html.includes('ds-tisk-priloha"') && list(v.html).includes('Přílohy: Menu.docx, Plán sálu.pdf')
+      && v.html.includes('bez příloh (4 vynechané)') && /<input type="checkbox" name="prilohy" checked="" value="0"\/>/.test(v.html)
+  })
+  await zkus('Word, který nejde stáhnout nebo přečíst: v seznamu netištěných i s důvodem', async () => {
+    const h = text(list((await zavolat({ soubory: { 't1/b/menu': new Uint8Array([1, 2, 3]) } })).html))
+    return h.includes('Tyhle přílohy se netisknou') && /Menu\.docx \([^)]*\) — dokument se nepodařilo přečíst/.test(h) && /Perla\.docx \([^)]*\) — soubor se nepodařilo načíst/.test(h)
+  })
+  await zkus('Word, kde je dohromady moc textu: první se vytiskne, druhý je v seznamu netištěných', async () => {
+    const v = await zavolat({ soubory: { 't1/b/menu': vzorDocx(['x'.repeat(200_000)]), 't1/b/perla': vzorDocx(['y'.repeat(200_000)]) } })
+    return v.html.includes('xxxxx') && !v.html.includes('yyyyy') && /Perla\.docx \([^)]*\) — na jeden tisk je v dokumentech moc textu/.test(text(v.html))
+  })
+  await zkus('den, kde je jen příloha, zůstane i v měsíčním přehledu', async () => {
+    const v = await zavolat({ hledani: { od: '2026-11-01', do: '2026-11-30' }, tabulky: { ...sPrilohami, rezervace_prilohy: [PRILOHA('sam', { den: '2026-11-10', nazev: 'Sama.pdf' })] } })
+    return list(v.html).includes('Úterý 10. listopadu 2026') && list(v.html).includes('Příloha: Sama.pdf')
+  })
+  await zkus('všechno vytištěné = žádný seznam netištěných', async () => !(await zavolat()).html.includes('ds-tisk-netistene'))
+
+  const css = cti('app/_tisk.css')
+  const papir = css.slice(css.indexOf('@media print'))
+  ok('každá příloha na novém papíře a její list má výšku jednoho papíru',
+    /\.ds-tisk-priloha \{ break-before: page; \}/.test(papir) && /\.ds-tisk-strana \{[^}]*[{;]\s*height: 262mm;[^}]*overflow: hidden;/.test(papir))
+  ok('tabulka z Wordu se na papíře neuřízne posuvníkem', /\.ds-tisk-priloha \.ds-dokument-tabulka \{ overflow: visible; \}/.test(papir))
+  // Soubor si prohlížeč bere z adresy, která ověřuje právo a vydá podepsaný odkaz — jinou cestu tisk nemá.
+  const adresy = [...cti('app/[rozsah]/rezervace/tisk/prilohy.tsx').matchAll(/fetch\(([^,)]+)/g)].map((m) => m[1])
+  ok('PDF a fotky jdou jen přes /api/rezervace/soubor', adresy.length === 1 && adresy[0] === '`/api/rezervace/soubor/${p.id}`', adresy.join())
 }
 
 console.log(chyb ? `\n${chyb} kontrol NEPROŠLO\n` : '\nVšechny kontroly prošly.\n')

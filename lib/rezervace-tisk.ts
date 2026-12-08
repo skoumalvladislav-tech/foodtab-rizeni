@@ -78,6 +78,8 @@ export type VolbyTisku = {
   jenAkce: boolean
   /** I zrušené a ty, kdo nedorazili. */
   sZrusenymi: boolean
+  /** Bez příloh — jen přehled (výchozí je tisknout i přílohy, otázka 323). */
+  bezPriloh: boolean
   /**
    * Pobočky vybrané v „Zobrazit“ Rozpisu směn (id); prázdné = všechny
    * pobočky rozsahu. Výběr jen ZÚŽÍ, nikdy nerozšíří — co z něj člověk
@@ -130,6 +132,7 @@ export function volbyZAdresy(p: Parametry, dnes: string): VolbyTisku | null {
     do: doDne,
     jenAkce: jeden(p.co) === 'akce',
     sZrusenymi: jeden(p.zrusene) === '1',
+    bezPriloh: jeden(p.prilohy) === '0',
     pobocky,
     zpet: jeden(p.zpet) ?? null,
   }
@@ -335,12 +338,15 @@ export function sestavitTisk({
   pobocky,
   rezervace,
   poznamkyDnu,
+  prilohyDnu = [],
   telefony,
   volby,
 }: {
   pobocky: readonly { id: string; nazev: string }[]
   rezervace: readonly RezervaceKTisku[]
   poznamkyDnu: readonly PoznamkaDneKTisku[]
+  /** Den jen s přílohou zůstane v přehledu i v měsíci — jinak by příloha potichu zmizela. */
+  prilohyDnu?: readonly { branch_id: string; den: string | null }[]
   telefony: ReadonlyMap<string, string>
   volby: Pick<VolbyTisku, 'od' | 'do' | 'jenAkce' | 'sZrusenymi'>
 }): Tisk {
@@ -361,7 +367,8 @@ export function sestavitTisk({
         .filter((n) => n.branch_id === p.id && n.den === den)
         .sort(podleVzniku)
         .map(poznamkaText)
-      if (!iPrazdne && radky.length === 0 && poznamky.length === 0) continue
+      const sPrilohou = prilohyDnu.some((r) => r.branch_id === p.id && r.den === den)
+      if (!iPrazdne && radky.length === 0 && poznamky.length === 0 && !sPrilohou) continue
       dnyOddilu.push({
         den,
         nadpis: denDlouze(den),

@@ -6,10 +6,13 @@ import { datumACasSRokemVPasmu } from '@/lib/cas'
 import { getCurrentTenantId } from '@/lib/firma'
 import { odkazNaPrihlaseni } from '@/lib/prihlaseni-adresa'
 import { NEJDELSI_OBDOBI, sestavitTisk, volbyZAdresy, zpatkyZTisku } from '@/lib/rezervace-tisk'
+import { sestavitPrilohy } from '@/lib/rezervace-tisk-prilohy'
 
 import { STROP_TISKU, dnesPobocky, nacistTisk } from '../data'
 import { zkusPristupRezervacim } from '../pristup'
 import { TiskObsah } from './obsah'
+import { PripravaPriloh } from './prilohy'
+import { pripravitWordy } from './word'
 
 export const dynamic = 'force-dynamic'
 
@@ -24,6 +27,8 @@ export const dynamic = 'force-dynamic'
  * pak pobočka po pobočce. `?pobocky=` z Rozpisu výběr jen ZÚŽÍ.
  *
  * Data uživatelským klientem (data.ts, `nacistTisk`), RLS pod tím.
+ * Přílohy akcí: Word se převede tady (word.ts), PDF a fotky připraví
+ * prohlížeč (prilohy.tsx) z adresy, kterou je otevírá i člověk.
  * Kreslí tisk/obsah.tsx; na papír ho připraví app/_tisk.css.
  */
 export default async function RezervaceTisk({
@@ -76,15 +81,30 @@ export default async function RezervaceTisk({
     )
   }
 
-  const tisk = sestavitTisk({ pobocky, rezervace: data.rezervace, poznamkyDnu: data.poznamkyDnu, telefony: data.telefony, volby })
+  const tisk = sestavitTisk({
+    pobocky,
+    rezervace: data.rezervace,
+    poznamkyDnu: data.poznamkyDnu,
+    prilohyDnu: data.prilohy,
+    telefony: data.telefony,
+    volby,
+  })
+  const { prilohy, kPolozce, kDni } = sestavitPrilohy(tisk, data.prilohy, !volby.bezPriloh)
+  const pripravene = await pripravitWordy(prilohy, new Map(data.prilohy.map((p) => [p.id, p.cesta])))
   return (
-    <TiskObsah
-      tisk={tisk}
-      volby={volby}
-      zpet={zpet}
-      nazvyPobocek={pobocky.map((p) => p.nazev)}
-      vytisteno={datumACasSRokemVPasmu(new Date(), pobocky[0].zona)}
-      hned={hledani.hned === '1'}
-    />
+    <PripravaPriloh prilohy={pripravene.prilohy}>
+      <TiskObsah
+        tisk={tisk}
+        prilohy={pripravene.prilohy}
+        wordy={pripravene.wordy}
+        kPolozce={kPolozce}
+        kDni={kDni}
+        volby={volby}
+        zpet={zpet}
+        nazvyPobocek={pobocky.map((p) => p.nazev)}
+        vytisteno={datumACasSRokemVPasmu(new Date(), pobocky[0].zona)}
+        hned={hledani.hned === '1'}
+      />
+    </PripravaPriloh>
   )
 }

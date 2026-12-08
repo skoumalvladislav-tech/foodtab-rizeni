@@ -1522,7 +1522,7 @@ console.log('\n== 11. Náhled Wordu (2.–3. 11. 2026) ==\n')
   ok('příloha jen z poboček rozsahu (nacistPrilohu)', nacist.includes('!pobocky.some((p) => p.id === data.branch_id)) return null'))
   ok('stránka: pobočka přílohy musí být v rozsahu i podle stránky',
     stranka.includes('pristup.pobocky.find((p) => p.id === priloha.branch_id)') && stranka.includes('if (!priloha || !pobocka) {'))
-  const kresleni = cti('app/[rozsah]/rezervace/dokument/obsah.tsx')
+  const kresleni = cti('app/[rozsah]/rezervace/dokument/obsah.tsx') + cti('app/[rozsah]/rezervace/dokument/text.tsx')
   ok('náhled nevkládá HTML ze souboru', !kresleni.includes('dangerouslySetInnerHTML'))
   ok('originál jde stáhnout tlačítkem', /href=\{`\/api\/rezervace\/soubor\/\$\{priloha\.id\}`\}[^>]*>\s*Stáhnout originál/.test(kresleni))
   ok('věta nad náhledem z poznamkaNahledu', kresleni.includes('poznamkaNahledu(nahled)'))

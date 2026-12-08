@@ -5,6 +5,7 @@ import { provozniDen } from '@/lib/provozni-den'
 import { mistoKonaniZ, type MistoKonani } from '@/lib/rezervace-misto-konani'
 import { KBELIK_REZERVACI, dokumentyRezervace, type DokumentRezervace } from '@/lib/rezervace-prilohy'
 import type { PoznamkaDneKTisku, PoznamkaKTisku, RezervaceKTisku } from '@/lib/rezervace-tisk'
+import type { PrilohaRadek } from '@/lib/rezervace-tisk-prilohy'
 import { precistZmenu, type ZmenaVeZdroji } from '@/lib/rezervace-zmena-zdroje'
 import { DotazSelhal, funkceNeexistuje, sloupecNeexistuje } from '@/lib/supabase/dotaz'
 import { getServerSupabase } from '@/lib/supabase/server'
@@ -131,8 +132,18 @@ export async function nacistRezervace(tenantId: string, pobocky: PobockaRezervac
  */
 export const STROP_TISKU = 3000
 
+/** Co tisk o příloze potřebuje vědět. `cesta` jen pro stažení na serveru, do prohlížeče neodchází. */
+const SLOUPCE_PRILOHY = 'id, nazev, mime, velikost, nahrano, cesta, branch_id, rezervace_id, den'
+
 export type DataTisku =
-  | { stav: 'ok'; rezervace: RezervaceKTisku[]; poznamkyDnu: PoznamkaDneKTisku[]; telefony: Map<string, string> }
+  | {
+      stav: 'ok'
+      rezervace: RezervaceKTisku[]
+      poznamkyDnu: PoznamkaDneKTisku[]
+      telefony: Map<string, string>
+      /** Přílohy rezervací i dnů — jen popis, soubory se berou až na tisk. */
+      prilohy: PrilohaRadek[]
+    }
   | { stav: 'prilisMnoho' }
 
 /** Vnořený řádek PostgREST: vztah 1:1 přijde jako objekt (nebo null), starší verze dávaly pole. */
@@ -150,17 +161,22 @@ function jedenVnoreny<T>(v: T | T[] | null | undefined): T | null {
  * stejně jako detail rezervace (`nacistKontakt`). Na ostatní pobočky se
  * `rezervace_kontakty` vůbec neptá; druhá linie je politika
  * `rezervace_kontakty_cist` (jen manage). E-mail se netiskne.
+ *
+ * PŘÍLOHY (jen popis) hlídá RLS `rezervace_prilohy_cist`: k rezervacím
+ * jdou vnořeně hlavním dotazem, ke dnům zvlášť.
  */
 export async function nacistTisk(tenantId: string, pobocky: PobockaRezervaci[], od: string, doDne: string): Promise<DataTisku> {
   const supabase = await getServerSupabase()
   const ids = pobocky.map((p) => p.id)
   const sTelefonem = pobocky.filter((p) => p.zapis).map((p) => p.id)
 
-  const [hlavni, dny, kontakty] = await Promise.all([
+  const [hlavni, dny, prilohyDnu, kontakty] = await Promise.all([
     sloupciZdroje(SLOUPCE_ZDROJE.kalendar, (navic) =>
       supabase
         .from('rezervace')
-        .select(`${SLOUPCE_REZERVACE}, menu, poznamka_zdroje${navic}, rezervace_poznamky(nadpis, obsah, vytvoreno_kdy)`)
+        .select(
+          `${SLOUPCE_REZERVACE}, menu, poznamka_zdroje${navic}, rezervace_poznamky(nadpis, obsah, vytvoreno_kdy), rezervace_prilohy(${SLOUPCE_PRILOHY})`,
+        )
         .eq('tenant_id', tenantId)
         .in('branch_id', ids)
         .gte('den', od)
@@ -171,6 +187,14 @@ export async function nacistTisk(tenantId: string, pobocky: PobockaRezervaci[], 
     supabase
       .from('rezervace_poznamky')
       .select('branch_id, den, nadpis, obsah, vytvoreno_kdy')
+      .eq('tenant_id', tenantId)
+      .in('branch_id', ids)
+      .gte('den', od)
+      .lte('den', doDne)
+      .limit(STROP_TISKU + 1),
+    supabase
+      .from('rezervace_prilohy')
+      .select(SLOUPCE_PRILOHY)
       .eq('tenant_id', tenantId)
       .in('branch_id', ids)
       .gte('den', od)
@@ -189,18 +213,21 @@ export async function nacistTisk(tenantId: string, pobocky: PobockaRezervaci[], 
   ])
   if (hlavni.error) throw new DotazSelhal('rezervace k tisku', hlavni.error)
   if (dny.error) throw new DotazSelhal('poznámky ke dnům k tisku', dny.error)
+  if (prilohyDnu.error) throw new DotazSelhal('přílohy ke dnům k tisku', prilohyDnu.error)
   if (kontakty.error) throw new DotazSelhal('telefony k tisku', kontakty.error)
 
   const radky = (hlavni.data ?? []) as unknown as (RadekDb & {
     menu: string | null
     poznamka_zdroje: string | null
     rezervace_poznamky: PoznamkaKTisku[] | null
+    rezervace_prilohy: PrilohaRadek[] | null
   })[]
   const poznamkyDnu = (dny.data ?? []) as PoznamkaDneKTisku[]
+  const keDnum = (prilohyDnu.data ?? []) as PrilohaRadek[]
   const sKontakty = (kontakty.data ?? []) as { id: string; rezervace_kontakty: { telefon: string } | { telefon: string }[] | null }[]
   // Telefonů nemůže být víc než rezervací (tytéž řádky, jen část poboček) —
   // jejich počet tedy strop nerozhoduje; rozhodují rezervace a poznámky ke dnům.
-  if (radky.length > STROP_TISKU || poznamkyDnu.length > STROP_TISKU) return { stav: 'prilisMnoho' }
+  if (radky.length > STROP_TISKU || poznamkyDnu.length > STROP_TISKU || keDnum.length > STROP_TISKU) return { stav: 'prilisMnoho' }
 
   const telefony = new Map<string, string>()
   for (const r of sKontakty) {
@@ -210,6 +237,7 @@ export async function nacistTisk(tenantId: string, pobocky: PobockaRezervaci[], 
 
   return {
     stav: 'ok',
+    prilohy: [...radky.flatMap((r) => r.rezervace_prilohy ?? []), ...keDnum],
     rezervace: sZonou(radky, pobocky).map(({ rezervace_poznamky, menu, poznamka_zdroje, ...r }) => ({
       ...r,
       menu: menu ?? '',

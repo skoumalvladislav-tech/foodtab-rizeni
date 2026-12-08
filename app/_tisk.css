@@ -82,6 +82,20 @@
 
 .ds-tisk-pata { margin-top: 16px; padding-top: 6px; border-top: 1px solid var(--line); font-size: 11px; color: var(--muted); }
 
+/* --- přílohy za přehledem (3. 12. 2026) ------------------------------- */
+.ds-tisk-prilohy-dne { margin: 0 0 6px; font-size: 12px; color: var(--muted); }
+.ds-tisk-netistene { margin-top: 16px; padding: 8px 12px; border: 1px solid var(--ink); font-size: 12.5px; }
+.ds-tisk-netistene ul { margin: 4px 0 0; padding-left: 18px; list-style: disc; }
+.ds-tisk-priloha { display: flow-root; }
+.ds-tisk-priloha-hlava { border-bottom: 1px solid var(--ink); padding-bottom: 8px; margin-bottom: 12px; }
+.ds-tisk-priloha-hlava h2 { margin: 0; font-size: 18px; line-height: 1.25; }
+.ds-tisk-priloha-hlava p { margin: 2px 0 0; font-size: 12.5px; }
+.ds-tisk-priloha-stitek { margin-right: 4px; font-family: var(--font-archivo), system-ui, sans-serif; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .03em; color: var(--muted); }
+.ds-tisk-priloha-soubor { font-weight: 600; }
+.ds-tisk-priloha-pozn { margin: 0 0 12px; font-size: 12px; color: var(--muted); }
+.ds-tisk-priloha .ds-dokument { font-size: 14px; line-height: 1.5; }
+.ds-tisk-strana img { display: block; max-width: 100%; height: auto; margin: 0 auto; }
+
 /* Úzký displej: tabulka se nevejde — položka pod sebe (jen obrazovka). */
 @media screen and (max-width: 640px) {
   .ds-tisk { padding: 0 0 24px; }
@@ -134,4 +148,24 @@
   .ds-tisk-den-nadpis, .ds-tisk-pobocka { break-after: avoid; }
   .ds-tisk-tabulka tr { break-inside: avoid; }
   .ds-tisk-tabulka thead { display: table-header-group; }
+
+  /* Každá příloha na novém papíře; hlavička nad ní říká, k čemu patří. */
+  .ds-tisk-priloha { break-before: page; }
+  .ds-tisk-priloha-hlava { border-bottom: 1pt solid #000; padding-bottom: 2mm; margin-bottom: 3mm; break-after: avoid; }
+  .ds-tisk-priloha-hlava h2 { font-size: 12pt; }
+  .ds-tisk-priloha-hlava p, .ds-tisk-priloha-pozn { font-size: 8.5pt; }
+  .ds-tisk-netistene { border: 1pt solid #000; font-size: 9pt; break-inside: avoid; }
+
+  /* Stránka PDF: hlavička a obrázek dohromady přesně na jeden papír
+     (A4 bez okrajů má 271 mm, rezerva je na okraje tiskárny). */
+  .ds-tisk-strana { display: flex; flex-direction: column; height: 262mm; overflow: hidden; break-inside: avoid; }
+  .ds-tisk-strana img { flex: 1 1 0; min-height: 0; width: 100%; object-fit: contain; object-position: top center; }
+
+  /* Word: text přes celou šířku. Posuvník u tabulky by ji na papíře uřízl. */
+  .ds-tisk-priloha .ds-dokument { font-size: 10.5pt; line-height: 1.4; }
+  .ds-tisk-priloha .ds-dokument > * { max-width: none; }
+  .ds-tisk-priloha .ds-dokument-tabulka { overflow: visible; }
+  .ds-tisk-priloha .ds-dokument-tabulka table { width: 100%; font-size: 9.5pt; }
+  .ds-tisk-priloha .ds-dokument-tabulka td { min-width: 0; border: .5pt solid #000; }
+  .ds-tisk-priloha .ds-dokument-tabulka tr { break-inside: avoid; }
 }
