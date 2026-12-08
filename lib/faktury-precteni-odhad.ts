@@ -16,8 +16,11 @@
  *     + ≈ 3 000 obrázku, odpověď ≈ 3 000 tokenů);
  *   * horní mez — nejhorší případ, ze kterého se počítá STROP běhu
  *     a rezervace před každým voláním (strana ≤ 3 000 textu + 4 784
- *     obrázku, odpověď = celý limit 16 000 tokenů). Strop tak nepřekročí
- *     ani nejdražší možný doklad.
+ *     obrázku, odpověď = celý limit 16 000 tokenů). Rezervace z horní
+ *     meze strop nepřekročí; skutečnou cenu zná až odpověď AI — stál-li
+ *     doklad víc než jeho rezervace (počet stran v PDF nesedí), databáze
+ *     čtení hned zastaví, takže strop přeroste nejvýš o ten jeden doklad
+ *     (public.precteni_zapsat).
  *
  * Obrázek: delší strana se zmenší na nejvýš 2 576 px, tokeny = ⌈š/28⌉ ×
  * ⌈v/28⌉, nejvýš 4 784. Neznámé rozměry = horní mez.
@@ -52,7 +55,7 @@ export const MAX_STRAN = 20
 /**
  * Kolik stran se počítá do STROPU běhu na jeden doklad. Delší doklad si
  * při rezervaci vezme víc a poslední doklad běhu se do stropu nemusí vejít
- * — běh pak skončí „Došel rozpočet" (nikdy nepřekročí strop).
+ * — běh pak skončí „Došel rozpočet" (rezervace strop nepřekročí).
  * ROZHODNOUT: (otázka 249) 2 strany na doklad.
  */
 export const STRAN_DO_STROPU = 2
