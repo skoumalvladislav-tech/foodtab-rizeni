@@ -8,7 +8,9 @@
  *   1. CO SE TISKNE (lib/rezervace-tisk-prilohy.ts): pořadí podle
  *      přehledu, stropy, co se netiskne a proč — nic potichu;
  *   2. PDF NA OBRÁZKY (lib/pdf-stranky.ts): skutečná pdf.js vykreslí
- *      skutečné PDF na skutečné plátno (@napi-rs/canvas, přichází s pdf.js).
+ *      skutečné PDF na skutečné plátno (@napi-rs/canvas, přichází s pdf.js);
+ *   3. PŘÍPRAVA V PROHLÍŽEČI (lib/rezervace-tisk-priprava.ts): co se stahuje,
+ *      jedna po druhé, strop stránek přes všechna PDF, chyba nezastaví tisk.
  *
  * Právo, stránku tisku a Word zkouší scripts/rezervace-tisk.test.mjs.
  * Jak to vypadá na papíře, ukazují snímky a PDF z Chromu v PR.
@@ -26,6 +28,8 @@ import {
   sestavitPrilohy,
 } from '../lib/rezervace-tisk-prilohy.ts'
 import { precistDocx } from '../lib/docx-nahled.ts'
+import { MAX_STRAN_PDF } from '../lib/rezervace-tisk-prilohy.ts'
+import { kPripraveVProhlizeci, pripravitPostupne } from '../lib/rezervace-tisk-priprava.ts'
 import { vzorDocx, vzorPdf } from './vzorove-soubory.mjs'
 
 let chyb = 0
@@ -176,6 +180,74 @@ console.log('\n== 2. PDF na obrázky (skutečná pdf.js) ==\n')
     let volby
     await strankyPdf({ getDocument: (o) => ((volby = o), pdfjs.getDocument(o)) }, vzorPdf([{}]), { nejvicStran: 5, platno: createCanvas, naObrazek: async () => 1 })
     return volby?.isEvalSupported === false
+  })
+}
+
+/* ---------------------------------------------------------------------
+ * 3. Příprava v prohlížeči
+ * ------------------------------------------------------------------ */
+
+console.log('\n== 3. Příprava v prohlížeči ==\n')
+{
+  const P = (id, druh, duvod = null) => ({ id, nazev: `${id}.x`, druh, kCemu: 'Akce', udaje: '', duvod })
+  const vse = [P('w', 'word'), P('a', 'pdf'), P('f', 'foto'), P('z', 'pdf', 'akce nebo rezervace se nekoná'), P('x', null, 'tenhle typ souboru tisk neumí'), P('b', 'pdf')]
+  const vyber = kPripraveVProhlizeci(vse).map((p) => p.id).join()
+  ok('prohlížeč stahuje jen PDF a fotky, které se tisknou (Word ani vynechané ne)', vyber === 'a,f,b', vyber)
+
+  // Kolik „stránek“ která příloha má; PDF delší, než zbývá, vyhodí jako strankyPdf.
+  const delky = { a: 60, f: 1, b: 70, c: 10 }
+  const beh = async (prilohy, o = {}) => {
+    const zbyva = {}
+    const stavy = []
+    let naraz = 0
+    let nejvicNaraz = 0
+    await pripravitPostupne(
+      prilohy,
+      async (p, zbyvaStran) => {
+        zbyva[p.id] = zbyvaStran
+        if (o.odejitPri === p.id) o.odejit()
+        naraz++
+        nejvicNaraz = Math.max(nejvicNaraz, naraz)
+        await new Promise((r) => setTimeout(r, 2))
+        naraz--
+        if (o.chyba?.[p.id]) throw o.chyba[p.id]
+        const n = delky[p.id]
+        if (p.druh === 'pdf' && n > zbyvaStran) throw new PrilohaNejde(`má ${n} stran, vejde se ${zbyvaStran}`)
+        return Array.from({ length: n }, (_, i) => i)
+      },
+      (id, stav) => stavy.push([id, stav]),
+      o.zruseno ?? (() => false),
+    )
+    return { zbyva, stavy, nejvicNaraz }
+  }
+
+  await zkus('strop stránek platí pro celý tisk: druhé PDF dostane jen zbytek, fotka do něj nepočítá', async () => {
+    const { zbyva } = await beh([P('a', 'pdf'), P('f', 'foto'), P('b', 'pdf')])
+    return [zbyva.a === MAX_STRAN_PDF && zbyva.f === MAX_STRAN_PDF - 60 && zbyva.b === MAX_STRAN_PDF - 60, JSON.stringify(zbyva)]
+  })
+  await zkus('PDF, které se už nevejde, je chyba s důvodem; další menší se ještě vytiskne', async () => {
+    const { stavy } = await beh([P('a', 'pdf'), P('b', 'pdf'), P('c', 'pdf')])
+    const s = Object.fromEntries(stavy)
+    return [
+      s.a?.stav === 'hotovo' && s.b?.stav === 'chyba' && s.b.duvod === 'má 70 stran, vejde se 40' && s.c?.stav === 'hotovo' && s.c.stranky.length === 10,
+      JSON.stringify(stavy.map(([id, x]) => [id, x.stav, x.duvod])),
+    ]
+  })
+  await zkus('jedna po druhé, nikdy dvě naráz', async () => {
+    const { nejvicNaraz } = await beh([P('a', 'pdf'), P('f', 'foto'), P('c', 'pdf')])
+    return [nejvicNaraz === 1, nejvicNaraz]
+  })
+  await zkus('chyba jedné přílohy tisk nezastaví a řekne se slovy (cizí výjimka obecně)', async () => {
+    const { stavy } = await beh([P('a', 'pdf'), P('f', 'foto'), P('c', 'pdf')], {
+      chyba: { a: new PrilohaNejde('PDF je zamčené heslem'), f: new TypeError('Failed to fetch') },
+    })
+    const s = Object.fromEntries(stavy)
+    return [stavy.length === 3 && s.a?.duvod === 'PDF je zamčené heslem' && s.f?.duvod === 'soubor se nepodařilo načíst' && s.c?.stav === 'hotovo', JSON.stringify(stavy)]
+  })
+  await zkus('odchod ze stránky během stahování: nic se nehlásí a další se nestahuje', async () => {
+    let odesel = false
+    const { stavy, zbyva } = await beh([P('a', 'pdf'), P('c', 'pdf')], { odejitPri: 'a', zruseno: () => odesel, odejit: () => (odesel = true) })
+    return [stavy.length === 0 && zbyva.a !== undefined && zbyva.c === undefined, JSON.stringify({ stavy: stavy.map((x) => x[0]), zbyva })]
   })
 }
 

@@ -3,7 +3,8 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
 
 import { PrilohaNejde, strankyPdf } from '@/lib/pdf-stranky'
-import { MAX_STRAN_PDF, type PrilohaTisku } from '@/lib/rezervace-tisk-prilohy'
+import type { PrilohaTisku } from '@/lib/rezervace-tisk-prilohy'
+import { kPripraveVProhlizeci, pripravitPostupne, type StavPrilohy } from '@/lib/rezervace-tisk-priprava'
 
 /**
  * Přílohy v tisku, které připravuje prohlížeč: PDF stránka po stránce
@@ -13,14 +14,14 @@ import { MAX_STRAN_PDF, type PrilohaTisku } from '@/lib/rezervace-tisk-prilohy'
  * přílohu otevírá člověk, se stejnou kontrolou práva a podepsaným
  * odkazem na 120 s. Tisk žádnou vlastní cestu k souborům nemá.
  *
- * Přílohy jdou jedna po druhé, ať telefon nedrží v paměti několik PDF
- * najednou. Dokud nejsou hotové, tlačítko Vytisknout čeká
+ * Přílohy jdou jedna po druhé a strop stránek PDF platí pro celý tisk
+ * (lib/rezervace-tisk-priprava.ts). Dokud nejsou hotové, tlačítko Vytisknout čeká
  * (tlacitko.tsx); kdo vytiskne dřív klávesou, má na papíře napsáno, že
  * se příloha ještě načítala.
  */
 
 type Stranka = { url: string; sirka: number; vyska: number }
-type Stav = { stav: 'hotovo'; stranky: Stranka[] } | { stav: 'chyba'; duvod: string }
+type Stav = StavPrilohy<Stranka>
 
 type Priprava = {
   stavy: Readonly<Record<string, Stav>>
@@ -79,9 +80,6 @@ async function stranky(p: PrilohaTisku, zbyvaStran: number, signal: AbortSignal)
   return hotove.map(({ obrazek, sirka, vyska }) => ({ url: URL.createObjectURL(obrazek), sirka, vyska }))
 }
 
-/** Jen to, co teprve musí připravit prohlížeč. */
-const kPriprave = (prilohy: PrilohaTisku[]) => prilohy.filter((p) => !p.duvod && (p.druh === 'pdf' || p.druh === 'foto'))
-
 /**
  * Počká na přílohu nejvýš `NEJDELE_MS`. Časovač rozhoduje sám — poškozené
  * PDF umí pdf.js zaseknout tak, že neskončí ani po zrušení.
@@ -111,7 +109,7 @@ async function vCase<T>(prace: (signal: AbortSignal) => Promise<T>, konec: Abort
  * se začne od začátku.
  */
 export function PripravaPriloh({ prilohy, children }: { prilohy: PrilohaTisku[]; children: ReactNode }) {
-  const cekajici = kPriprave(prilohy)
+  const cekajici = kPripraveVProhlizeci(prilohy)
   return (
     <Pripravovat key={cekajici.map((p) => p.id).join()} prilohy={cekajici}>
       {children}
@@ -126,25 +124,21 @@ function Pripravovat({ prilohy, children }: { prilohy: PrilohaTisku[]; children:
   useEffect(() => {
     const konec = new AbortController()
     const adresy: string[] = []
-    void (async () => {
-      let zbyvaStran = MAX_STRAN_PDF
-      for (const p of cekajici) {
-        let stav: Stav
-        try {
-          const hotove = await vCase((signal) => stranky(p, zbyvaStran, signal), konec.signal)
-          adresy.push(...hotove.map((s) => s.url))
-          if (p.druh === 'pdf') zbyvaStran -= hotove.length
-          stav = { stav: 'hotovo', stranky: hotove }
-        } catch (e) {
-          stav = { stav: 'chyba', duvod: e instanceof PrilohaNejde ? e.message : 'soubor se nepodařilo načíst' }
-        }
-        if (konec.signal.aborted) {
-          for (const url of adresy) URL.revokeObjectURL(url)
-          return
-        }
-        setStavy((s) => ({ ...s, [p.id]: stav }))
-      }
-    })()
+    void pripravitPostupne(
+      cekajici,
+      async (p, zbyvaStran) => {
+        const hotove = await vCase((signal) => stranky(p, zbyvaStran, signal), konec.signal)
+        adresy.push(...hotove.map((s) => s.url))
+        return hotove
+      },
+      (id, stav) => setStavy((s) => ({ ...s, [id]: stav })),
+      () => {
+        if (!konec.signal.aborted) return false
+        // Hotové až po odchodu: úklid níž už proběhl, adresy by nikdo neuvolnil.
+        for (const url of adresy) URL.revokeObjectURL(url)
+        return true
+      },
+    )
     return () => {
       konec.abort()
       for (const url of adresy) URL.revokeObjectURL(url)
