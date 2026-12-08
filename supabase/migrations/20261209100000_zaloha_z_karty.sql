@@ -47,8 +47,10 @@
 -- pravidlo a totéž okno ±7 dní jako ve vyplatit_zalohu. Den je dnešní
 -- provozní den pobočky (pravidlo 10); z něj karta nabízí měsíce.
 --
--- Pobočku cizí firmy vyřadí b.tenant_id, cizího člověka patri_k_zaloze
--- (bere jen lidi p_tenant).
+-- Cizího člověka i pobočku cizí firmy vyřadí patri_k_zaloze (bere jen lidi
+-- a pobočky p_tenant). b.tenant_id níž je proto ZDVOJENÝ a výsledek
+-- nezmění, schválné rozbití ho neshodí. Zůstává kvůli rychlosti: bez něj
+-- by funkce volala business_date a patri_k_zaloze na pobočce každé firmy.
 -- ---------------------------------------------------------------------
 
 create function public.vyplaceni_na_karte(p_tenant uuid, p_employee uuid)

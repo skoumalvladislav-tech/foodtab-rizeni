@@ -188,26 +188,6 @@ select pg_temp.check('Jana se směnou na B za 3 dny: A (domovská) i B (zaskakuj
 select pg_temp.check('člověk z cizí firmy: nic',
   (select count(*) from public.vyplaceni_na_karte(:'firma', :'hana')) = 0);
 
--- Majitel s členstvím jen na pobočce A: výplata na B by spadla na
--- advances.manage, nabídka ji proto nesmí ukázat. (Vypnutý modul tohle
--- změřit nejde: zálohy jsou v základním modulu, který vypnout nejde.)
-reset role;
-update public.memberships m set scope = 'branch'
- where m.tenant_id = :'firma' and m.user_id = :'u_majitel';
-insert into public.membership_branches (membership_id, branch_id)
-select m.id, :'pob_a'::uuid from public.memberships m
- where m.tenant_id = :'firma' and m.user_id = :'u_majitel';
-set role authenticated;
-select pg_temp.check('majitel s členstvím jen na pobočce A: u Jany jen A, B ne',
-  (select string_agg(v.pobocka, ',' order by v.pobocka)
-     from public.vyplaceni_na_karte(:'firma', :'jana') v) = 'Krok146 A');
-reset role;
-delete from public.membership_branches mb using public.memberships m
- where mb.membership_id = m.id and m.tenant_id = :'firma' and m.user_id = :'u_majitel';
-update public.memberships m set scope = 'tenant'
- where m.tenant_id = :'firma' and m.user_id = :'u_majitel';
-set role authenticated;
-
 select set_config('test.user_id', :'u_reditel', false);
 select pg_temp.check('ředitel se všemi právy na zálohy, ale NE majitel: nic',
   (select count(*) from public.vyplaceni_na_karte(:'firma', :'jana')) = 0);
@@ -217,6 +197,30 @@ select pg_temp.check('majitel JINÉ firmy: nic',
 select set_config('test.user_id', :'u_jana', false);
 select pg_temp.check('Jana sama u sebe: nic',
   (select count(*) from public.vyplaceni_na_karte(:'firma', :'jana')) = 0);
+
+-- Majitel s členstvím jen na pobočce A: výplata na B by spadla na
+-- advances.manage, nabídka ji proto nesmí ukázat. (Vypnutý modul tohle
+-- změřit nejde: zálohy jsou v základním modulu, který vypnout nejde.)
+-- Stojí AŽ ZA odmítnutími výš: rozbití, která pustí kohokoli, mají
+-- shodit tu kontrolu, která je jmenuje, ne tuhle.
+reset role;
+update public.memberships m set scope = 'branch'
+ where m.tenant_id = :'firma' and m.user_id = :'u_majitel';
+insert into public.membership_branches (membership_id, branch_id)
+select m.id, :'pob_a'::uuid from public.memberships m
+ where m.tenant_id = :'firma' and m.user_id = :'u_majitel';
+set role authenticated;
+select set_config('test.user_id', :'u_majitel', false);
+select pg_temp.check('majitel s členstvím jen na pobočce A: u Jany jen A, B ne',
+  (select string_agg(v.pobocka, ',' order by v.pobocka)
+     from public.vyplaceni_na_karte(:'firma', :'jana') v) = 'Krok146 A');
+reset role;
+delete from public.membership_branches mb using public.memberships m
+ where mb.membership_id = m.id and m.tenant_id = :'firma' and m.user_id = :'u_majitel';
+update public.memberships m set scope = 'tenant'
+ where m.tenant_id = :'firma' and m.user_id = :'u_majitel';
+set role authenticated;
+select set_config('test.user_id', :'u_jana', false);
 
 
 -- =====================================================================
