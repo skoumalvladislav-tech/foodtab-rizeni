@@ -2616,7 +2616,7 @@ begin
   end if;
   select c.xmax::text, (c.ctid::text::point)[0]::integer, (c.ctid::text::point)[1]::integer
     into v_xmax, v_blok, v_lp
-    from public.integrace_pripojeni c where c.id = current_setting('k114.pripojeni')::uuid;
+    from public.integrace_pripojeni c where c.id = current_setting('k114.pripojeni', true)::uuid;
   select h.t_infomask, h.t_infomask2 into v_maska, v_maska2
     from k114_stranky.heap_page_items(k114_stranky.get_raw_page('public.integrace_pripojeni', v_blok)) h
    where h.lp = v_lp;
