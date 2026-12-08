@@ -23,7 +23,8 @@ export const kPripraveVProhlizeci = (prilohy: readonly PrilohaTisku[]): PrilohaT
 /**
  * Projde přílohy jednu po druhé. `nacti` dostane, kolik stránek PDF se
  * ještě vejde; `hotovo` se zavolá po každé příloze (i s chybou).
- * `zruseno` = stránka odešla nebo se obnovila — pak už se nic nehlásí.
+ * `zruseno` = stránka odešla nebo se obnovila — ptá se na to po každé
+ * příloze; pak už se nic nehlásí a další příloha se nestahuje.
  */
 export async function pripravitPostupne<S>(
   cekajici: readonly PrilohaTisku[],
@@ -33,7 +34,6 @@ export async function pripravitPostupne<S>(
 ): Promise<void> {
   let zbyvaStran = MAX_STRAN_PDF
   for (const p of cekajici) {
-    if (zruseno()) return
     let stav: StavPrilohy<S>
     try {
       const stranky = await nacti(p, zbyvaStran)

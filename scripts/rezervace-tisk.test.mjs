@@ -383,7 +383,11 @@ await zkus('pobočkový rozsah (Perla): jen Perla v dotazech i v listu, i když 
 })
 await zkus('právo jen na Perlu (firma): Bernard se nečte ani netiskne', async () => {
   const v = await tisk({ prava: [['rezervace.read', P]] })
-  return naRezervace(v).every((d) => !(podminka(d, 'in', 'branch_id') ?? []).includes(B)) && !v.html.includes('Jana Nováková') && v.html.includes('Novákovi')
+  // Dotaz BEZ filtru pobočky se nepočítá jako „bez Bernardu“ — čte všechny.
+  return naRezervace(v).every((d) => {
+    const pobocky = podminka(d, 'in', 'branch_id')
+    return Array.isArray(pobocky) && !pobocky.includes(B)
+  }) && !v.html.includes('Jana Nováková') && v.html.includes('Novákovi')
 })
 await zkus('kdo jen spravuje (rezervace.manage), tiskne taky — i s telefonem své pobočky', async () => {
   const v = await tisk({ prava: [['rezervace.manage', P]], pristupJen: ['rezervace.manage'] })
