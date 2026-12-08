@@ -7,6 +7,7 @@ import { provozniDen } from "@/lib/provozni-den";
 import { VYCHOZI_SAZBY } from "@/lib/sazby-mzdy";
 import { DotazSelhal, funkceNeexistuje } from "@/lib/supabase/dotaz";
 import { getServerSupabase } from "@/lib/supabase/server";
+import { konecMesice } from "@/lib/zalohy-mesic";
 import {
   adresaCloveka,
   JE_UUID,
@@ -28,6 +29,12 @@ import zalozkyDochazky from "../../zalozky-prava";
 import MzdovaKarta, { naRadekKarty } from "../../karta";
 import { nactiSazbyJsou } from "../../nacti-sazby";
 import SmenyCloveka, { type ObdobiCloveka, type Vysledek } from "../smeny-cloveka";
+import {
+  VyplacenoNaZalohach,
+  VyplatitZCloveka,
+  type MistoVyplaceni,
+  type ZalohaCloveka,
+} from "../zalohy-cloveka";
 
 export const dynamic = "force-dynamic";
 
@@ -53,6 +60,9 @@ export const dynamic = "force-dynamic";
  *   * úprava a storno: attendance.manage na pobočce každého záznamu,
  *     vlastní docházku jen majitel — rozhoduje databáze, tlačítka se
  *     podle ní jen kreslí (`smi_spravovat`).
+ *   * „Vyplatit zálohu" jen MAJITEL (3. 12. 2026): stránka se ptá jen za
+ *     něj, databáze (`vyplaceni_na_karte`, `vyplatit_zalohu_z_karty`)
+ *     jiným nic nevydá ani nezapíše. Obrazovka Zálohy se tím nemění.
  *   * kdo na docházku ostatních nemá a otevře svou vlastní adresu, jde
  *     na Moje docházku (do 29. 11. 2026 na Můj účet).
  *
@@ -212,7 +222,7 @@ export default async function DochazkaCloveka({
     „sazby v čistém / v hrubém“ (20261205100000) taky jen s penězi —
     bez nich se o mzdě nepíše nic.
   */
-  const [useky, penize, kartaVysledek, sazby] = await Promise.all([
+  const [useky, penize, kartaVysledek, sazby, zalohyVysledek, mistaVysledek] = await Promise.all([
     supabase.rpc("useky_cloveka", { p_tenant: tenantId, p_employee: id, p_mesic: mesic }),
     sPenezi
       ? supabase.rpc("vydelek_cloveka_po_dnech", { p_tenant: tenantId, p_employee: id, p_mesic: mesic })
@@ -221,6 +231,18 @@ export default async function DochazkaCloveka({
       ? supabase.rpc("mzdova_karta", { p_tenant: tenantId, p_mesic: mesic, p_employee: id })
       : Promise.resolve({ data: null, error: null }),
     sPenezi ? nactiSazbyJsou(supabase, tenantId) : Promise.resolve(VYCHOZI_SAZBY),
+    // Počet do okénka „Vyplaceno na zálohách" — stejný výpis jako Zálohy.
+    sPenezi
+      ? supabase.rpc("zalohy_pobocky", {
+          p_tenant: tenantId,
+          p_od: mesic,
+          p_do: konecMesice(mesic),
+          p_branch: null,
+        })
+      : Promise.resolve({ data: null, error: null }),
+    ctx.jeMajitel
+      ? supabase.rpc("vyplaceni_na_karte", { p_tenant: tenantId, p_employee: id })
+      : Promise.resolve({ data: null, error: null }),
   ]);
   if (funkceNeexistuje(useky.error)) {
     return (
@@ -242,6 +264,24 @@ export default async function DochazkaCloveka({
   const radekKarty = kartaVysledek.error
     ? undefined
     : ((kartaVysledek.data ?? []) as Record<string, unknown>[])[0];
+  // Totéž u záloh: nenasazená funkce = bez počtu a bez tlačítka.
+  for (const [co, chyba] of [
+    ["zálohy člověka", zalohyVysledek.error],
+    ["vyplacení z karty", mistaVysledek.error],
+  ] as const) {
+    if (chyba && !funkceNeexistuje(chyba)) throw new DotazSelhal(co, chyba);
+  }
+  /*
+    Částku okénka dává osobní karta — tu samou odečítá její řádek „Na
+    výplatu po zálohách“, takže se nemůžou rozejít. NULL = člověku na
+    vlastní kartě se zálohy neukazují (volba firmy): okénko se nekreslí.
+  */
+  const kartaCloveka = radekKarty ? naRadekKarty(radekKarty) : null;
+  const zalohHaleru = kartaCloveka?.zalohy_haleru ?? null;
+  const zalohyCloveka = zalohyVysledek.error
+    ? []
+    : ((zalohyVysledek.data ?? []) as ZalohaCloveka[]).filter((z) => z.employee_id === id);
+  const mista = mistaVysledek.error ? [] : ((mistaVysledek.data ?? []) as MistoVyplaceni[]);
 
   const radky = ((useky.data ?? []) as Record<string, unknown>[])
     .map(naRadekUseku)
@@ -267,8 +307,8 @@ export default async function DochazkaCloveka({
       {hlavicka}
       <div style={obal}>
         {zalozky}
-        {radekKarty ? (
-          <MzdovaKarta radek={naRadekKarty(radekKarty)} mesic={mesic} obdobi={obdobi} sazby={sazby} />
+        {kartaCloveka ? (
+          <MzdovaKarta radek={kartaCloveka} mesic={mesic} obdobi={obdobi} sazby={sazby} />
         ) : null}
         <SmenyCloveka
           rozsah={rozsah}
@@ -286,6 +326,20 @@ export default async function DochazkaCloveka({
           predchozi={{ href: odkazMesice(predchozi), mesic: predchozi }}
           nasledujici={nasledujici <= tenhleMesic ? { href: odkazMesice(nasledujici), mesic: nasledujici } : null}
           vysledek={vysledekZAdresy(sp)}
+          okenkoZaloh={
+            zalohHaleru === null ? null : (
+              <VyplacenoNaZalohach mesic={mesic} haleru={zalohHaleru} zalohy={zalohyCloveka} />
+            )
+          }
+          vyplata={
+            <VyplatitZCloveka
+              rozsah={rozsah}
+              osoba={{ id, jmeno: clovek.full_name }}
+              mesic={mesic}
+              mista={mista}
+              pobockaAdresy={scope.branchId}
+            />
+          }
         />
       </div>
     </>

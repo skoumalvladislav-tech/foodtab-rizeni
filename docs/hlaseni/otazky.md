@@ -2641,3 +2641,21 @@ přesunul bych ho do archivu“). Hlášení
 - **e) PIN na kiosku** zůstává uložený a po vrácení platí. Kiosek
   člověka v Archivu nepřijme. Mazat PIN při přesunu by znamenalo
   nastavovat ho po vrácení znovu.
+
+## 322. Zálohy: má „jen majitel“ platit i na obrazovce Zálohy?
+
+**Vzniklo:** 3. 12. 2026, větev `zaloha-na-karte` (zadání „přidej na
+kartu zaměstnance možnost vyplatit zálohu. možnost přidej jen pro
+majitele/ku. dále do tohoto okna stejné okénko vyplaceno na zálohách“).
+Hlášení `docs/hlaseni/stav-2026-12-04-zaloha-na-karte.md`.
+
+- **Stav — zvoleno: obrazovka Zálohy se nemění.** Na kartě zaměstnance
+  vyplatí zálohu jen majitel. V Zálohách ji dál vyplácí každý, kdo má
+  právo „vyplácet zálohy“ na pobočce. Proč: kdyby „jen majitel“ platilo
+  i tam, vedoucí by od nasazení u okénka nikomu nevyplatil.
+- **Otázka:** Má to tak zůstat, nebo má zálohy všude vyplácet jen
+  majitel?
+- **Okénko „Vyplaceno na zálohách“** vidí každý, kdo na téže kartě vidí
+  vyděláno (právo na mzdy) — stejné číslo tam už ukazuje osobní karta
+  v řádku se zálohami. Jen pro majitele je tlačítko, ne okénko.
+  **Otázka:** Je to tak správně?

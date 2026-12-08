@@ -214,9 +214,16 @@ const lide = fs.readFileSync(new URL('lib/lide-pobocky.ts', KOREN), 'utf8')
 ma('… a ten průzor je lide_pro_zalohy', /rpc\('lide_pro_zalohy'/.test(lide), true)
 ma('… lidé bez pobočky mají v nabídce své označení', /bez pobočky/.test(lide), true)
 const akceZaloh = fs.readFileSync(new URL('app/[rozsah]/dochazka/zalohy/akce.ts', KOREN), 'utf8')
+/*
+  Rozsah zúžený 3. 12. 2026 na výplatu ZE ZÁLOH: karta zaměstnance má
+  vlastní akci (jen majitel), která pobočku z formuláře bere a ověřuje
+  proti pobočkám přihlášeného — hlídá to scripts/zaloha-karta.test.mjs.
+*/
+const vyplataZeZaloh =
+  akceZaloh.replace(/\r\n/g, '\n').match(/export async function vyplatitZalohu\([\s\S]*?\n}\n/)?.[0] ?? ''
 ma('výplata posílá pobočku VÝDEJE z ověřeného rozsahu (ne z formuláře)',
-  /const pobocka = pristup\.scope\.branchId/.test(akceZaloh) && /p_branch: pobocka/.test(akceZaloh) &&
-    !/formData\.get\('pobocka'\)|formData\.get\('branch/.test(akceZaloh), true)
+  /const pobocka = pristup\.scope\.branchId/.test(vyplataZeZaloh) && /p_branch: pobocka/.test(vyplataZeZaloh) &&
+    !/formData\.get\('pobocka'\)|formData\.get\('branch/.test(vyplataZeZaloh), true)
 /*
   Nabídka a výplata musí brát STEJNÉ okno směn — jinak nabídka ukáže
   člověka, kterému výplata odmítne („nepracuje"), a to je přesně ten

@@ -45,6 +45,7 @@ export async function odeslatZalohu(
           castka: String(formData.get('castka') ?? ''),
           poznamka: String(formData.get('poznamka') ?? ''),
           mesic: String(formData.get('mesic') ?? ''),
+          ...(formData.has('pobocka') ? { pobocka: String(formData.get('pobocka')) } : {}),
         },
       },
       noveCislo: false,
@@ -72,12 +73,25 @@ export async function odeslatZalohu(
  * k určitému měsíci": záloha za listopad vyplacená 2. prosince se počítá
  * v listopadu. Výchozí je měsíc výplaty — kdo nic nevybere, zapíše to
  * samé co dřív. Na výběr je předchozí, tenhle a následující (otázka 298).
+ *
+ * NA KARTĚ ZAMĚSTNANCE (3. 12. 2026) je tentýž formulář s pevným
+ * člověkem (`osoba`), výběrem pobočky výdeje, předvybraným měsícem,
+ * na který se majitel dívá, a vlastní akcí, která pustí jen majitele.
+ *
+ * VÝBĚRY MAJÍ `key` ZE SVÉ HODNOTY. React po odeslání formulář vyresetuje
+ * a nové `defaultValue` u <select> neuplatní: po chybě v částce se měsíc
+ * (i pobočka) tiše vrátil na výchozí a druhý pokus zapsal zálohu jinam.
  */
 export default function FormularZalohy({
   rozsah,
   lide,
   klic: prvniKlic,
   denVydeje = null,
+  osoba,
+  pobocky,
+  pobocka = null,
+  mesic: predvolenyMesic,
+  akce: zapsat = vyplatitZalohu,
 }: {
   rozsah: string
   lide: { id: string; jmeno: string }[]
@@ -89,6 +103,19 @@ export default function FormularZalohy({
    * výplaty sama.
    */
   denVydeje?: string | null
+  /** Karta zaměstnance: komu se vyplácí, je dané a nevybírá se. */
+  osoba?: { id: string; jmeno: string }
+  /** Karta zaměstnance: pobočky, na kterých mu jde zálohu vydat. */
+  pobocky?: { id: string; nazev: string }[]
+  /** Předvybraná pobočka; bez ní se musí vybrat. */
+  pobocka?: string | null
+  /**
+   * Předvybraný měsíc (YYYY-MM-01). Mimo nabídku (starší měsíc na kartě)
+   * se nepředvybere nic a měsíc se musí vybrat. Nezadaný = měsíc výplaty.
+   */
+  mesic?: string
+  /** Kam se záloha posílá. Karta má vlastní akci jen pro majitele. */
+  akce?: (predchozi: StavVyplaceni, formData: FormData) => Promise<StavVyplaceni>
 }) {
   const [klic, setKlic] = useState(prvniKlic)
   const mesicVychozi = denVydeje ? mesicDne(denVydeje) : null
@@ -96,7 +123,7 @@ export default function FormularZalohy({
 
   const [stav, akce, ceka] = useActionState<StavVyplaceni, FormData>(
     async (predchozi, formData) => {
-      const { stav, noveCislo: nove } = await odeslatZalohu(vyplatitZalohu, predchozi, formData)
+      const { stav, noveCislo: nove } = await odeslatZalohu(zapsat, predchozi, formData)
       if (nove) setKlic(noveCislo())
       return stav
     },
@@ -107,9 +134,20 @@ export default function FormularZalohy({
   // odeslání a nepíše se znovu (a s překlepem jinak).
   const hodnoty = stav.stav === 'chyba' ? stav.hodnoty : undefined
 
+  const vNabidce = (m: string | null | undefined) => !!m && mesice.some((x) => x.hodnota === m)
+  const vybranyMesic = vNabidce(hodnoty?.mesic)
+    ? hodnoty!.mesic
+    : predvolenyMesic === undefined
+      ? (mesicVychozi ?? '')
+      : vNabidce(predvolenyMesic)
+        ? predvolenyMesic
+        : ''
+  const vybranaPobocka = hodnoty?.pobocka ?? pobocka ?? ''
+
   return (
-    <section style={karta}>
-      <h2 style={nadpis}>Vyplatit zálohu</h2>
+    <section style={osoba ? undefined : karta}>
+      {/* Na kartě nadpis nese tlačítko, které formulář rozbaluje. */}
+      {osoba ? null : <h2 style={nadpis}>Vyplatit zálohu</h2>}
       <p style={popis}>
         Záznam o hotovosti, která přešla z ruky do ruky — peníze aplikace
         nikam neposílá. Zaměstnanec zálohu potvrdí ve svém telefonu (přijde
@@ -122,17 +160,47 @@ export default function FormularZalohy({
         <input type="hidden" name="rozsah" value={rozsah} />
         <input type="hidden" name="klic" value={klic} />
 
-        <label style={poleLabel}>
-          <span>Komu</span>
-          <select name="zamestnanec" required style={pole} defaultValue={hodnoty?.zamestnanec ?? ''}>
-            <option value="">— Vyberte —</option>
-            {lide.map((l) => (
-              <option key={l.id} value={l.id}>
-                {l.jmeno}
-              </option>
-            ))}
-          </select>
-        </label>
+        {osoba ? (
+          <input type="hidden" name="zamestnanec" value={osoba.id} />
+        ) : (
+          <label style={poleLabel}>
+            <span>Komu</span>
+            <select
+              key={`komu-${hodnoty?.zamestnanec ?? ''}`}
+              name="zamestnanec"
+              required
+              style={pole}
+              defaultValue={hodnoty?.zamestnanec ?? ''}
+            >
+              <option value="">— Vyberte —</option>
+              {lide.map((l) => (
+                <option key={l.id} value={l.id}>
+                  {l.jmeno}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+
+        {pobocky ? (
+          <label style={poleLabel}>
+            <span>Vydáváte na pobočce</span>
+            <select
+              key={`pobocka-${vybranaPobocka}`}
+              name="pobocka"
+              required
+              style={pole}
+              defaultValue={vybranaPobocka}
+            >
+              {vybranaPobocka ? null : <option value="">— Vyberte —</option>}
+              {pobocky.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.nazev}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : null}
 
         <label style={poleLabel}>
           <span>Částka v Kč</span>
@@ -151,14 +219,13 @@ export default function FormularZalohy({
             <span>Patří k měsíci</span>
             <input type="hidden" name="mesic_vychozi" value={mesicVychozi} />
             <select
+              key={`mesic-${vybranyMesic}`}
               name="mesic"
+              required
               style={{ ...pole, maxWidth: '320px' }}
-              defaultValue={
-                hodnoty?.mesic && mesice.some((m) => m.hodnota === hodnoty.mesic)
-                  ? hodnoty.mesic
-                  : mesicVychozi
-              }
+              defaultValue={vybranyMesic}
             >
+              {vybranyMesic ? null : <option value="">— Vyberte měsíc —</option>}
               {mesice.map((m) => (
                 <option key={m.hodnota} value={m.hodnota}>
                   {m.hodnota === mesicVychozi ? `${m.popis} (měsíc výplaty)` : m.popis}
