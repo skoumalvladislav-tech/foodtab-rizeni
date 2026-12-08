@@ -18,6 +18,11 @@
  *   * druh dokladu není jistě faktura (dobropis, záloha, upomínka i nejistá
  *     faktura jdou k člověku);
  *   * chybí dodavatel (název i IČO) nebo částka není kladná;
+ *   * chybí číslo faktury, nebo je jen IČO dodavatele bez názvu — hlídá se
+ *     sám, AŤ AI KONTROLU ŽÁDÁ, NEBO NE (zadání říká AI, že údaj, který na
+ *     dokladu není, vrátí bez důvodu; faktura bez čísla by jinak prošla do
+ *     „Ke schválení" mimo pravidlo duplicit kroku 7, které bez čísla podle
+ *     údajů nic nenajde). ROZHODNOUT: (otázka 259)
  *   * IČO dodavatele = IČO vaší firmy (tenants.ico normalizované jako
  *     všude jinde, jen platné);
  *   * rozpis DPH: sazby jen 0, 12 a 21 %, základ i DPH v celých haléřích,
@@ -33,7 +38,11 @@
  *   * chybí datum vystavení, DUZP nebo splatnost (otázka 254);
  *   * AI žádá kontrolu bez důvodu, ale chybí jen údaje, které na dokladu
  *     být nemusí (IČO, odběratel, data, VS, účet — otázky 240 a 254);
- *   * účet dodavatele zatím neověřený schválenou fakturou (otázka 253).
+ *   * účet dodavatele zatím neověřený schválenou fakturou (otázka 253);
+ *   * měna na dokladu není a kontrola příjmu doplnila CZK podle platného
+ *     IČO dodavatele (stejné pravidlo jako příjem; prázdná měna = CZK,
+ *     otázka 111 — člověk to při potvrzení vidí). Bez IČO je chybějící
+ *     měna důvod (kontrola příjmu). ROZHODNOUT: (otázka 259)
  * Sporné IČO (víc různých dodavatelů pod IČO) přidává do poznámek
  * databáze sama (public.precteni_zapsat, app.dodavatel_ico_sporne — jediná
  * definice). Neplatné nebo chybějící IČO firmy ukazuje obrazovka nahoře,
@@ -109,7 +118,8 @@ const POZNAMKA_ODBERATEL = 'Nepoznal jsem odběratele'
  * Údaje, které na dokladu být nemusí (účtenky, drobné nákupy, zahraniční
  * dodavatelé) — když AI žádá kontrolu bez důvodu a chybí jen tyhle, je to
  * poznámka, ne důvod (otázky 240 a 254). Ostatní (dodavatel, číslo,
- * částka, měna) na faktuře být musí.
+ * částka, měna) na faktuře být musí — jejich chybění hlídá i bod 3b sám,
+ * bez ohledu na to, jestli AI kontrolu žádá.
  */
 const MUZE_CHYBET: Readonly<Record<string, string>> = {
   dodavatelIco: 'IČO dodavatele',
@@ -215,6 +225,21 @@ export async function zkontrolovatPrecteni(precteni: PrecteniAI, kontext: Kontex
   const castkaHaleru = z.castkaCelkem === null ? null : castkaNaHalere(z.castkaCelkem)
   if (z.castkaCelkem !== null && castkaHaleru === null) pridat('Částku k úhradě nejde převést na haléře — zkontrolujte ji')
   if (castkaHaleru !== null && castkaHaleru <= 0 && z.typ === 'faktura') pridat('Částka k úhradě není kladná')
+
+  // 3b. Povinné údaje faktury hlídá kód, ne příznak AI: zadání říká, že
+  // údaj, který na dokladu není, AI vrátí bez důvodu a bez žádosti o
+  // kontrolu. Číslo faktury a název dodavatele bez něj návrh nemá; měnu
+  // doplněnou podle IČO uvidí člověk v poznámce. ROZHODNOUT: (otázka 259)
+  if (!z.cisloDokladu) {
+    pridat('Na dokladu jsem nenašel číslo faktury — bez něj nejde ověřit duplicitu ani spárovat platbu, zkontrolujte doklad ručně')
+  }
+  if (!z.dodavatelNazev && z.dodavatelIco) {
+    pridat(`Na dokladu jsem nenašel název dodavatele, jen IČO ${z.dodavatelIco} — zkontrolujte dodavatele ručně`)
+  }
+  const menaNaDokladu = typeof precteni.doklad.mena === 'string' && precteni.doklad.mena.trim() !== ''
+  if (!menaNaDokladu && z.mena === 'CZK') {
+    poznamenat('Měna na dokladu není uvedená — počítá se v korunách (CZK) podle IČO dodavatele, zkontrolujte, že to sedí')
+  }
 
   // 4. IČO — jen vyplněné. Vlastní IČO z nastavení firmy normalizované
   // stejně jako všude jinde (mezery, CZ, nuly; neplatné = prázdné). Sporné

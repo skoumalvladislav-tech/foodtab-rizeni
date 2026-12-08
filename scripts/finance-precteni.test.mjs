@@ -8,7 +8,9 @@
  *      sazbu, vlastní IČO (i zapsané jako „CZ…" nebo s mezerami),
  *      splatnost před vystavením, nekladná částka → ke kontrole; chybějící
  *      IČO dodavatele ani odběratel nejsou důvod; holé „AI žádá kontrolu"
- *      při chybějícím nepovinném údaji je poznámka.
+ *      při chybějícím nepovinném údaji je poznámka; chybějící číslo faktury
+ *      nebo název dodavatele je důvod, i když AI kontrolu nežádá (otázka
+ *      259), měna doplněná podle IČO je poznámka.
  *   2. Odběratel při PRVNÍM příjmu (obě cesty: AI i ISDOC) — nález
  *      k otázce 240: chybějící odběratel tam je důvod (Ke schválení).
  *   3. Dávka (lib/faktury-precteni-davka.ts) s falešnou AI a databází:
@@ -200,6 +202,24 @@ console.log('\n1. Kontrola přečtení: dobrý doklad → jen návrh, jinak ke k
   ok(`holé „žádá kontrolu", nic nechybí → ke kontrole (${holeNicNechybi.stav})`,
     holeNicNechybi.stav === 'ke_kontrole' && holeNicNechybi.duvody.some((d) => d.includes('neřekla proč')))
 
+  // Otázka 259: povinné údaje hlídá kód sám. AI je podle zadání (údaj, který
+  // na dokladu není = null bez důvodu) vrátí BEZ žádosti o kontrolu.
+  const bezCisla = await zkontrolovatPrecteni(precteni({ cisloDokladu: null }), kontext())
+  ok(`AI bez čísla faktury a bez žádosti o kontrolu → ke kontrole s důvodem (${bezCisla.stav}; ${bezCisla.duvody.join(' | ')})`,
+    bezCisla.stav === 'ke_kontrole' && bezCisla.duvody.some((d) => d.includes('nenašel číslo faktury')))
+  const bezNazvu = await zkontrolovatPrecteni(precteni({ dodavatelNazev: null }), kontext())
+  ok(`AI bez názvu dodavatele (jen IČO) a bez žádosti o kontrolu → ke kontrole s důvodem (${bezNazvu.stav}; ${bezNazvu.duvody.join(' | ')})`,
+    bezNazvu.stav === 'ke_kontrole' && bezNazvu.duvody.some((d) => d.includes('nenašel název dodavatele') && d.includes(ICO_DODAVATELE)))
+  const bezMeny = await zkontrolovatPrecteni(precteni({ mena: null }), kontext())
+  ok(`AI bez měny, IČO dodavatele je → návrh v CZK s poznámkou o měně (${bezMeny.stav}, ${bezMeny.hodnoty.mena}; ${bezMeny.poznamky.join(' | ')})`,
+    bezMeny.stav === 'navrh' && bezMeny.hodnoty.mena === 'CZK' && bezMeny.poznamky.some((p) => p.includes('Měna na dokladu není uvedená')))
+  const sMenou = await zkontrolovatPrecteni(precteni(), kontext())
+  ok(`měna na dokladu je → žádná poznámka o měně (${sMenou.poznamky.join(' | ') || 'bez poznámek'})`,
+    sMenou.stav === 'navrh' && !sMenou.poznamky.some((p) => p.includes('Měna na dokladu')))
+  const bezMenyIca = await zkontrolovatPrecteni(precteni({ mena: null, dodavatelIco: null }), kontext())
+  ok(`AI bez měny i bez IČO dodavatele → ke kontrole (${bezMenyIca.stav}; ${bezMenyIca.duvody.join(' | ')})`,
+    bezMenyIca.stav === 'ke_kontrole' && bezMenyIca.duvody.some((d) => d.includes('Neznámá měna')))
+
   // Otázka 241: DPH řádku musí odpovídat základu × sazbě (± 1 Kč).
   const spatnaSazba = await zkontrolovatPrecteni(precteni({ castkaCelkem: 11200 }, { celkemSDph: 11200, rozpisDph: [{ sazbaProcent: 21, zaklad: 10000, dph: 1200 }] }), kontext())
   ok(`DPH řádku nesedí se sazbou (21 % ze 10 000 není 1 200) → ke kontrole (${spatnaSazba.stav}; ${spatnaSazba.duvody.join(' | ')})`,
@@ -365,6 +385,14 @@ console.log('\n3. Dávka s falešnou AI a databází')
     await dobehnout(db, falesnaAI(precteno(precteni({ castkaCelkem: 12500 }, { celkemSDph: 12500 }))))
     ok(`špatný součet v dávce → ke kontrole, ne návrh (${db.zapsano[0]?.stav}; ${db.zapsano[0]?.duvody?.[0]})`,
       db.zapsano.length === 1 && db.zapsano[0].stav === 'ke_kontrole' && db.zapsano[0].duvody.some((d) => d.includes('nesedí s částkou')))
+  }
+
+  // AI bez čísla faktury podle zadání (null, kontrolu nežádá) → ke kontrole, nikdy návrh.
+  {
+    const db = falesnaDatabaze({ faktur: 1 })
+    await dobehnout(db, falesnaAI(precteno(precteni({ cisloDokladu: null }))))
+    ok(`AI bez čísla faktury v dávce → ke kontrole, ne návrh (${db.zapsano[0]?.stav}; ${db.zapsano[0]?.duvody?.join(' | ')})`,
+      db.zapsano.length === 1 && db.zapsano[0].stav === 'ke_kontrole' && db.zapsano[0].duvody.some((d) => d.includes('nenašel číslo faktury')))
   }
 
   // Vlastní IČO → ke kontrole.
@@ -534,9 +562,14 @@ console.log('\n4. Spouští jen majitel')
     && !/dřív, než by ho mohlo překročit|nikdy nepřekročí/.test(stranka))
   ok('stránka: upozornění na IČO firmy se ukáže samo, bez přilepené tečky a věty navíc',
     /\{upozorneniFirmy\}\s*<\/p>/.test(stranka) && !/\{upozorneniFirmy\}\./.test(stranka))
-  ok('stránka: nepřečtené doklady (chyba, přeskočeno) se ukazují s důvodem',
-    /from\('faktury_precteni_polozky'\)\.select\('id, faktura, stav, duvod, hotovo_kdy'\)\.eq\('tenant_id', tenantId\)\s*\.in\('stav', \['chyba', 'preskoceno'\]\)/.test(stranka)
-    && /Nepřečteno \(\{neprecteno\.length\}\)/.test(stranka) && /n\.duvod \?/.test(stranka))
+  // Kterou položku vynechat (faktura už ve frontě není), rozhoduje databáze
+  // (public.precteni_neprectene — kontrola výstupu v krok118); stránka ji
+  // musí brát odtud, ne přímo z položek.
+  ok('stránka: nepřečtené doklady (chyba, přeskočeno) se ukazují s důvodem, jen faktury pořád ve frontě, se skutečným počtem',
+    /rpc\('precteni_neprectene', \{ p_tenant: tenantId, p_limit: 50 \}\)/.test(stranka)
+    && !/from\('faktury_precteni_polozky'\)/.test(stranka)
+    && /Nepřečteno \(\{neprectenoPocet\}\)/.test(stranka) && /const neprectenoPocet = Number\(neprectene\?\.pocet\)/.test(stranka)
+    && /Ukazuje se posledních \$\{neprecteno\.length\}/.test(stranka) && /n\.duvod \?/.test(stranka))
   ok('stránka: blokované jsou i už schválené či zaplacené', /s platbou, možnou duplicitou nebo už schválené či zaplacené \{prehled\.blokovane\}/.test(stranka))
 
   const sql = zdroj('supabase/migrations/20261126100000_precteni_znovu.sql')
@@ -699,7 +732,7 @@ console.log('\n7. AI přes falešný fetch: co odchází, nastavení jako příj
   ok(`schéma má rozpis DPH, celkem s DPH a částku k úhradě (${klice.length} klíčů)`,
     ['rozpis_dph', 'celkem_s_dph', 'castka_k_uhrade', 'platce_dph'].every((k) => klice.includes(k)))
   ok(`výsledek: přečteno, tokeny z usage (${r.stav}, ${r.tokenyVstup}/${r.tokenyVystup})`,
-    r.stav === 'ok' && r.tokenyVstup === 6000 && r.tokenyVystup === 3000 && r.verze === 'faktura-znovu-v2')
+    r.stav === 'ok' && r.tokenyVstup === 6000 && r.tokenyVystup === 3000 && r.verze === 'faktura-znovu-v3')
   if (r.stav === 'ok') {
     const k = await zkontrolovatPrecteni(r.precteni, kontext())
     ok(`přečteno → kontrola → návrh (${k.stav}, ${k.hodnoty.castka_haleru})`, k.stav === 'navrh' && k.hodnoty.castka_haleru === 1210000)
@@ -710,6 +743,19 @@ console.log('\n7. AI přes falešný fetch: co odchází, nastavení jako příj
   ok('zadání: údaj, který na dokladu není, je null BEZ důvodu a kontrolu nežádá (otázky 240, 254)',
     /VŮBEC NENÍ/.test(zadani) && /null BEZ důvodu/.test(zadani) && /prostě není, kontrolu nežádá/.test(zadani)
     && !/když je některý údaj null/.test(zadani))
+  ok('zadání: číslo dokladu, dodavatel a částka na faktuře být musí — chybí-li, kontrola s důvodem; nic neslibuje, že údaj doplní člověk (otázky 258, 259)',
+    /CO NA FAKTUŘE BÝT MUSÍ: číslo dokladu \(`cislo_dokladu`\),\ndodavatel \(`dodavatel_nazev`\) a částka k úhradě \(`castka_k_uhrade`\)/.test(zadani)
+    && /`vyzaduje_kontrolu` true a do `duvody_kontroly` napiš, co chybí/.test(zadani) && !/doplní člověk/.test(zadani))
+  // Model podle zadání číslo nenajde a kontrolu NEŽÁDÁ — kontrola to musí chytit sama.
+  odpovedet = zpravaModelu({ ...VYSTUP, cislo_dokladu: null, vyzaduje_kontrolu: false, duvody_kontroly: [] })
+  const bezCislaAI = await znovu.precistZnovuAI({ data: PDF, mime: 'application/pdf' })
+  if (bezCislaAI.stav === 'ok') {
+    const k = await zkontrolovatPrecteni(bezCislaAI.precteni, kontext())
+    ok(`odpověď modelu bez čísla faktury a bez žádosti o kontrolu → ke kontrole, ne návrh (${k.stav}; ${k.duvody.join(' | ')})`,
+      k.stav === 'ke_kontrole' && k.duvody.some((d) => d.includes('nenašel číslo faktury')))
+  } else {
+    ok('odpověď modelu bez čísla faktury → ke kontrole (AI nevrátila ok)', false)
+  }
   odpovedet = zpravaModelu({ ...VYSTUP, dodavatel_ico: null, odberatel_ico: null, odberatel_nazev: null, duzp: null, vyzaduje_kontrolu: true })
   const bezUdaju = await znovu.precistZnovuAI({ data: PDF, mime: 'application/pdf' })
   if (bezUdaju.stav === 'ok') {

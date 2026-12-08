@@ -17,6 +17,8 @@
 --      dvakrát; běh skončí sám;
 --   4. zápis: návrh faktury nezmění; špatný rozpis DPH, nepovolená sazba,
 --      chybějící částka nebo měna z návrhu udělají „ke kontrole";
+--      chybějící číslo faktury nebo název dodavatele taky (6h, firma C,
+--      otázka 259) a takový návrh nejde potvrdit;
 --   5. potvrzení: jen faktury.manage za firmu; stav NEJVÝŠ „Ke schválení",
 --      nikdy schválený; odmítne návrh ke kontrole, použitý, změněný stav,
 --      archiv, platbu (spárovanou), už schválený stav, duplicitu a IČO
@@ -27,7 +29,8 @@
 --   6. rozpočet, počet, ruční zastavení, chyba účtu, tři chyby po sobě,
 --      skutečná cena nad rezervací nebo na stropu, nedokončené čtení
 --      (zabrání i založení dalšího běhu), sporné IČO z normalizovaného
---      IČO (firma C);
+--      IČO (firma C); nepřečtené doklady jen ty, které jsou pořád ve
+--      frontě, se skutečným počtem (6i);
 --   7. přímý zápis: tabulky ani faktury přihlášený ani služba nepřepíše
 --      (granty — ověří CI), CHECK návrhu drží i vlastníka;
 --   8. RLS: čtenář vidí, cizí ne (ověří CI);
@@ -695,7 +698,10 @@ select pg_temp.check('potvrzení: návrh ke kontrole (z databáze i z TS) neproj
   :'p_kk_db' like 'chyba 23514: %důvody ke kontrole%' and :'p_kk' like 'chyba 23514: %důvody ke kontrole%');
 select pg_temp.check('potvrzení: změněný stav faktury neprojde — ' || :'p_stav', :'p_stav' like 'chyba 23514: Stav faktury se od přečtení změnil%');
 select pg_temp.check('potvrzení: archivovaná faktura neprojde — ' || :'p_arch', :'p_arch' like 'chyba 23514: %není ve frontě%');
-select pg_temp.check('potvrzení: IČO dodavatele = IČO firmy neprojde — ' || :'p_ico', :'p_ico' like 'chyba 23514: IČO dodavatele (21249946) je IČO vaší firmy%');
+-- Celá hláška: radí jen to, co jde v aplikaci udělat (údaje faktury se
+-- opravit nedají — otázka 258).
+select pg_temp.check('potvrzení: IČO dodavatele = IČO firmy neprojde a hláška vede do fronty, ne k opravě faktury — ' || :'p_ico',
+  :'p_ico' = 'chyba 23514: IČO dodavatele (21249946) je IČO vaší firmy — návrh nejde potvrdit (nejspíš prohozený dodavatel a odběratel). Návrh zahoďte a fakturu vyřiďte ve frontě ručně.');
 select pg_temp.check('potvrzení: možná duplicita neprojde — ' || :'p_mozna', :'p_mozna' like 'chyba 23514: %duplicita%');
 select pg_temp.check('potvrzení: spárovaná faktura neprojde — ' || :'p_plac', :'p_plac' like 'chyba 23514: %spárovanou platbu%');
 select pg_temp.check('potvrzení: už schválená nebo zaplacená faktura (Uhrazeno, Ke kontrole úhrady) neprojde a zůstane, jak byla — '
@@ -1113,6 +1119,137 @@ select pg_temp.check('sporné IČO: faktury s „CZ12345679" a „123 45 679" po
   and (select not exists (select 1 from unnest(poznamky) p where p like '%sporné%')
      from public.faktury_navrhy_precteni where id = :'sn3'));
 
+-- 6h. Povinné údaje — druhá linie za TS (otázka 259): AI podle zadání
+-- vrátí údaj, který na dokladu nenajde, bez důvodu. Návrh bez čísla
+-- faktury nebo jen s IČO bez názvu dodavatele databáze uloží jako „ke
+-- kontrole" a potvrdit nejde; úplný návrh (kontrola, že nejde o jiný
+-- důvod) potvrdit jde.
+create or replace function pg_temp.zapis(p_beh uuid, p_faktura uuid, p_vysledek jsonb)
+returns text language plpgsql as $$
+begin
+  return 'ok:' || coalesce(public.precteni_zapsat(p_beh, p_faktura, p_vysledek)::text, '(null)');
+exception when others then
+  return 'chyba ' || sqlstate || ': ' || sqlerrm;
+end $$;
+
+-- Stav a důvody návrhu faktury (vlastník databáze); nikdy NULL.
+create or replace function pg_temp.navrh_faktury(p_faktura uuid)
+returns text language sql as $$
+  select coalesce((select string_agg(n.stav || ' / ' || array_to_string(n.duvody, ' | '), '; ')
+                     from public.faktury_navrhy_precteni n where n.faktura = p_faktura), '(žádný návrh)')
+$$;
+
+set role service_role;
+select pg_temp.faktura(:'firma_c', '', 'Nutná ruční kontrola (nepodařilo se přečíst údaje – vyplňte je ručně)',
+  p_cesta => :'firma_c' || '/' || repeat('d1', 32) || '.pdf') as p_bezcisla \gset
+select pg_temp.faktura(:'firma_c', '', 'Nutná ruční kontrola (nepodařilo se přečíst údaje – vyplňte je ručně)',
+  p_cesta => :'firma_c' || '/' || repeat('d2', 32) || '.pdf') as p_beznazvu \gset
+select pg_temp.faktura(:'firma_c', '', 'Nutná ruční kontrola (nepodařilo se přečíst údaje – vyplňte je ručně)',
+  p_cesta => :'firma_c' || '/' || repeat('d3', 32) || '.pdf') as p_uplny \gset
+reset role;
+insert into public.faktury_precteni_polozky (tenant_id, beh, faktura) values
+  (:'firma_c', :'v1', :'p_bezcisla'), (:'firma_c', :'v1', :'p_beznazvu'), (:'firma_c', :'v1', :'p_uplny');
+set role service_role;
+select pg_temp.zapis(:'v1', :'p_bezcisla', pg_temp.vysledek('navrh', 'K118C Bez čísla s.r.o.', null, null,
+  1000, 'CZK', '2026-11-05', null, '[{"sazba":0,"zaklad":1000,"dph":0}]'::jsonb)) as pz_bezcisla \gset
+select pg_temp.zapis(:'v1', :'p_beznazvu', pg_temp.vysledek('navrh', null, '22222227', 'C-BN',
+  1000, 'CZK', '2026-11-05', null, '[{"sazba":0,"zaklad":1000,"dph":0}]'::jsonb)) as pz_beznazvu \gset
+select pg_temp.zapis(:'v1', :'p_uplny', pg_temp.vysledek('navrh', 'K118C Úplný s.r.o.', null, 'C-UP',
+  1000, 'CZK', '2026-11-05', null, '[{"sazba":0,"zaklad":1000,"dph":0}]'::jsonb)) as pz_uplny \gset
+reset role;
+select coalesce((select id::text from public.faktury_navrhy_precteni where faktura = :'p_bezcisla'),
+                '00000000-0000-0000-0000-000000000000') as pn_bezcisla,
+       coalesce((select id::text from public.faktury_navrhy_precteni where faktura = :'p_uplny'),
+                '00000000-0000-0000-0000-000000000000') as pn_uplny,
+       pg_temp.f(:'p_bezcisla') as f_bezcisla_pred \gset
+set role authenticated;
+select set_config('test.user_id', :'cmaj', false);
+select pg_temp.potvrd(:'firma_c', :'pn_bezcisla') as pp_bezcisla \gset
+select pg_temp.potvrd(:'firma_c', :'pn_uplny') as pp_uplny \gset
+reset role;
+select set_config('test.user_id', '', false);
+
+select pg_temp.check('povinné údaje: návrh bez čísla faktury databáze uloží jako ke kontrole s důvodem — naměřeno: '
+    || :'pz_bezcisla' || ' — ' || pg_temp.navrh_faktury(:'p_bezcisla'),
+  :'pz_bezcisla' like 'ok:%'
+  and (select stav = 'ke_kontrole' and duvody = array['Kontrola databáze: chybí číslo faktury.']
+         from public.faktury_navrhy_precteni where faktura = :'p_bezcisla')
+  and (select stav from public.faktury_precteni_polozky where beh = :'v1' and faktura = :'p_bezcisla') = 'ke_kontrole');
+select pg_temp.check('povinné údaje: návrh jen s IČO bez názvu dodavatele databáze uloží jako ke kontrole s důvodem — naměřeno: '
+    || :'pz_beznazvu' || ' — ' || pg_temp.navrh_faktury(:'p_beznazvu'),
+  :'pz_beznazvu' like 'ok:%'
+  and (select stav = 'ke_kontrole' and duvody = array['Kontrola databáze: chybí název dodavatele.']
+         from public.faktury_navrhy_precteni where faktura = :'p_beznazvu'));
+select pg_temp.check('povinné údaje: návrh bez čísla nejde potvrdit a faktura zůstane ve frontě beze změny — ' || :'pp_bezcisla',
+  :'pp_bezcisla' like 'chyba 23514: %důvody ke kontrole%'
+  and pg_temp.f(:'p_bezcisla') = :'f_bezcisla_pred'
+  and :'f_bezcisla_pred' like 'Nutná ruční kontrola%');
+select pg_temp.check('povinné údaje: úplný návrh téže firmy majitel potvrdí do Ke schválení — ' || :'pp_uplny'
+    || ' — ' || pg_temp.navrh_faktury(:'p_uplny'),
+  :'pz_uplny' like 'ok:%' and :'pp_uplny' = 'ok:Ke schválení'
+  and (select stav = 'Ke schválení' and cislo_faktury = 'C-UP' from public.faktury where id = :'p_uplny'));
+
+-- 6i. Nepřečtené doklady (karta na obrazovce): jen faktury, které jsou
+-- pořád ve frontě. Položka zůstává navždy (otázka 243) — vyřízená faktura
+-- (archiv, Ke schválení) se ale mezi nepřečtenými ukazovat nesmí.
+set role service_role;
+select pg_temp.faktura(:'firma_c', '', 'Nutná ruční kontrola (nepodařilo se přečíst údaje – vyplňte je ručně)',
+  p_cesta => :'firma_c' || '/' || repeat('e1', 32) || '.pdf') as x_zustava \gset
+select pg_temp.faktura(:'firma_c', '', 'Nutná ruční kontrola (nepodařilo se přečíst údaje – vyplňte je ručně)',
+  p_cesta => :'firma_c' || '/' || repeat('e2', 32) || '.pdf') as x_arch \gset
+select pg_temp.faktura(:'firma_c', '', 'Nutná ruční kontrola (nepodařilo se přečíst údaje – vyplňte je ručně)',
+  p_cesta => :'firma_c' || '/' || repeat('e3', 32) || '.pdf') as x_ven \gset
+reset role;
+insert into public.faktury_precteni_polozky (tenant_id, beh, faktura) values
+  (:'firma_c', :'v1', :'x_zustava'), (:'firma_c', :'v1', :'x_arch'), (:'firma_c', :'v1', :'x_ven');
+set role service_role;
+select pg_temp.zapis(:'v1', :'x_zustava', pg_temp.vysledek_jiny('preskoceno', 'Soubor faktury v úložišti Foodtabu není.')) as xz \gset
+select pg_temp.zapis(:'v1', :'x_arch', pg_temp.vysledek_jiny('chyba', 'Model odmítl doklad zpracovat.')) as xa \gset
+select pg_temp.zapis(:'v1', :'x_ven', pg_temp.vysledek_jiny('preskoceno', 'PDF má 21 stran.')) as xv \gset
+reset role;
+
+-- Položky výsledku jako text „faktura|stav|důvod" (pro porovnání).
+create or replace function pg_temp.neprectene(p jsonb)
+returns text[] language sql as $$
+  select coalesce(array_agg((e ->> 'faktura') || '|' || (e ->> 'stav') || '|' || coalesce(e ->> 'duvod', '-')), '{}')
+    from jsonb_array_elements(coalesce(p -> 'polozky', '[]'::jsonb)) e
+$$;
+
+set role authenticated;
+select set_config('test.user_id', :'cmaj', false);
+select public.precteni_neprectene(:'firma_c', 200)::text as np_pred \gset
+-- Majitel dvě faktury vyřídí: jednu archivuje, druhou pošle Ke schválení.
+select pg_temp.zmeneno(format('update public.faktury set archivovano = true where id = %L', :'x_arch')) as u_xarch \gset
+select pg_temp.zmeneno(format($s$update public.faktury set stav = 'Ke schválení' where id = %L$s$, :'x_ven')) as u_xven \gset
+select public.precteni_neprectene(:'firma_c', 200)::text as np_po \gset
+select public.precteni_neprectene(:'firma_c', 1)::text as np_jeden \gset
+select set_config('test.user_id', :'cizi', false);
+select pg_temp.spadne_hlaskou(format('select public.precteni_neprectene(%L)', :'firma_c'), '42501', 'Vidět přijaté faktury') as np_cizi \gset
+reset role;
+select set_config('test.user_id', '', false);
+
+select pg_temp.check('příprava: tři výsledky zapsané, majitel archivoval jednu a druhou dal Ke schválení — '
+    || :'xz' || ' / ' || :'xa' || ' / ' || :'xv' || ' / ' || :'u_xarch' || ' / ' || :'u_xven',
+  :'xz' like 'ok:%' and :'xa' like 'ok:%' and :'xv' like 'ok:%' and :'u_xarch' = '1' and :'u_xven' = '1');
+select pg_temp.check('nepřečtené: před vyřízením jsou tam všechny tři se stavem a důvodem — naměřeno: '
+    || coalesce(array_to_string(pg_temp.neprectene(:'np_pred'::jsonb), ' ; '), '-'),
+  pg_temp.neprectene(:'np_pred'::jsonb) @> array[
+    :'x_zustava' || '|preskoceno|Soubor faktury v úložišti Foodtabu není.',
+    :'x_arch' || '|chyba|Model odmítl doklad zpracovat.',
+    :'x_ven' || '|preskoceno|PDF má 21 stran.']);
+select pg_temp.check('nepřečtené: archivovaná ani vyřízená faktura tam už není, ta ve frontě zůstává, počet o 2 menší — naměřeno: '
+    || coalesce(:'np_pred'::jsonb ->> 'pocet', '-') || ' → ' || coalesce(:'np_po'::jsonb ->> 'pocet', '-'),
+  pg_temp.neprectene(:'np_po'::jsonb) @> array[:'x_zustava' || '|preskoceno|Soubor faktury v úložišti Foodtabu není.']
+  and not exists (select 1 from unnest(pg_temp.neprectene(:'np_po'::jsonb)) t
+                   where t like :'x_arch' || '|%' or t like :'x_ven' || '|%')
+  and (:'np_po'::jsonb ->> 'pocet')::int = (:'np_pred'::jsonb ->> 'pocet')::int - 2);
+select pg_temp.check('nepřečtené: počet je skutečný počet, ne délka seznamu — s limitem 1 je v seznamu jedna, počet stejný — naměřeno: '
+    || coalesce(:'np_jeden'::jsonb ->> 'pocet', '-') || ' / ' || coalesce(jsonb_array_length(:'np_jeden'::jsonb -> 'polozky')::text, '-'),
+  jsonb_array_length(:'np_jeden'::jsonb -> 'polozky') = 1
+  and (:'np_jeden'::jsonb ->> 'pocet')::int = (:'np_po'::jsonb ->> 'pocet')::int
+  and (:'np_po'::jsonb ->> 'pocet')::int > 1);
+select pg_temp.check('nepřečtené: cizí majitel nepřečtené firmy C nedostane — 42501', :'np_cizi'::boolean);
+
 
 \echo ''
 \echo '== 7. Přímý zápis: tabulky a faktury nikdo nepřepíše ======================'
@@ -1146,20 +1283,33 @@ select pg_temp.check('služba návrh ani strop běhu přímo nezapíše — 4250
 select pg_temp.check('po pokusech: q4 beze změny ve frontě',
   pg_temp.f(:'q4') = 'Nutná ruční kontrola (chybí soubor)|false||-|-|0||-|-');
 
--- CHECK návrhu drží i vlastníka databáze (třetí linie).
+-- CHECK návrhu drží i vlastníka databáze (třetí linie). Každý odmítnutý
+-- návrh se od úplného (ten projde — kontrola níž) liší jen jedním údajem,
+-- takže každý spadne právě na tom, co hlídá.
 select pg_temp.check('CHECK: návrh k potvrzení se špatným rozpisem, sazbou 15 %, s důvodem nebo bez měny neprojde ani vlastníkovi — 23514',
-  pg_temp.spadne_hlaskou(format($s$insert into public.faktury_navrhy_precteni (tenant_id, faktura, stav, faktura_otisk, castka_haleru, mena, dodavatel, rozpis_dph)
-                                  values (%L, %L, 'navrh', 'x', 1000, 'CZK', 'X', '[{"sazba":0,"zaklad":800,"dph":0}]')$s$, :'firma', :'q4'),
+  pg_temp.spadne_hlaskou(format($s$insert into public.faktury_navrhy_precteni (tenant_id, faktura, stav, faktura_otisk, castka_haleru, mena, dodavatel, cislo_faktury, rozpis_dph)
+                                  values (%L, %L, 'navrh', 'x', 1000, 'CZK', 'X', 'X-1', '[{"sazba":0,"zaklad":800,"dph":0}]')$s$, :'firma', :'q4'),
                          '23514', 'faktury_navrhy_precteni_navrh_sedi')
-  and pg_temp.spadne_hlaskou(format($s$insert into public.faktury_navrhy_precteni (tenant_id, faktura, stav, faktura_otisk, castka_haleru, mena, dodavatel, rozpis_dph)
-                                  values (%L, %L, 'navrh', 'x', 11500, 'CZK', 'X', '[{"sazba":15,"zaklad":10000,"dph":1500}]')$s$, :'firma', :'q4'),
+  and pg_temp.spadne_hlaskou(format($s$insert into public.faktury_navrhy_precteni (tenant_id, faktura, stav, faktura_otisk, castka_haleru, mena, dodavatel, cislo_faktury, rozpis_dph)
+                                  values (%L, %L, 'navrh', 'x', 11500, 'CZK', 'X', 'X-1', '[{"sazba":15,"zaklad":10000,"dph":1500}]')$s$, :'firma', :'q4'),
                          '23514', 'faktury_navrhy_precteni_navrh_sedi')
-  and pg_temp.spadne_hlaskou(format($s$insert into public.faktury_navrhy_precteni (tenant_id, faktura, stav, faktura_otisk, castka_haleru, mena, dodavatel, rozpis_dph, duvody)
-                                  values (%L, %L, 'navrh', 'x', 1000, 'CZK', 'X', '[{"sazba":0,"zaklad":1000,"dph":0}]', '{"důvod"}')$s$, :'firma', :'q4'),
+  and pg_temp.spadne_hlaskou(format($s$insert into public.faktury_navrhy_precteni (tenant_id, faktura, stav, faktura_otisk, castka_haleru, mena, dodavatel, cislo_faktury, rozpis_dph, duvody)
+                                  values (%L, %L, 'navrh', 'x', 1000, 'CZK', 'X', 'X-1', '[{"sazba":0,"zaklad":1000,"dph":0}]', '{"důvod"}')$s$, :'firma', :'q4'),
                          '23514', 'faktury_navrhy_precteni_navrh_sedi')
-  and pg_temp.spadne_hlaskou(format($s$insert into public.faktury_navrhy_precteni (tenant_id, faktura, stav, faktura_otisk, castka_haleru, mena, dodavatel, rozpis_dph)
-                                  values (%L, %L, 'navrh', 'x', 1000, null, 'X', '[{"sazba":0,"zaklad":1000,"dph":0}]')$s$, :'firma', :'q4'),
+  and pg_temp.spadne_hlaskou(format($s$insert into public.faktury_navrhy_precteni (tenant_id, faktura, stav, faktura_otisk, castka_haleru, mena, dodavatel, cislo_faktury, rozpis_dph)
+                                  values (%L, %L, 'navrh', 'x', 1000, null, 'X', 'X-1', '[{"sazba":0,"zaklad":1000,"dph":0}]')$s$, :'firma', :'q4'),
                          '23514', 'faktury_navrhy_precteni_navrh_sedi'));
+select pg_temp.check('CHECK: návrh k potvrzení bez čísla faktury nebo jen s IČO bez názvu dodavatele neprojde ani vlastníkovi — 23514',
+  pg_temp.spadne_hlaskou(format($s$insert into public.faktury_navrhy_precteni (tenant_id, faktura, stav, faktura_otisk, castka_haleru, mena, dodavatel, cislo_faktury, rozpis_dph)
+                                  values (%L, %L, 'navrh', 'x', 1000, 'CZK', 'X', ' ', '[{"sazba":0,"zaklad":1000,"dph":0}]')$s$, :'firma', :'q4'),
+                         '23514', 'faktury_navrhy_precteni_navrh_sedi')
+  and pg_temp.spadne_hlaskou(format($s$insert into public.faktury_navrhy_precteni (tenant_id, faktura, stav, faktura_otisk, castka_haleru, mena, dodavatel, dodavatel_ico, cislo_faktury, rozpis_dph)
+                                  values (%L, %L, 'navrh', 'x', 1000, 'CZK', null, '12345679', 'X-1', '[{"sazba":0,"zaklad":1000,"dph":0}]')$s$, :'firma', :'q4'),
+                         '23514', 'faktury_navrhy_precteni_navrh_sedi'));
+select pg_temp.check('CHECK: úplný návrh k potvrzení vlastník vloží — 1 řádek',
+  pg_temp.zmeneno(format($s$insert into public.faktury_navrhy_precteni (tenant_id, faktura, stav, faktura_otisk, castka_haleru, mena, dodavatel, cislo_faktury, rozpis_dph)
+                            values (%L, %L, 'navrh', 'x', 1000, 'CZK', 'X', 'X-1', '[{"sazba":0,"zaklad":1000,"dph":0}]')$s$, :'firma', :'q4')) = 1);
+delete from public.faktury_navrhy_precteni where tenant_id = :'firma' and faktura = :'q4';
 select pg_temp.check('CHECK: návrh „ke kontrole" se špatným rozpisem projde (zůstává ve frontě) — 1 řádek',
   pg_temp.zmeneno(format($s$insert into public.faktury_navrhy_precteni (tenant_id, faktura, stav, faktura_otisk, castka_haleru, mena, dodavatel, rozpis_dph)
                             values (%L, %L, 'ke_kontrole', 'x', 1000, 'CZK', 'X', '[{"sazba":15,"zaklad":800,"dph":0}]')$s$, :'firma', :'q4')) = 1);
@@ -1244,6 +1394,12 @@ select pg_temp.check('katalog: funkce dávky jen pro službu, potvrzení a zalo�
   and not has_function_privilege('anon', 'public.potvrdit_navrh_precteni(uuid, uuid)', 'execute')
   and not has_function_privilege('anon', 'public.precteni_prehled(uuid)', 'execute')
   and not has_function_privilege('authenticated', 'app.faktura_najit_original(uuid, uuid, text, text, text, integer, text, date, uuid, text, text)', 'execute'));
+select pg_temp.check('katalog: nepřečtené doklady volá jen přihlášený, anon nic; vnitřní funkce s právy vlastníka, obálka s právy volajícího',
+  has_function_privilege('authenticated', 'public.precteni_neprectene(uuid, integer)', 'execute')
+  and not has_function_privilege('anon', 'public.precteni_neprectene(uuid, integer)', 'execute')
+  and not has_function_privilege('anon', 'app.precteni_neprectene(uuid, integer)', 'execute')
+  and (select p.prosecdef from pg_proc p where p.oid = 'app.precteni_neprectene(uuid, integer)'::regprocedure)
+  and not (select p.prosecdef from pg_proc p where p.oid = 'public.precteni_neprectene(uuid, integer)'::regprocedure));
 select pg_temp.check('katalog: tabulky — přihlášený a služba jen čtou, anon nic',
   has_table_privilege('authenticated', 'public.faktury_navrhy_precteni', 'select')
   and not has_table_privilege('authenticated', 'public.faktury_navrhy_precteni', 'insert')

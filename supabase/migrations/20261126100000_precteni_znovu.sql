@@ -330,13 +330,16 @@ create table public.faktury_navrhy_precteni (
     and cardinality(duvody) <= 30 and cardinality(poznamky) <= 30),
   constraint faktury_navrhy_precteni_castka check (castka_haleru is null or castka_haleru between -2147483648 and 2147483647),
   -- Návrh k potvrzení (stav 'navrh') má vždy kladnou částku, měnu,
-  -- dodavatele, žádný důvod ke kontrole a rozpis DPH, který sedí. Třetí
-  -- linie za kontrolou v TS a za app.precteni_zapsat_vysledek.
+  -- název dodavatele, číslo faktury, žádný důvod ke kontrole a rozpis DPH,
+  -- který sedí. Třetí linie za kontrolou v TS a za public.precteni_zapsat.
+  -- Bez čísla by potvrzená faktura prošla mimo pravidlo duplicit kroku 7
+  -- (podle údajů hledá jen s číslem). ROZHODNOUT: (otázka 259)
   constraint faktury_navrhy_precteni_navrh_sedi check (
     stav <> 'navrh'
     or (castka_haleru between 1 and 2147483647
         and mena is not null
-        and (nullif(btrim(coalesce(dodavatel, '')), '') is not null or dodavatel_ico is not null)
+        and nullif(btrim(coalesce(dodavatel, '')), '') is not null
+        and nullif(btrim(coalesce(cislo_faktury, '')), '') is not null
         and cardinality(duvody) = 0
         and app.precteni_rozpis_sedi(rozpis_dph, castka_haleru)))
 );
@@ -568,6 +571,55 @@ as $$ select app.precteni_prehled(p_tenant) $$;
 
 revoke all on function public.precteni_prehled(uuid) from public, anon, authenticated, service_role;
 grant execute on function public.precteni_prehled(uuid) to authenticated;
+
+-- Nepřečtené doklady, které jsou POŘÁD ve frontě: položka čtení skončila
+-- chybou nebo se přeskočila a faktura je dál ve frontě
+-- (app.precteni_ve_fronte — stejná definice jako všude v kroku 8).
+-- Faktura, kterou mezitím někdo vyřídil (archiv, odmítnutí, Ke schválení),
+-- tu už není, i když její položka zůstává (otázka 243). Vrací skutečný
+-- počet a nejnovější položky (nejvýš p_limit, 1–200) s id faktury
+-- a důvodem.
+create function app.precteni_neprectene(p_tenant uuid, p_limit integer default 50)
+returns jsonb
+language plpgsql stable security definer set search_path = ''
+as $$
+declare
+  v_pocet   bigint;
+  v_polozky jsonb;
+begin
+  if p_tenant is null or not coalesce(app.has_access(p_tenant, 'faktury.read', null), false) then
+    raise exception 'Nepřečtené doklady vidí ten, kdo má právo „Vidět přijaté faktury" za celou firmu.'
+      using errcode = 'insufficient_privilege';
+  end if;
+  with ve_fronte as (
+    select p.id, p.faktura, p.stav, p.duvod, p.hotovo_kdy
+      from public.faktury_precteni_polozky p
+      join public.faktury f on f.id = p.faktura and f.tenant_id = p.tenant_id
+     where p.tenant_id = p_tenant
+       and p.stav in ('chyba', 'preskoceno')
+       and app.precteni_ve_fronte(f.archivovano, f.ke_kontrole, f.stav)
+  )
+  select (select count(*) from ve_fronte),
+         coalesce((select jsonb_agg(jsonb_build_object('id', x.id, 'faktura', x.faktura, 'stav', x.stav,
+                                                        'duvod', x.duvod, 'hotovo_kdy', x.hotovo_kdy)
+                                    order by x.hotovo_kdy desc nulls last, x.id)
+                     from (select * from ve_fronte order by hotovo_kdy desc nulls last, id
+                           limit least(greatest(coalesce(p_limit, 50), 1), 200)) x), '[]'::jsonb)
+    into v_pocet, v_polozky;
+  return jsonb_build_object('pocet', v_pocet, 'polozky', v_polozky);
+end
+$$;
+
+revoke all on function app.precteni_neprectene(uuid, integer) from public, anon, authenticated, service_role;
+grant execute on function app.precteni_neprectene(uuid, integer) to authenticated;
+
+create function public.precteni_neprectene(p_tenant uuid, p_limit integer default 50)
+returns jsonb
+language sql stable security invoker set search_path = ''
+as $$ select app.precteni_neprectene(p_tenant, p_limit) $$;
+
+revoke all on function public.precteni_neprectene(uuid, integer) from public, anon, authenticated, service_role;
+grant execute on function public.precteni_neprectene(uuid, integer) to authenticated;
 
 
 -- ---------------------------------------------------------------------
@@ -876,8 +928,8 @@ grant execute on function public.precteni_rezervovat(uuid, uuid, bigint) to serv
 --                         (mohla se zaplatit).
 --   cena_mikro_usd, tokeny_vstup, tokeny_vystup, model, verze, duvod.
 -- Návrh 'navrh', který nesplní pravidla databáze (rozpis, částka, měna,
--- dodavatel, žádný důvod), se uloží jako 'ke_kontrole' s důvodem —
--- druhá linie za TS. Sporné IČO (app.dodavatel_ico_sporne — jediná
+-- název dodavatele, číslo faktury, žádný důvod), se uloží jako
+-- 'ke_kontrole' s důvodem — druhá linie za TS. Sporné IČO (app.dodavatel_ico_sporne — jediná
 -- definice, normalizované IČO i názvy) přidá databáze do poznámek sama;
 -- k ničemu automatickému se nepoužije. Tři chyby po sobě běh zastaví
 -- (ROZHODNOUT: (otázka 257)). Skutečná cena dokladu nad jeho rezervací,
@@ -903,6 +955,7 @@ declare
   v_mena      text;
   v_dodavatel text;
   v_ico       text;
+  v_cislo     text;
   v_navrh     uuid;
   v_chyby     integer;
   v_rezervace bigint;
@@ -986,6 +1039,7 @@ begin
   v_mena := nullif(upper(btrim(coalesce(v_h ->> 'mena', ''))), '');
   v_dodavatel := left(nullif(btrim(coalesce(v_h ->> 'dodavatel', '')), ''), 255);
   v_ico := left(nullif(btrim(coalesce(v_h ->> 'dodavatel_ico', '')), ''), 20);
+  v_cislo := left(nullif(btrim(coalesce(v_h ->> 'cislo_faktury', '')), ''), 64);
   if jsonb_typeof(v_rozpis) is distinct from 'array' then
     v_rozpis := '[]'::jsonb;
   end if;
@@ -1008,8 +1062,12 @@ begin
     if v_mena is null then
       v_duvody := v_duvody || 'Kontrola databáze: chybí měna.'::text;
     end if;
-    if v_dodavatel is null and v_ico is null then
-      v_duvody := v_duvody || 'Kontrola databáze: chybí dodavatel.'::text;
+    if v_dodavatel is null then
+      v_duvody := v_duvody || 'Kontrola databáze: chybí název dodavatele.'::text;
+    end if;
+    -- ROZHODNOUT: (otázka 259) bez čísla nejde ověřit duplicitu podle údajů.
+    if v_cislo is null then
+      v_duvody := v_duvody || 'Kontrola databáze: chybí číslo faktury.'::text;
     end if;
     if not app.precteni_rozpis_sedi(v_rozpis, v_castka) then
       v_duvody := v_duvody || 'Kontrola databáze: rozpis DPH nesedí s částkou nebo má nepovolenou sazbu.'::text;
@@ -1041,7 +1099,7 @@ begin
     v_dodavatel, v_ico,
     left(nullif(btrim(coalesce(v_h ->> 'odberatel', '')), ''), 255),
     left(nullif(btrim(coalesce(v_h ->> 'odberatel_ico', '')), ''), 20),
-    left(nullif(btrim(coalesce(v_h ->> 'cislo_faktury', '')), ''), 64),
+    v_cislo,
     left(nullif(btrim(coalesce(v_h ->> 'variabilni_symbol', '')), ''), 10),
     v_castka, left(v_mena, 3),
     nullif(v_h ->> 'datum_vystaveni', '')::date, nullif(v_h ->> 'duzp', '')::date, nullif(v_h ->> 'splatnost', '')::date,
@@ -1190,7 +1248,9 @@ begin
   end if;
   v_ico := app.dodavatel_normalizovat_ico(coalesce(v_n.dodavatel_ico, v_f.dodavatel_ico));
   if v_ico is not null and v_ico is not distinct from app.dodavatel_ico_firmy(p_tenant) then
-    raise exception 'IČO dodavatele (%) je IČO vaší firmy — návrh nejde potvrdit (nejspíš prohozený dodavatel a odběratel). Opravte fakturu ručně.',
+    -- Údaje faktury se v aplikaci opravit nedají (otázka 258) — hláška
+    -- vede tam, kam ostatní: zahodit návrh a vyřídit fakturu ve frontě.
+    raise exception 'IČO dodavatele (%) je IČO vaší firmy — návrh nejde potvrdit (nejspíš prohozený dodavatel a odběratel). Návrh zahoďte a fakturu vyřiďte ve frontě ručně.',
       v_ico
       using errcode = 'check_violation';
   end if;

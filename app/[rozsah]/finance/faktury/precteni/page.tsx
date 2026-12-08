@@ -105,6 +105,7 @@ type Navrh = {
 }
 
 type NeprectenaPolozka = { id: string; faktura: string; stav: 'chyba' | 'preskoceno'; duvod: string | null; hotovo_kdy: string | null }
+type Neprectene = { pocet: number; polozky: NeprectenaPolozka[] }
 
 const SLOUPCE_NAVRHU = 'id, faktura, stav, dodavatel, dodavatel_ico, odberatel, odberatel_ico, cislo_faktury, variabilni_symbol, castka_haleru, mena, datum_vystaveni, duzp, splatnost, ucet_dodavatele, rozpis_dph, duvody, poznamky'
 
@@ -260,12 +261,14 @@ export default async function FakturyPrecteni({
     // Dávka jde až po dokončeném vzorku (databáze to hlídá taky). ROZHODNOUT: (otázka 247)
     p.supabase.from('faktury_precteni_behy').select('id', { count: 'exact', head: true }).eq('tenant_id', tenantId)
       .eq('druh', 'vzorek').eq('stav', 'dokonceno'),
-    // Co se nepřečetlo — každý takový doklad zůstává ve frontě s důvodem.
-    p.supabase.from('faktury_precteni_polozky').select('id, faktura, stav, duvod, hotovo_kdy').eq('tenant_id', tenantId)
-      .in('stav', ['chyba', 'preskoceno']).order('hotovo_kdy', { ascending: false, nullsFirst: false }).limit(50),
+    // Co se nepřečetlo a faktura je POŘÁD ve frontě (vyřízené tu nejsou):
+    // skutečný počet a nejnovějších 50.
+    p.supabase.rpc('precteni_neprectene', { p_tenant: tenantId, p_limit: 50 }),
   ])
   if (neprectenoDotaz.error) console.error(neprectenoDotaz.error)
-  const neprecteno = (neprectenoDotaz.data ?? []) as unknown as NeprectenaPolozka[]
+  const neprectene = (neprectenoDotaz.data ?? null) as Neprectene | null
+  const neprecteno = neprectene && Array.isArray(neprectene.polozky) ? neprectene.polozky : []
+  const neprectenoPocet = Number(neprectene?.pocet) || 0
   if (prehledDotaz.error || behyDotaz.error || navrhyDotaz.error) {
     console.error(prehledDotaz.error ?? behyDotaz.error ?? navrhyDotaz.error)
     return <Sdeleni nadpis="Frontu se nepodařilo načíst">Zkuste to za chvíli znovu. Pokud to trvá, databáze možná ještě nemá krok 8 (migraci).</Sdeleni>
@@ -464,9 +467,10 @@ export default async function FakturyPrecteni({
 
         {neprecteno.length > 0 ? (
           <div style={{ ...karta, display: 'grid', gap: '6px' }}>
-            <h2 style={{ margin: 0, fontSize: '16px' }}>Nepřečteno ({neprecteno.length})</h2>
+            <h2 style={{ margin: 0, fontSize: '16px' }}>Nepřečteno ({neprectenoPocet})</h2>
             <p style={{ margin: 0, fontSize: '13px', color: 'var(--muted)' }}>
-              Tyhle faktury zůstaly ve frontě tak, jak byly; automaticky se znovu nečtou. Zkontrolujte je ručně.
+              Tyhle faktury jsou pořád ve frontě tak, jak byly; automaticky se znovu nečtou. Zkontrolujte je ručně.
+              {neprectenoPocet > neprecteno.length ? ` Ukazuje se posledních ${neprecteno.length}.` : ''}
             </p>
             <ul style={{ margin: 0, paddingLeft: '18px', fontSize: '13px', display: 'grid', gap: '4px' }}>
               {neprecteno.map((n) => {
