@@ -9,10 +9,12 @@ import { hlaskaBrany } from '@/lib/faktury-brana'
 import { naFaktury, odkazNaPrilohu, SLOUPCE_FAKTURY, type RadekFaktury } from '@/lib/faktury-sloupce'
 import { barvaDodavatele, inicialyDodavatele } from '@/lib/faktury-color'
 import { formatCastku, formatDatum } from '@/lib/faktury-format'
-import { STAV_CASTECNE, STAV_ODMITNUTO, STAV_UHRAZENO } from '@/lib/faktury-types'
+import { bezDuplicit, STAV_CASTECNE, STAV_ODMITNUTO, STAV_UHRAZENO, stavDuplicity } from '@/lib/faktury-types'
 import { menaNeboCzk, smiOznacitUhrazenou, STAVY_PRO_RUCNI_UHRAZENI, zbyvaZaplatit } from '@/lib/finance-parovani'
-import { pouzitFiltry, type FakturyFiltry } from '@/lib/faktury-filtry'
+import { dodavatelIdZAdresy, pouzitFiltry, type FakturyFiltry } from '@/lib/faktury-filtry'
 import { PROC_NESMI_OBNOVIT, PROC_NESMI_RUCNE, smiSchvalit, smiSchvalitVice, STAVY_SCHVALENE } from '@/lib/schvalovani'
+import { dodavateleRegistru, odkazyDoRegistru } from '@/lib/dodavatel-registr-db'
+import { doplnitRozhodnuti, rozhodnutiDuplicit } from '@/lib/faktury-duplicity-db'
 import Sdeleni from '@/app/sdeleni'
 import Ikona from '../../../ikona'
 import Nadpis from '../../../nadpis'
@@ -86,7 +88,7 @@ export default async function FakturySeznam({
   params: Promise<{ rozsah: string }>
   searchParams: Promise<{
     stav?: string; mesic?: string; kontrola?: string; archiv?: string
-    dodavatel?: string; hledat?: string; duplicity?: string; strana?: string; vyrazeno?: string; chyba?: string
+    dodavatel?: string; dodavatel_id?: string; hledat?: string; duplicity?: string; strana?: string; odmitnuto?: string; chyba?: string
   }>
 }) {
   const { rozsah } = await params
@@ -114,6 +116,8 @@ export default async function FakturySeznam({
     kontrola: sp.kontrola === '1',
     mesic: sp.mesic,
     dodavatel: sp.dodavatel,
+    // Dodavatel z registru (karty dodavatelů, krok 6) — všechny zápisy názvu.
+    dodavatelId: dodavatelIdZAdresy(sp.dodavatel_id),
     hledat: (sp.hledat ?? '').trim(),
     duplicity: sp.duplicity === '1',
   }
@@ -147,10 +151,24 @@ export default async function FakturySeznam({
   ])
 
   if (error) console.error(error)
-  const radky = naFaktury(data as unknown as RadekFaktury[] | null)
+  const nactene = naFaktury(data as unknown as RadekFaktury[] | null)
   const celkem = count ?? 0
   const celkemStran = Math.max(1, Math.ceil(celkem / NA_STRANU))
   const aktualniStrana = Math.min(pozadovanaStrana, celkemStran)
+
+  // Registr dodavatelů (krok 6) zvlášť: odkaz řádku na dodavatele z registru
+  // a jméno do nadpisu. Když se nepodaří, odkazy jsou podle textu jako dřív.
+  // Rozhodnutí o duplicitě (krok 7) taky zvlášť — „je" vs. „možná" u štítku;
+  // bez něj (migrace ještě není) jsou všechny označené „možná".
+  const [odkazyRadku, dodavatelFiltru, rozhodnutiRadku] = await Promise.all([
+    nactene.length > 0 ? odkazyDoRegistru(pristupFaktury, nactene.map((f) => f.id)) : Promise.resolve(null),
+    filtry.dodavatelId ? dodavateleRegistru(pristupFaktury, [filtry.dodavatelId]) : Promise.resolve(null),
+    nactene.length > 0 ? rozhodnutiDuplicit(pristupFaktury, nactene.map((f) => f.id)) : Promise.resolve(null),
+  ])
+  const radky = doplnitRozhodnuti(nactene, rozhodnutiRadku)
+  const jmenoDodavatele = filtry.dodavatelId
+    ? (dodavatelFiltru?.get(filtry.dodavatelId)?.nazev || 'Dodavatel z Kontaktů')
+    : filtry.dodavatel
 
   // Ruční úhrady, zbytek k zaplacení a faktury k započtení dobropisu —
   // jen pro řádky téhle stránky a jen pro správce (formuláře v nabídce
@@ -179,11 +197,11 @@ export default async function FakturySeznam({
     // Dobropis → otevřené kladné faktury téhož dodavatele (stejné IČO nebo
     // stejné jméno) ve stejné měně. Jen nabídka: dodavatele, měnu i zbytky
     // ověří databáze znovu (zapocitat_dobropis).
-    for (const d of radky.filter((f) => f.castka_haleru < 0 && smiOznacitUhrazenou(f.status) && !f.is_archived && !f.is_duplicate)) {
+    for (const d of radky.filter((f) => f.castka_haleru < 0 && smiOznacitUhrazenou(f.status) && !f.is_archived && stavDuplicity(f) === null)) {
       const ico = (d.supplier_ico ?? '').trim()
       const jmeno = (d.supplier ?? '').trim()
-      const otevreneFaktury = () => fakturyFirmy(pristupFaktury, 'id, dodavatel, cislo_faktury, castka_haleru, mena')
-        .gt('castka_haleru', 0).in('stav', [...STAVY_PRO_RUCNI_UHRAZENI]).eq('archivovano', false).eq('duplicita', false)
+      const otevreneFaktury = () => bezDuplicit(fakturyFirmy(pristupFaktury, 'id, dodavatel, cislo_faktury, castka_haleru, mena')
+        .gt('castka_haleru', 0).in('stav', [...STAVY_PRO_RUCNI_UHRAZENI]).eq('archivovano', false))
         .neq('id', d.id).order('splatnost', { ascending: true, nullsFirst: false }).limit(30)
       const [podleIco, podleJmena] = await Promise.all([
         ico ? otevreneFaktury().eq('dodavatel_ico', ico) : Promise.resolve({ data: [] }),
@@ -223,8 +241,16 @@ export default async function FakturySeznam({
     ((mesicniData ?? []) as unknown as { duzp: string | null }[]).map((r) => r.duzp?.slice(0, 7)).filter((x): x is string => Boolean(x)),
   )).sort((a, b) => b.localeCompare(a))
 
+  // Nad frontou „Nutná ruční kontrola" karta nového přečtení (krok 8):
+  // kolik návrhů čeká na potvrzení. Bez migrace (nebo při chybě) bez počtu.
+  const navrhyPrecteni = filtry.kontrola && !filtry.archiv
+    ? await pristupFaktury.supabase.from('faktury_navrhy_precteni').select('id', { count: 'exact', head: true })
+      .eq('tenant_id', tenantId).eq('stav', 'navrh')
+    : null
+  const cekaNavrhu = navrhyPrecteni && !navrhyPrecteni.error ? (navrhyPrecteni.count ?? 0) : 0
+
   const zaklad = `/${rozsah}/finance/faktury/seznam`
-  function stavPole(prepis: Partial<Record<'stav' | 'mesic' | 'kontrola' | 'archiv' | 'dodavatel' | 'hledat' | 'duplicity', string | undefined>>) {
+  function stavPole(prepis: Partial<Record<'stav' | 'mesic' | 'kontrola' | 'archiv' | 'dodavatel' | 'dodavatel_id' | 'hledat' | 'duplicity', string | undefined>>) {
     const p = new URLSearchParams()
     const hodnoty = {
       stav: 'stav' in prepis ? prepis.stav : filtry.stav,
@@ -232,6 +258,7 @@ export default async function FakturySeznam({
       kontrola: 'kontrola' in prepis ? prepis.kontrola : (filtry.kontrola ? '1' : undefined),
       archiv: 'archiv' in prepis ? prepis.archiv : (filtry.archiv ? '1' : undefined),
       dodavatel: 'dodavatel' in prepis ? prepis.dodavatel : filtry.dodavatel,
+      dodavatel_id: 'dodavatel_id' in prepis ? prepis.dodavatel_id : filtry.dodavatelId,
       hledat: 'hledat' in prepis ? prepis.hledat : (filtry.hledat || undefined),
       duplicity: 'duplicity' in prepis ? prepis.duplicity : (filtry.duplicity ? '1' : undefined),
     }
@@ -246,30 +273,32 @@ export default async function FakturySeznam({
     return qs ? `${zaklad}?${qs}` : zaklad
   }
 
-  const nadpis = filtry.archiv ? 'Archivované faktury' : filtry.dodavatel || 'Všechny faktury'
-  const popis = filtry.dodavatel
-    ? `Faktury od dodavatele ${filtry.dodavatel}. ${celkem} ${pluralFaktur(celkem)}.`
-    : `${celkem} ${pluralFaktur(celkem)}${filtry.archiv ? '' : ' od 1. 1. 2026'}.`
+  const nadpis = filtry.archiv ? 'Archivované faktury' : jmenoDodavatele || 'Všechny faktury'
+  const popis = filtry.dodavatelId
+    ? `Faktury dodavatele ${jmenoDodavatele} z Kontaktů (všechny zápisy názvu na dokladech). ${celkem} ${pluralFaktur(celkem)}.`
+    : filtry.dodavatel
+      ? `Faktury od dodavatele ${filtry.dodavatel}. ${celkem} ${pluralFaktur(celkem)}.`
+      : `${celkem} ${pluralFaktur(celkem)}${filtry.archiv ? '' : ' od 1. 1. 2026'}.`
 
   return (
     <>
       <Nadpis oci="Faktury" popis={popis}>{nadpis}</Nadpis>
 
       <div style={{ padding: '16px', paddingBottom: '32px', display: 'grid', gap: '16px' }}>
-        {sp.vyrazeno ? (
+        {sp.odmitnuto ? (
           <p style={{ margin: 0, fontSize: '13px', color: 'var(--mosaz)' }}>
-            Zároveň vyřazeno {sp.vyrazeno} dalších faktur od stejného dodavatele.
+            Doklad je odmítnutý a v archivu. Ostatní faktury dodavatele zůstaly, jak byly.
           </p>
         ) : null}
 
         {sp.chyba ? <p role="alert" style={{ margin: 0, fontSize: '13px', color: 'var(--bad)' }}>{sp.chyba}</p> : null}
 
         <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
-          {filtry.dodavatel ? (
-            <Link href={stavPole({ dodavatel: undefined })} className="ft-tl ft-tl-male">← Všichni dodavatelé</Link>
+          {filtry.dodavatel || filtry.dodavatelId ? (
+            <Link href={stavPole({ dodavatel: undefined, dodavatel_id: undefined })} className="ft-tl ft-tl-male">← Všichni dodavatelé</Link>
           ) : null}
           <Link
-            href={stavPole({ archiv: filtry.archiv ? undefined : '1', stav: undefined, kontrola: undefined, mesic: undefined, dodavatel: undefined })}
+            href={stavPole({ archiv: filtry.archiv ? undefined : '1', stav: undefined, kontrola: undefined, mesic: undefined, dodavatel: undefined, dodavatel_id: undefined })}
             className="ft-tl ft-tl-male"
           >
             {filtry.archiv ? '← Zpět na faktury' : `Archivované (${archivovanychCelkem ?? 0})`}
@@ -290,6 +319,7 @@ export default async function FakturySeznam({
               {filtry.mesic ? <input type="hidden" name="mesic" value={filtry.mesic} /> : null}
               {filtry.kontrola ? <input type="hidden" name="kontrola" value="1" /> : null}
               {filtry.dodavatel ? <input type="hidden" name="dodavatel" value={filtry.dodavatel} /> : null}
+              {filtry.dodavatelId ? <input type="hidden" name="dodavatel_id" value={filtry.dodavatelId} /> : null}
               <input type="text" name="hledat" placeholder="Hledat…" defaultValue={filtry.hledat} style={pole} />
               <button type="submit" className="ft-tl ft-tl-male">Hledat</button>
             </form>
@@ -303,6 +333,16 @@ export default async function FakturySeznam({
             {mesice.map((m) => (
               <Link key={m} href={stavPole({ mesic: m })} className="ft-tl ft-tl-male" style={filtry.mesic === m ? { borderColor: 'var(--mosaz)' } : undefined}>{m}</Link>
             ))}
+          </div>
+        ) : null}
+
+        {navrhyPrecteni ? (
+          <div style={{ ...karta, display: 'flex', gap: '12px', flexWrap: 'wrap', alignItems: 'center', borderColor: 'var(--mosaz)' }}>
+            <p style={{ margin: 0, fontSize: '13.5px', flex: '1 1 260px' }}>
+              Faktury z fronty, které mají soubor ve Foodtabu, může AI přečíst znovu — výsledek je jen návrh k potvrzení.
+              {cekaNavrhu > 0 ? ` Čeká ${cekaNavrhu} ${cekaNavrhu === 1 ? 'návrh' : cekaNavrhu < 5 ? 'návrhy' : 'návrhů'}.` : ''}
+            </p>
+            <Link href={`/${rozsah}/finance/faktury/precteni`} className="ft-tl ft-tl-male">Přečíst frontu znovu →</Link>
           </div>
         ) : null}
 
@@ -331,7 +371,11 @@ export default async function FakturySeznam({
                 {radky.map((f) => (
                   <tr key={f.id} style={{ borderTop: '1px solid var(--line)' }}>
                     <td style={{ padding: '10px 12px' }}>
-                      <Link href={stavPole({ dodavatel: f.supplier || undefined })} style={{ display: 'flex', alignItems: 'center', gap: '8px', textDecoration: 'none', color: 'inherit' }}>
+                      <Link
+                        href={odkazyRadku?.get(f.id)
+                          ? stavPole({ dodavatel_id: odkazyRadku.get(f.id), dodavatel: undefined })
+                          : stavPole({ dodavatel: f.supplier || undefined, dodavatel_id: undefined })}
+                        style={{ display: 'flex', alignItems: 'center', gap: '8px', textDecoration: 'none', color: 'inherit' }}>
                         <span style={{ width: '22px', height: '22px', borderRadius: 'var(--radius-full)', background: barvaDodavatele(f.supplier), color: '#fff', fontSize: '10px', display: 'grid', placeItems: 'center', flex: 'none' }}>
                           {inicialyDodavatele(f.supplier)}
                         </span>
@@ -344,10 +388,19 @@ export default async function FakturySeznam({
                     <td style={{ padding: '10px 12px', fontFamily: 'ui-monospace, monospace' }}>{formatDatum(f.due_date)}</td>
                     <td style={{ padding: '10px 12px' }}>
                       <StavZnacka stav={f.status} />
-                      {f.is_duplicate ? (
-                        <span title="Možná duplicita (stejný dodavatel a číslo faktury)" style={{ marginLeft: '4px', fontSize: '11px', padding: '2px 6px', borderRadius: 'var(--radius-full)', background: 'var(--bad-bg)', color: 'var(--bad)' }}>
-                          Duplicitní
+                      {stavDuplicity(f) === 'je' ? (
+                        <span title="Potvrzená duplicita — nepočítá se do součtů, párování ani upomínek" style={{ marginLeft: '4px', fontSize: '11px', padding: '2px 6px', borderRadius: 'var(--radius-full)', background: 'var(--bad-bg)', color: 'var(--bad)' }}>
+                          Duplicita
                         </span>
+                      ) : stavDuplicity(f) === 'mozna' && f.is_archived ? (
+                        // Bez odkazu: Možné duplicity archivované faktury neukazují.
+                        <span title="Možná duplicita v archivu — rozhodnete o ní po Obnovit" style={{ marginLeft: '4px', fontSize: '11px', padding: '2px 6px', borderRadius: 'var(--radius-full)', background: 'var(--bad-bg)', color: 'var(--bad)' }}>
+                          Možná duplicita
+                        </span>
+                      ) : stavDuplicity(f) === 'mozna' ? (
+                        <Link href={`/${rozsah}/finance/faktury/duplicity`} title="Možná duplicita — rozhodněte v Možných duplicitách" style={{ marginLeft: '4px', fontSize: '11px', padding: '2px 6px', borderRadius: 'var(--radius-full)', background: 'var(--bad-bg)', color: 'var(--bad)', textDecoration: 'none' }}>
+                          Možná duplicita
+                        </Link>
                       ) : null}
                     </td>
                     <td style={{ padding: '10px 12px' }}>
@@ -485,14 +538,29 @@ export default async function FakturySeznam({
                                 {f.is_archived ? 'Obnovit' : 'Archivovat'}
                               </button>
                             </form>
-                            <form action={smazatFakturu}>
-                              <input type="hidden" name="rozsah" value={rozsah} />
-                              <input type="hidden" name="id" value={f.id} />
-                              <button type="submit" className="ft-kebab-polozka" style={{ border: 0, background: 'none', cursor: 'pointer', font: 'inherit', textAlign: 'left' }}>
-                                Smazat
-                              </button>
-                            </form>
-                            {!f.is_archived && f.status !== STAV_ODMITNUTO ? (
+                            {stavDuplicity(f) !== null && f.is_archived ? (
+                              // Možné duplicity ukazují jen nearchivované faktury — odkaz by
+                              // vedl na stránku, kde tahle není. Rozhoduje se až po Obnovit.
+                              // ROZHODNOUT (otázka 239): jinak ukázat v Možných duplicitách
+                              // i archivované (fakturyKDuplicitam bez filtru archivu, se štítkem).
+                              <span className="ft-kebab-polozka" style={{ color: 'var(--muted)', cursor: 'default' }}>
+                                V archivu — o duplicitě rozhodnete po Obnovit
+                              </span>
+                            ) : stavDuplicity(f) !== null ? (
+                              // Duplicita se nemaže ani neodmítá — rozhoduje se o ní (krok 7).
+                              <Link href={`/${rozsah}/finance/faktury/duplicity`} className="ft-kebab-polozka">
+                                Rozhodnout o duplicitě
+                              </Link>
+                            ) : (
+                              <form action={smazatFakturu}>
+                                <input type="hidden" name="rozsah" value={rozsah} />
+                                <input type="hidden" name="id" value={f.id} />
+                                <button type="submit" className="ft-kebab-polozka" style={{ border: 0, background: 'none', cursor: 'pointer', font: 'inherit', textAlign: 'left' }}>
+                                  Smazat
+                                </button>
+                              </form>
+                            )}
+                            {!f.is_archived && f.status !== STAV_ODMITNUTO && stavDuplicity(f) === null ? (
                               <form action={odmitnoutAZapamatovat}>
                                 <input type="hidden" name="rozsah" value={rozsah} />
                                 <input type="hidden" name="id" value={f.id} />
@@ -501,7 +569,7 @@ export default async function FakturySeznam({
                                   type="submit"
                                   className="ft-kebab-polozka"
                                   style={{ border: 0, background: 'none', cursor: 'pointer', font: 'inherit', textAlign: 'left' }}
-                                  title="Odmítnout jako „není faktura“, zapamatovat pro AI a vyřadit i ostatní od stejného dodavatele"
+                                  title="Odmítnout jen tenhle doklad jako „není faktura“ (do archivu, nic se nemaže) a zapamatovat pro AI — ostatní faktury dodavatele zůstávají"
                                 >
                                   Není faktura
                                 </button>

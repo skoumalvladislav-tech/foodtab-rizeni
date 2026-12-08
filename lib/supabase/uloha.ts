@@ -147,6 +147,18 @@ import { funkceNeexistuje } from '@/lib/supabase/dotaz'
  *     „rezervace z Choice“ sám. Vždy až po přihlášení, právu na pobočce
  *     připojení (`integrace.manage`, u „Načíst teď“ i `rezervace.manage`)
  *     a dohledání připojení uživatelským klientem; jen s id toho připojení.
+ *   * Nové přečtení faktur (Finance Fáze 0, krok 8) —
+ *     `lib/faktury-precteni-sync.ts` z akce `pokracovatVCteni`
+ *     v `app/[rozsah]/finance/faktury/precteni/akce.ts`. Až po ověření,
+ *     že přihlášený je MAJITEL firmy (`getContext`), a po načtení běhu
+ *     uživatelským klientem (RLS) s `tenant_id` firmy ze serveru; jen
+ *     s id toho běhu. Zabrání faktury (`precteni_zabrat`), rezervace
+ *     ceny (`precteni_rezervovat`), zápis výsledku (`precteni_zapsat`)
+ *     a zastavení po chybě účtu (`precteni_zastavit`) jsou v databázi
+ *     jen pro service_role schválně: „přečetla AI" a útrata se nesmí dát
+ *     zapsat z prohlížeče. Soubor faktury se stahuje jen ze složky firmy
+ *     (cestu vrací databáze z řádku faktury). Faktura se tím nemění —
+ *     vznikne jen návrh; potvrzuje ho člověk pod svým účtem.
  *
  * ---------------------------------------------------------------------
  * KDYŽ KLÍČ CHYBÍ

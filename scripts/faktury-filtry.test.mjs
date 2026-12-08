@@ -103,7 +103,11 @@ console.log('\npouzitFiltry — dodavatel, hledat, duplicity')
 {
   const { proxy, volani } = faloveVolani()
   pouzitFiltry(proxy, { ...zakladniFiltry, duplicity: true })
-  ma('eq(duplicita, true)', volani.find((v) => v[0] === 'eq' && v[1] === 'duplicita'), ['eq', 'duplicita', true])
+  // Od kroku 7 (Finance Fáze 0) i stará předpona „Duplicitní…" — jedna
+  // definice FILTR_DUPLICITY z lib/faktury-types.ts, ne jen příznak.
+  ma('or(duplicita.is.true, stav.ilike."Duplicitní%")', volani.find((v) => v[0] === 'or' && /duplicita/.test(v[1])),
+    ['or', 'duplicita.is.true,stav.ilike."Duplicitní%"'])
+  ma('žádné eq(duplicita, true) navíc (jen příznak by předponu vynechal)', volani.find((v) => v[0] === 'eq' && v[1] === 'duplicita'), undefined)
 }
 
 // Sloupce, na které filtry sahají, musí v public.faktury EXISTOVAT.

@@ -220,7 +220,12 @@ for (const soubor of souboryAppky('app')) {
 const vlozeni = zapisy.filter((z) => z.druh !== 'update')
 ok('žádná stránka ani akce nevkládá fakturu napřímo — založení jen přes rpc zalozit_fakturu',
   vlozeni.length === 0, vlozeni.map((z) => z.soubor).join(', '))
-const stavy = zapisy.flatMap((z) => [...z.telo.matchAll(/\bstav:\s*('([^']*)'|[A-Za-z_]+)/g)].map((s) => ({ soubor: z.soubor, hodnota: s[2] ?? s[1] })))
+// Stav zapsaný konstantou (stav: STAV_ODMITNUTO, krok 7) se přeloží na hodnotu
+// z lib/faktury-types.ts; neznámé jméno zůstane jménem a kontrolu shodí.
+const KONSTANTY_STAVU = new Map([...cist('lib/faktury-types.ts')
+  .matchAll(/^export const (STAV_[A-Z_]+) = '([^']*)'/gm)].map((m) => [m[1], m[2]]))
+const stavy = zapisy.flatMap((z) => [...z.telo.matchAll(/\bstav:\s*('([^']*)'|[A-Za-z_]+)/g)]
+  .map((s) => ({ soubor: z.soubor, hodnota: s[2] ?? KONSTANTY_STAVU.get(s[1]) ?? s[1] })))
 const povolene = new Set(['Upomínka - zkontrolovat', 'Odmítnuto'])
 const spatne = stavy.filter((s) => !povolene.has(s.hodnota))
 ok('přímé změny stavu faktury jen na upomínku nebo odmítnuto — nic ze schválených stavů',
