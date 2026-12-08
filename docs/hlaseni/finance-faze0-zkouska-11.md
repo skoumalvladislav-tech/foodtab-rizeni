@@ -185,12 +185,12 @@ přišly by o nastavení pásma).
 | Dotaz | PŘED = PO? | Smí se lišit |
 |---|---|---|
 | 3.1 faktury po stavu a měně | **stejně**, řádek po řádku | nic |
-| 3.2 otisk faktur | **stejně** (počet i md5), `chybi_sloupcu` = 0 | jen `navic`: PO tam jsou sloupce, které Fáze 0 přidala (krok 2: `stav_pred_uhradou`; sloupce kroků 4–8 doplnit sem po jejich sloučení). Jiný rozdíl = ztráta nebo změna faktury, zkouška NEPROŠLA |
+| 3.2 otisk faktur | **stejně** (počet i md5), `chybi_sloupcu` = 0 | jen `navic`: PO tam jsou sloupce, které Fáze 0 přidala — krok 2: `stav_pred_uhradou`; krok 5: `kategorie`, `kategorie_navrh`; krok 6: `dodavatel_id`, `dodavatel_slouceni`; krok 7: `duplicita_rozhodnuti`, `duplicita_original`, `duplicita_shoda`, `duplicita_vysvetleni`, `duplicita_rozhodl`, `duplicita_rozhodnuto_kdy` (doplněno po sloučení 8. 12.; kroky 4, 8 a 9 do `faktury` sloupce nepřidávají). Jiný rozdíl = ztráta nebo změna faktury, zkouška NEPROŠLA |
 | 3.3 párování po stavu a způsobu | **stejně** | nic |
 | 3.4 otisk párování | **stejně**, `chybi_sloupcu` = 0 | jen `navic` (krok 2: `duvod`) |
 | 3.5 pohyby po zdroji | **stejně** (zdroj už sjednocený v dotazu) | nic |
 | 3.6 otisk pohybů | **stejně**, `chybi_sloupcu` = 0 | jen `navic` (krok 1: `otisk`, `protiucet`) |
-| 3.7 kontakty a účty | **stejně**, `chybi_sloupcu` = 0 | jen `navic` (sloupce kroků 4–8, pokud nějaké přidají — doplnit po sloučení) |
+| 3.7 kontakty a účty | **stejně**, `chybi_sloupcu` = 0 | nic: kroky 4–9 do `kontakty` ani `platebni_ucty` sloupce nepřidávají (ověřeno po sloučení 8. 12.). Krok 6 přidává jen jedinečný index `kontakty_dodavatel_ico` a omezení `kontakty_firma_id`; když index na kopii spadne na duplicitním IČO, je to otázka 200, ne rozdíl dat |
 | 3.8 (jen PO) | všechno **0** | — |
 
 **PŘED** musí být u všech otisků `chybi_sloupcu` = 0 a `navic` prázdné.
