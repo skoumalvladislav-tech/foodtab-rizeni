@@ -66,6 +66,11 @@ export const PERMISSIONS = [
   // kdo přijde a kolik jich bude, ne jeho číslo.
   'rezervace.read',
   'rezervace.manage',
+  // Úkoly „změnit rezervaci v Choice“ (30. 11. 2026, migrace
+  // 20261202100000). Choice změnu přes rozhraní neumí, udělá ji
+  // obsluha na tabletu — dostane je ten, kdo má tohle právo a je
+  // zrovna v práci. Vidí u toho jméno hosta, čas a nový kontakt.
+  'rezervace.zmeny_zdroje',
   'ai.use',
   'motivation.read',
   'motivation.manage',
@@ -115,7 +120,7 @@ export const PERMISSIONS = [
   'jine_platby.faktura',
   'jine_platby.oprava',
   // Schvalovat nákupy a platby (Finance Fáze 0, krok 4, migrace
-  // 20261122100000). Samostatné, ne součást finance.manage: spárovat,
+  // 20261210130000). Samostatné, ne součást finance.manage: spárovat,
   // zaplatit nebo schválit fakturu = pustit peníze z firmy. Rozhoduje jen
   // `app.smi_schvalit` (majitel vždy, jinak právo + volitelný limit
   // v haléřích a pobočky). Bez zpětného dosazení — po nasazení ho má jen

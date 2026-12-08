@@ -126,7 +126,8 @@ export default function PrehledDochazky({
           </div>
         }
       >
-        Docházka
+        {/* Od 29. 11. 2026 je přehled v Zaměstnanci → Docházka (docs/dochazka-menu-navrh.md). */}
+        Zaměstnanci
       </Nadpis>
 
       {zalozky}

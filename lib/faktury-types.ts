@@ -37,7 +37,7 @@ export type Faktura = {
   is_duplicate: boolean
   /**
    * Rozhodnutí o duplicitě (krok 7) — NENÍ v SLOUPCE_FAKTURY (sloupec
-   * přibyl migrací 20261125100000); doplní ho lib/faktury-duplicity-db.ts
+   * přibyl migrací 20261210160000); doplní ho lib/faktury-duplicity-db.ts
    * tam, kde je třeba odlišit „je" od „možná".
    */
   duplicita_rozhodnuti?: RozhodnutiDuplicity | null
@@ -86,7 +86,7 @@ export const STAV_ODMITNUTO = 'Odmítnuto'
  *   null     není — i když má příznak nebo předponu, rozhodnutí „Není
  *            duplicita" vyhrává.
  * TATÁŽ definice jako app.faktura_duplicita v databázi (migrace
- * 20261125100000); shodu hlídá test nad příklady PRIKLADY_DUPLICITY ze
+ * 20261210160000); shodu hlídá test nad příklady PRIKLADY_DUPLICITY ze
  * scénáře krok117.
  *
  * Databáze drží rozhodnutí v souladu se starými sloupci (CHECK

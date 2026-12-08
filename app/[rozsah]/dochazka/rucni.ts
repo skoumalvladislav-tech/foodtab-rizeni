@@ -21,7 +21,16 @@ import { getServerSupabase } from '@/lib/supabase/server'
  * se to neposílá vůbec.
  */
 export async function zapsatRucne(formData: FormData): Promise<void> {
-  const rozsah = String(formData.get('rozsah') ?? '')
+  /*
+    Rozsah z formuláře jde do adresy přesměrování. Dřív než se ověří
+    (zkusPristup níž), se pouští jen tvar slugu: `rozsah="/evil.cz"` by
+    z `/${rozsah}/dochazka` udělal `//evil.cz/dochazka`, tedy jiný web.
+  */
+  const zRozsahu = String(formData.get('rozsah') ?? '')
+  const rozsah = /^[a-z0-9-]+$/.test(zRozsahu) ? zRozsahu : 'firma'
+  // Ruční zápis je od 29. 11. 2026 v Zaměstnanci → Docházka
+  // (docs/dochazka-menu-navrh.md); `/dochazka` je Moje docházka.
+  const zpet = `/${rozsah}/dochazka/lide`
   const zamestnanec = String(formData.get('zamestnanec') ?? '')
   const pobocka = String(formData.get('pobocka') ?? '')
   const druh = String(formData.get('druh') ?? '')
@@ -29,10 +38,10 @@ export async function zapsatRucne(formData: FormData): Promise<void> {
   const duvod = String(formData.get('duvod') ?? '').trim()
 
   if (!zamestnanec || !pobocka || !druh || !kdy) {
-    redirect(`/${rozsah}/dochazka?chyba=neuplne`)
+    redirect(`${zpet}?chyba=neuplne`)
   }
   if (duvod.length < 3) {
-    redirect(`/${rozsah}/dochazka?chyba=duvod`)
+    redirect(`${zpet}?chyba=duvod`)
   }
 
   const tenantId = await getCurrentTenantId()
@@ -66,10 +75,11 @@ export async function zapsatRucne(formData: FormData): Promise<void> {
 
   if (error) {
     redirect(
-      `/${rozsah}/dochazka?chyba=zapis&text=${encodeURIComponent(error.message)}`,
+      `${zpet}?chyba=zapis&text=${encodeURIComponent(error.message)}`,
     )
   }
 
+  revalidatePath(zpet)
   revalidatePath(`/${rozsah}/dochazka`)
-  redirect(`/${rozsah}/dochazka?zapsano=1`)
+  redirect(`${zpet}?zapsano=1`)
 }

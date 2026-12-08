@@ -1,6 +1,6 @@
 -- Scénář pro krok 117 — Finance Fáze 0, krok 7: duplicity faktur.
 --
--- Migrace: 20261125100000_duplicity_rozhodnuti.sql.
+-- Migrace: 20261210160000_duplicity_rozhodnuti.sql.
 -- Zadání: docs/finance-faze0-zadani.md, oddíl 3, Krok 7 (zkouška 8).
 --
 -- Pokrývá:

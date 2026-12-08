@@ -11,6 +11,11 @@ a kontakt patří Choice — změna v Choice se do Foodtabu propíše při
 dalším načtení. Zrušená rezervace ve Foodtabu zůstane jako „zrušená“,
 i s vašimi poznámkami.
 
+Když se má v Choice něco změnit (jiný čas, víc lidí, nový telefon,
+zrušit), pošle to Foodtab **obsluze, která je zrovna v práci**, a ta
+to udělá na tabletu — viz [Když se má změnit rezervace v
+Choice](#když-se-má-změnit-rezervace-v-choice).
+
 ## Co je potřeba jednou nastavit (tři kroky)
 
 ### 1. Klíče aplikace Foodtab do Vercelu
@@ -181,6 +186,50 @@ poznámky (hosta, restaurace, důvod zrušení), záloha (jen stav),
   Každé načtení si ale uloží až 5 ukázek (délka a číslo rezervace).
   Podle čísla se v Choice dohledá, kolik to bylo hodin, a jednotka se
   pozná jistě (otázka 88).
+
+## Když se má změnit rezervace v Choice
+
+Choice změnu rezervace přes své rozhraní **neumí** — Foodtab v něm smí
+jen potvrdit a zrušit. Změnu proto udělá člověk na tabletu Choice
+a Foodtab mu řekne, co přesně.
+
+**Jak to jde:**
+
+1. V detailu rezervace z Choice rozbalíte **„Změnit v Choice“**,
+   vyplníte, co má být jinak (datum, čas, počet osob, jméno, telefon,
+   e-mail, nebo „zrušit“), případně vzkaz, a dáte **Poslat obsluze**.
+   Údaje rezervace ve Foodtabu se tím **nezmění** — změní se, až je
+   Foodtab načte z Choice.
+2. Upozornění dostane každý, kdo má zaškrtnuté **„Dostávat úkoly
+   změnit rezervaci v Choice“** a je na té pobočce **píchnutý**
+   (otevřený příchod). Když nikdo v práci není, přijde upozornění
+   prvnímu, kdo si píchne příchod.
+3. Klepnutí na upozornění (ve zvonečku i na telefonu) otevře stránku,
+   kde je **č. rezervace v Choice, jméno, kdy, kolik** a tabulka
+   „v Choice teď → změnit na“. Obsluha to na tabletu přepíše.
+4. Úkol se uzavře **sám**, jakmile Foodtab v Choice uvidí, že to sedí
+   (nejpozději do čtvrt hodiny), nebo hned tlačítkem **„Hotovo
+   v Choice“**. Do té doby upozornění ve zvonečku visí jako nepřečtené.
+
+**Co je dobré vědět:**
+
+- **Nastavit jednou:** v Nastavení → Zařazení zaškrtnout u obsluhy
+  „Dostávat úkoly změnit rezervaci v Choice“. Bez toho nedostane úkol
+  nikdo.
+- Kdo to právo má, **vidí jméno hosta, čas a nový telefon či e-mail**,
+  když se mění — jinak by změnu na tabletu neudělal. Telefon ani jméno
+  ale nikdy nejdou do push oznámení na zamčené obrazovce, tam je jen
+  číslo rezervace, den, čas, počet a pobočka.
+- **Push** těm, kdo už jsou v práci, odejde hned. Kdo si píchne až
+  potom, má úkol ve zvonečku hned, push mu ale může přijít až do 15
+  minut (odesílá ho pravidelná úloha).
+- Když se změna pošle znovu jinak, nahradí tu předchozí. Odvolat ji
+  smí, kdo rezervace zapisuje.
+- Když host mezitím zruší rezervaci přímo v Choice, úkol se sám
+  uzavře jako „neplatí“.
+- Úkol k rezervaci, jejíž den už proběhl, se nikomu nepošle; ten, který
+  už odešel, ale zůstane otevřený, dokud ho někdo nepotvrdí nebo
+  neodvolá.
 
 ## Proč to chvíli trvá
 
@@ -418,3 +467,45 @@ Se čtyřmi pobočkami se tedy každá načte zhruba každou půlhodinu.
   odkazem z Choice a `digit` se předá, jak přišel), jestli limit
   1 dotaz / 5 s platí na token, nebo na aplikaci (fronta je proto
   společná).
+- **Změna v Choice rukama obsluhy** (30. 11. 2026, migrace
+  `20261202100000_rezervace_zmeny_zdroje.sql`, scénář `krok140`).
+  Choice Open API změnu rezervace nemá (jen potvrdit a zrušit), proto
+  tabulka `rezervace_zmeny_zdroje`: jedna čekající změna na rezervaci
+  (`zmeny` jsonb, `puvodni`, `stav` ceka/hotovo/zruseno, `vyrizeno_jak`,
+  `doruceno_komu`). Bez politiky RLS a s `revoke all` — klient na ni
+  sahá jen přes funkce:
+  - `rezervace_pozadat_o_zmenu_zdroje(tenant, rezervace, udaje)` —
+    `rezervace.manage`, jen `zdroj='externi'`, nezrušená, neproběhlá;
+    počítá rozdíl proti tomu, co je v Choice teď. Prázdný rozdíl
+    čekající změnu stáhne, stejný ji nechá, jiný ji nahradí.
+  - `rezervace_zmena_zdroje(tenant, zmena[, rezervace])` — čtení pro
+    obrazovku; telefon a e-mail jen s `manage` nebo `zmeny_zdroje`.
+  - `rezervace_zmena_hotovo` (`zmeny_zdroje` nebo `manage`),
+    `rezervace_zmena_odvolat` (`manage`).
+  - Komu: `app.rezervace_zmeny_prijemci` — aktivní zaměstnanec
+    s účtem, otevřený příchod na TÉ pobočce (`app.smena_ted`)
+    a právo `rezervace.zmeny_zdroje` (nové, provoz, ne citlivé;
+    zapsané i v `lib/authz.ts` a v `krok3`).
+  - Doručení: `app.rezervace_zmena_dorucit` (jediné místo pravidla
+    „den už proběhl → nic“), druh upozornění `rezervace.zmenit_ve_zdroji`,
+    priorita `important`, klíč slučování po změně. Po příchodu spoušť
+    na `attendance_events` (`kind='in'`).
+  - Samo uzavření: odložená spoušť (constraint trigger, `deferrable
+    initially deferred`) na `rezervace` při změně `importovano_kdy` —
+    zápis z Choice ukládá kontakty až po řádku rezervace, proto až na
+    konci transakce. Splněno → `hotovo/nacteno`; zrušená v Choice →
+    `zruseno/zrusena_ve_zdroji`.
+  - Aplikace: `app/[rozsah]/rezervace/zmena/[id]/page.tsx` (stránka
+    úkolu), `zmena-karta.tsx`, `zmena-formular.tsx`, akce
+    `pozadatOZmenuVeZdroji` a `uzavritZmenuVeZdroji` (vlastní vstup
+    `zkusPristupKeZmene` v `pristup.ts` — obsluha rezervace vidět
+    nemusí — a pak `smiNaPobocceZmeny` na pobočce změny). Logika
+    obrazovky `lib/rezervace-zmena-zdroje.ts`, text a odkaz upozornění
+    `lib/upozorneni-text.ts`, `lib/upozorneni-odkaz.ts`, push
+    `lib/komunikace/push-zprava.ts` (adresa stránky změny, tag po
+    změnách), `public/sw.js` (klepnutí přesměruje otevřené okno).
+  - Testy: `scripts/rezervace-zmena.test.mjs`, `scripts/upozorneni.test.mjs`
+    (oddíl Změna v Choice), `scripts/rezervace.test.mjs` (oddíl 8).
+  - Nasazení: kód dřív, `db push` potom. Kód bez migrace ukáže v detailu
+    jen to, co dřív (formulář se nenabídne, stránka změny řekne „ještě
+    není spuštěné“).

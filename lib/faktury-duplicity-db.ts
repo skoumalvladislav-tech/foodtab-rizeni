@@ -11,7 +11,7 @@ import { sloupecNeexistuje } from './supabase/dotaz.ts'
  *
  * Sloupce rozhodnutí (duplicita_rozhodnuti, duplicita_original, …) se čtou
  * ZVLÁŠŤ, ne v SLOUPCE_FAKTURY: kdyby se appka nasadila dřív než migrace
- * 20261125100000, sloupce by chyběly a spadl by každý seznam faktur.
+ * 20261210160000, sloupce by chyběly a spadl by každý seznam faktur.
  * Takhle spadne jen tenhle dotaz — chybějící sloupce znamenají „zatím
  * žádná rozhodnutí" a duplicity se ukážou podle příznaku a staré předpony
  * (jedna definice v lib/faktury-types.ts na rozhodnutí nezávisí: databáze

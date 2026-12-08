@@ -8,6 +8,7 @@ import {
   type PrehledPobocky,
 } from '@/lib/ranni-prehled'
 import { posunDatum } from '@/lib/provozni-den'
+import { naSazbyJsou } from '@/lib/sazby-mzdy'
 import { DotazSelhal, funkceNeexistuje, sloupecNeexistuje } from '@/lib/supabase/dotaz'
 import { getServerSupabase } from '@/lib/supabase/server'
 import Sdeleni from '@/app/sdeleni'
@@ -16,6 +17,7 @@ import {
   ulozitDulezitouZmenu,
   ulozitPrestavku,
   ulozitRanniEmail,
+  ulozitSazby,
   ulozitZapomenutyOdchod,
 } from './akce'
 
@@ -110,6 +112,23 @@ export default async function NastaveniFirma({
   const dulezitaHodin =
     (dulezitaData as { smeny_dulezita_hodin?: number | null } | null)?.smeny_dulezita_hodin ?? null
 
+  /*
+    Hodinové sazby v čistém / v hrubém (migrace 20261205100000). Taky
+    zvlášť: bez nasazené migrace se oddíl neukáže a stránka běží dál.
+    Jiná chyba padá — tichý výchozí „v hrubém“ by tu vypadal jako
+    uložená volba.
+  */
+  const { data: sazbyData, error: chybaSazeb } = await supabase
+    .from('tenant_settings')
+    .select('sazby_jsou')
+    .eq('tenant_id', tenantId)
+    .maybeSingle()
+  if (chybaSazeb && !sloupecNeexistuje(chybaSazeb)) {
+    throw new DotazSelhal('nastavení sazeb', chybaSazeb)
+  }
+  const maSazby = !chybaSazeb
+  const sazby = naSazbyJsou((sazbyData as { sazby_jsou?: unknown } | null)?.sazby_jsou)
+
   if (pobocky === null) {
     return (
       <>
@@ -187,7 +206,11 @@ export default async function NastaveniFirma({
 
       <div style={{ padding: '16px', paddingBottom: '32px', maxWidth: '720px' }}>
         {chyba ? <p className="hlaska-chyba">{chyba}</p> : null}
-        {ulozeno === 'email' || ulozeno === 'zapomenuty' || ulozeno === 'prestavka' || ulozeno === 'dulezita' ? (
+        {ulozeno === 'email' ||
+        ulozeno === 'zapomenuty' ||
+        ulozeno === 'prestavka' ||
+        ulozeno === 'dulezita' ||
+        ulozeno === 'sazby' ? (
           <p style={{ margin: '0 0 16px', fontSize: '14px', color: 'var(--dobre)' }}>
             Uloženo.
           </p>
@@ -434,6 +457,64 @@ export default async function NastaveniFirma({
           </button>
         </form>
 
+        {maSazby ? (
+          <>
+            <h2 style={{ ...nadpis, marginTop: '28px' }} id="sazby">
+              Hodinové sazby
+            </h2>
+            <p style={popis}>
+              Co znamená hodinová sazba u lidí. Mění to jen, jak se částky ve
+              Výdělcích a na Mém výdělku jmenují a co z nich osobní karta
+              dopočítá — <strong>samotné částky (hodiny × sazba) zůstávají
+              stejné</strong>. Náklady na lidi ve Financích s tím zatím
+              nepočítají.
+            </p>
+
+            <form action={ulozitSazby} style={karta}>
+              <input type="hidden" name="rozsah" value={rozsah} />
+              <fieldset style={{ border: 0, margin: 0, padding: 0, display: 'grid', gap: '10px' }}>
+                <legend style={{ ...poleLabel, marginBottom: '8px' }}>Sazby zadáváme</legend>
+                {(
+                  [
+                    [
+                      'cista',
+                      'V čistém (na ruku)',
+                      'Výdělky ukazují čistou mzdu. Osobní karta dopočítá hrubou a náklady firmy.',
+                    ],
+                    [
+                      'hruba',
+                      'V hrubém',
+                      'Výdělky ukazují hrubou mzdu. Osobní karta dopočítá čistou.',
+                    ],
+                  ] as const
+                ).map(([klic, nazev, popisek]) => (
+                  <label key={klic} style={volbaSazeb}>
+                    <input
+                      type="radio"
+                      name="sazby_jsou"
+                      value={klic}
+                      defaultChecked={sazby === klic}
+                      style={{ marginTop: '3px' }}
+                    />
+                    <span>
+                      <strong style={{ color: 'var(--ink)' }}>{nazev}</strong>
+                      <br />
+                      <span style={vysvetlivka}>{popisek}</span>
+                    </span>
+                  </label>
+                ))}
+              </fieldset>
+              <button
+                type="submit"
+                className="ft-tl ft-tl-hlavni ft-tl-male"
+                style={{ marginTop: '12px' }}
+              >
+                Uložit
+              </button>
+            </form>
+          </>
+        ) : null}
+
         <h2 style={{ ...nadpis, marginTop: '28px' }}>Jak to bude vypadat</h2>
         <p style={popis}>
           Náhled za včerejší provozní den. <strong>Nic neodesílá</strong> —
@@ -511,6 +592,15 @@ const vysvetlivka = {
   textTransform: 'none' as const,
   letterSpacing: 'normal',
   lineHeight: 1.45,
+} as const
+
+const volbaSazeb = {
+  display: 'flex',
+  gap: '10px',
+  alignItems: 'flex-start',
+  fontSize: '14px',
+  lineHeight: 1.45,
+  cursor: 'pointer',
 } as const
 
 const nahledStyl = {

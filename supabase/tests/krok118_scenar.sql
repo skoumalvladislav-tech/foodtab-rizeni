@@ -1,7 +1,7 @@
 -- Scénář pro krok 118 — Finance Fáze 0, krok 8: fronta „ke kontrole",
 -- nové přečtení faktur přes AI jako návrh.
 --
--- Migrace: 20261126100000_precteni_znovu.sql.
+-- Migrace: 20261210170000_precteni_znovu.sql.
 -- Zadání: docs/finance-faze0-zadani.md, oddíl 3, Krok 8 (zkouška 9).
 --
 -- Pokrývá:

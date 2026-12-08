@@ -15,7 +15,7 @@
 
 import { normalizovatIcoDodavatele, normalizovatNazevDodavatele } from './dodavatel-normalizace.ts'
 
-/** Kódy výchozí sady (migrace 20261123100000, app.nakladove_kategorie_zaklad). */
+/** Kódy výchozí sady (migrace 20261210140000, app.nakladove_kategorie_zaklad). */
 export const KODY_VYCHOZI_SADY = [
   'potraviny', 'nealko', 'pivo', 'vino', 'lihoviny', 'kava_caj',
   'obaly', 'cistici', 'vybaveni',

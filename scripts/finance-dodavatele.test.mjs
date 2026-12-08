@@ -49,7 +49,7 @@ const cistJestli = (cesta) => (existsSync(cesta) ? cist(cesta) : '')
 const bezKomentaru = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
 const bezSqlKomentaru = (s) => s.replace(/--.*$/gm, '')
 
-const MIGRACE = cist('supabase/migrations/20261124100000_registr_dodavatelu.sql')
+const MIGRACE = cist('supabase/migrations/20261210150000_registr_dodavatelu.sql')
 const MIGRACE_KOD = bezSqlKomentaru(MIGRACE)
 const SCENAR = cist('supabase/tests/krok116_scenar.sql')
 

@@ -1,6 +1,6 @@
 -- Scénář pro krok 116 — Finance Fáze 0, krok 6: jeden registr dodavatelů.
 --
--- Migrace: 20261124100000_registr_dodavatelu.sql.
+-- Migrace: 20261210150000_registr_dodavatelu.sql.
 -- Zadání: docs/finance-faze0-zadani.md, oddíl 3, Krok 6 (zkouška 7).
 --
 -- Pokrývá:

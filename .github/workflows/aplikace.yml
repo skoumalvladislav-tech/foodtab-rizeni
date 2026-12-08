@@ -95,23 +95,21 @@ jobs:
           # SEZNAM. Každý z nich na main (0a38fb6) prošel, v pásmu Praha
           # i UTC. Nový test sem připiš, jakmile prochází.
           TESTY=(
-            adresa cas ceka-na-opravneni css-prepinani dochazka-cloveka dochazka-dnes dochazka-stav faktury-filtry
-            faktury-navigace faktury-prevod faktury-sloupce faktury-prijem faktury-prijem-ai faktury-prijem-fronta faktury-prijem-jadro faktury-tenant-izolace integrace-mail-imap-moznosti finance-csv-import finance-plan finance-parovani finance-bez-faktury finance-rolling-vyhled finance-pobocky finance-platby-pobocka finance-ucty-pobocek finance-kategorie finance-evidence-pobocka banka-synchronizace banka-ucet banka-csv banka-konektor banka-tajemstvi banka-jadro-bez-jmen banka-vs-z-textu kb-adaa pokladna-csv-import pokladna-dotykacka pokladna-napojeni pokladna-trzby trzby-srovnani finance-obdobi finance-telefon jine-platby jine-platby-pos-operace jine-platby-ai jine-platby-ai-parovani jine-platby-obrazovka jine-platby-detail jine-platby-kiosek pokladna-dotykacka-sklad ucetni-export firma-prepnuti fronta-push kiosek komunikace komunikace-akce manifest
-            finance-schvalovani finance-banka-strana finance-banka-cesty
+            adresa cas ceka-na-opravneni css-prepinani dochazka-cloveka dochazka-dnes dochazka-lide dochazka-stav faktury-filtry
+            faktury-navigace faktury-prevod faktury-sloupce faktury-prijem faktury-prijem-ai faktury-prijem-fronta faktury-prijem-jadro faktury-tenant-izolace integrace-mail-imap-moznosti finance-csv-import finance-plan finance-parovani finance-rolling-vyhled finance-pobocky finance-platby-pobocka finance-evidence-pobocka banka-synchronizace kb-adaa pokladna-csv-import pokladna-dotykacka pokladna-napojeni pokladna-trzby trzby-srovnani finance-obdobi finance-telefon jine-platby jine-platby-pos-operace jine-platby-ai jine-platby-ai-parovani jine-platby-obrazovka jine-platby-detail jine-platby-kiosek pokladna-dotykacka-sklad ucetni-export firma-prepnuti fronta-push kiosek komunikace komunikace-akce lide-archiv manifest
+            finance-bez-faktury finance-ucty-pobocek finance-kategorie banka-ucet banka-csv banka-konektor banka-tajemstvi banka-jadro-bez-jmen banka-vs-z-textu finance-schvalovani finance-banka-strana finance-banka-cesty
             marketing marketing-audit marketing-granty marketing-kalendar
             marketing-kampane marketing-kanaly marketing-media
             marketing-media-pouziti marketing-menu marketing-menu-tabulka
             marketing-n8n-workflow marketing-navigace marketing-obrazek
             marketing-odkazy marketing-prihlaseni marketing-pruvodce
             marketing-publikovane marketing-rozcestnik marketing-sablony
-            marketing-schvalovani marketing-tvorba nabidka nabidka-v-okne nahrani-lidi
+            marketing-schvalovani marketing-tvorba mzdova-karta nabidka nabidka-v-okne nahrani-lidi
             osloveni otazky-cisla penize planovac prava-osob prideleni prihlaseni provoz-granty
-            qr ranni-prehled rezervace rezervace-choice rezervace-pobocky rozpis-desktop rozpis-export rozpis-mobil
-            scenare sklonovani smeny-formular smeny-hoste smeny-potvrzeni smeny-ruseni svatky tabulka ucet ui-okna upozorneni vydelky
-            web-push xlsx zalohy ziva-aktualizace
-            finance-dodavatele finance-duplicity
-            finance-precteni
-            finance-sucha-uhrada finance-uklid-faktur
+            qr ranni-prehled rezervace rezervace-choice rezervace-misto-konani rezervace-pobocky rezervace-tisk rezervace-zmena rozpis-desktop rozpis-export rozpis-mobil
+            sazby-mzdy scenare sklonovani smeny-formular smeny-hoste smeny-potvrzeni smeny-ruseni spodni-lista svatky tabulka ucet ui-okna upozorneni vydelky
+            web-push xlsx zalohy zalohy-mesic ziva-aktualizace
+            finance-dodavatele finance-duplicity finance-precteni finance-sucha-uhrada finance-uklid-faktur
           )
 
           # SERVEROVÉ. Testují moduly s `import 'server-only'`, který bez

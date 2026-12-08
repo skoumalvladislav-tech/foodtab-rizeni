@@ -53,7 +53,7 @@ const cist = (cesta) => readFileSync(path.join(KOREN, cesta), 'utf8').split('\r\
 
 const DOCS = 'docs/hlaseni/finance-sucha-uhrada.sql'
 const SCENAR = 'supabase/tests/krok119_scenar.sql'
-const MIGRACE = 'supabase/migrations/20261127100000_uklid_faktur_suchy_beh.sql'
+const MIGRACE = 'supabase/migrations/20261210180000_uklid_faktur_suchy_beh.sql'
 
 const ZKOUSKA11 = 'docs/hlaseni/finance-faze0-zkouska-11.sql'
 
@@ -124,7 +124,7 @@ console.log('\n== Zkouška 11: dotazy PŘED a PO jen čtou, otisky po sloupcích
 // Rozbor migrací se nesmí mýlit potichu: kdyby nějaký zápis nepoznal,
 // seznamy nesouhlasí a kontrola spadne (navíc jsou počty pevně podle
 // 88935dc).
-const PRVNI_MIGRACE_FAZE0 = '20261119100000'
+const PRVNI_MIGRACE_FAZE0 = '20261210100000'
 const SLOUPCU_V_88935DC = { faktury: 28, platby_faktury: 12, transakce: 18, kontakty: 15 }
 
 function sloupceZMigraci(tabulka) {

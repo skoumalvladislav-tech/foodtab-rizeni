@@ -1,6 +1,6 @@
 -- Scénář pro krok 112 — Finance Fáze 0, krok 2: párování faktur s pohyby.
 --
--- Migrace: 20261120100000_parovani_pravidla.sql.
+-- Migrace: 20261210110000_parovani_pravidla.sql.
 -- Zadání: docs/finance-faze0-zadani.md, oddíl Krok 2, zkoušky 2, 3, 4 a 11.
 --
 -- Pokrývá:

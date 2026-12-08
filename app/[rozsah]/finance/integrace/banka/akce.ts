@@ -677,7 +677,7 @@ export async function obnovitSouhlasKb(formData: FormData): Promise<void> {
   if (!pripojeni) redirect(cestaBanky(rozsah, { chyba: 'Připojení neexistuje.' }))
 
   // Jen server, po ověření práva v databázi (lib/banka/tajemstvi.ts) —
-  // RPC přihlášenému šifru k bance nevydá (migrace 20261119100000).
+  // RPC přihlášenému šifru k bance nevydá (migrace 20261210100000).
   const udaje: TajemstviKb = (await precistTajemstviBanky<TajemstviKb>(supabase, pripojeni.id as string)) ?? {}
   if (!udaje.client_id) redirect(cestaBanky(rozsah, { chyba: 'Registrace u KB chybí — odpojte účet a připojte ho znovu.' }))
 

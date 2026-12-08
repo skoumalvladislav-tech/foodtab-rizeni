@@ -3,22 +3,22 @@
 import { useState } from 'react'
 
 /**
- * Tlačítko Smazat u řádku zaměstnance. Dva kroky.
+ * Tlačítko „Do archivu" u řádku zaměstnance (dřív „Smazat"). Dva kroky.
  *
  * V řádku je tiché (.ft-tl-vedlejsi). Jedenáct červených tlačítek pod
- * sebou dělá z výstrahy tapetu — a mazání je jediná akce, u které má
- * červená ještě něco znamenat. Plný nebezpečný vzhled proto přijde až
- * na druhý krok, kdy se opravdu ptáme.
+ * sebou dělá z výstrahy tapetu. Plný nebezpečný vzhled přijde až na
+ * druhý krok, kdy se opravdu ptáme — přesun bere člověku přístup do
+ * firmy, i když se nic nemaže.
  *
  * Ptáme se v ploše, ne přes window.confirm: systémové okno se nedá
  * obarvit a hlavně se do něj nevejde vysvětlení, na kterém tady záleží
- * víc než na barvě — že se člověk neodstraní.
+ * víc než na barvě — co se s člověkem stane a co ne.
  *
  * Tlačítko je pořád type="submit" a první kliknutí se ruší až
  * v obsluze. Bez JavaScriptu tak formulář odejde rovnou, jako dřív;
- * u soft-delete je to přijatelné, řádek zůstává v databázi.
+ * řádek zůstává v databázi a z Archivu jde vrátit.
  *
- * Klientská je jen ta otázka. Vlastní mazání dělá serverová akce, která
+ * Klientská je jen ta otázka. Vlastní přesun dělá serverová akce, která
  * si oprávnění ověří znovu — kdo obejde otázku, nic tím neotevře.
  */
 export default function SmazatZamestnance({
@@ -56,7 +56,7 @@ export default function SmazatZamestnance({
             setPtameSe(true)
           }}
         >
-          {ptameSe ? `Opravdu smazat ${jmeno}` : 'Smazat'}
+          {ptameSe ? `Opravdu přesunout ${jmeno} do archivu` : 'Do archivu'}
         </button>
 
         {ptameSe ? (
@@ -71,9 +71,12 @@ export default function SmazatZamestnance({
       </div>
 
       {/*
-        Pravidlo 9: mazání je označení, ne výmaz. Kdo tohle neví, bojí se
+        Pravidlo 9: přesun je označení, ne výmaz. Kdo tohle neví, bojí se
         kliknout — nebo klikne a čeká, že tím zmizí i docházka. Proto to
         stojí přímo v otázce, ne v nápovědě někde jinde.
+
+        A říká se i to, co NEsedí (otázka 321): z Výdělků zmizí i zpětně.
+        Tvrdit „výdělky zůstanou" by byla lež — řádky ano, přehled ne.
       */}
       {ptameSe ? (
         <p
@@ -82,13 +85,15 @@ export default function SmazatZamestnance({
             margin: 0,
             fontSize: '12px',
             color: 'var(--muted)',
-            maxWidth: '34ch',
+            maxWidth: '38ch',
             textAlign: 'left',
           }}
         >
-          Ze seznamu zmizí, ale nesmaže se — zůstane označený jako
-          odešlý. Odpracované směny a docházka na něm drží dál. Když
-          má účet, přestane do firmy vidět (členství se pozastaví).
+          Zmizí z Lidí a přesune se do Archivu, odkud ho jde vrátit. Nic
+          se nemaže — docházka, směny a zálohy zůstávají. Když má účet,
+          přestane do firmy vidět. Nejde to, dokud má naplánovanou směnu
+          nebo neukončený příchod. Pozor: z přehledu Výdělky zmizí
+          i za minulé měsíce.
         </p>
       ) : null}
     </form>

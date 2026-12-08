@@ -10,7 +10,7 @@
  *     dotazu docs/hlaseni/finance-sucha-uhrada.sql → docs/hlaseni/…md).
  *
  * Roztřídění faktur dělá JEN databáze (app.uklid_faktur_suchy_beh,
- * migrace 20261127100000; čtecí dotaz v docs je její kopie bez funkcí
+ * migrace 20261210180000; čtecí dotaz v docs je její kopie bez funkcí
  * Fáze 0). Tady jsou jen názvy skupin, důvody lidsky, součty a čtení
  * formuláře — nic se tu znovu nerozhoduje. Hromadné označení si jistou
  * platbu ke každé faktuře najde databáze sama a od appky bere jen

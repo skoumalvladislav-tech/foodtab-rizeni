@@ -190,8 +190,8 @@ ok('aktivniPobockaFirmy: „Firemní účet" ani ne-uuid do databáze neposílá
 console.log('\n== Úprava účtu, kterou databáze odmítla ==')
 // Texty hlášek spouští ČTE z migrací — kdyby se rozešly se vzory v lib,
 // appka by hlásila jen obecnou větu.
-const hlaskaSpoustePresunu = zdroj('supabase/migrations/20261119100000_banka_neutralni_vrstva.sql').match(/raise exception '(Na účet míří připojení jiné pobočky[^']*)'/)?.[1] ?? ''
-const hlaskaSpousteVypnuti = zdroj('supabase/migrations/20261121100000_pobocky_ucty.sql').match(/raise exception '(Na účet míří živé připojení[^']*)'/)?.[1] ?? ''
+const hlaskaSpoustePresunu = zdroj('supabase/migrations/20261210100000_banka_neutralni_vrstva.sql').match(/raise exception '(Na účet míří připojení jiné pobočky[^']*)'/)?.[1] ?? ''
+const hlaskaSpousteVypnuti = zdroj('supabase/migrations/20261210120000_pobocky_ucty.sql').match(/raise exception '(Na účet míří živé připojení[^']*)'/)?.[1] ?? ''
 ok('hlášky obou spouští se v migracích našly', hlaskaSpoustePresunu.length > 0 && hlaskaSpousteVypnuti.length > 0)
 const hlaskaPripojeni = hlaskaUpravyUctu({ code: '23514', message: hlaskaSpoustePresunu })
 ok('spoušť odmítla přesun kvůli připojení → věta o odpojení a přesunu',

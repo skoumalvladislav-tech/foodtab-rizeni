@@ -70,7 +70,7 @@ export async function potvrditImport(formData: FormData): Promise<void> {
   }
 
   // Dávka i pohyby v JEDNÉ transakci (`importovat_vypis`, migrace
-  // 20261119100000). Dřív se dávka založila jako „zpracováno" dřív, než
+  // 20261210100000). Dřív se dávka založila jako „zpracováno" dřív, než
   // se zapsaly řádky — a když zápis spadl, zůstala a stejný soubor pak
   // náhled navždy odmítal jako „už importovaný". Teď po chybě nezůstane
   // nic a soubor jde nahrát znovu. Dvojí import téhož pohybu hlídá

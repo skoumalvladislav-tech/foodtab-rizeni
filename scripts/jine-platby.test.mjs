@@ -44,9 +44,9 @@ const MIGRACE_CESTA = process.env.JP_TEST_MIGRACE ?? new URL('../supabase/migrat
 const MIGRACE_OPRAVA_CESTA = process.env.JP_TEST_MIGRACE_OPRAVA ?? new URL('../supabase/migrations/20261021100000_jine_platby_pojistky_pokladny.sql', import.meta.url)
 const cist = (c) => (existsSync(c) ? readFileSync(c, 'utf8').replace(/\r\n/g, '\n') : '')
 const textOpravy = () => cist(MIGRACE_OPRAVA_CESTA)
-// Neutrální bankovní vrstva (20261119100000) předefinuje jine_platby_evidovat_uhradu
+// Neutrální bankovní vrstva (20261210100000) předefinuje jine_platby_evidovat_uhradu
 // (zdroj banka_api místo jmen bank) — zrcadla čtou poslední definici.
-const MIGRACE_BANKA_CESTA = new URL('../supabase/migrations/20261119100000_banka_neutralni_vrstva.sql', import.meta.url)
+const MIGRACE_BANKA_CESTA = new URL('../supabase/migrations/20261210100000_banka_neutralni_vrstva.sql', import.meta.url)
 const textMigrace = () => cist(MIGRACE_CESTA) + '\n' + textOpravy() + '\n' + cist(MIGRACE_BANKA_CESTA)
 /** Tělo POSLEDNÍ definice funkce (create function / create or replace function). */
 const teloFunkce = (sql, jmeno) => {

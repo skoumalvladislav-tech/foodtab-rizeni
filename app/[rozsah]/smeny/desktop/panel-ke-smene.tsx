@@ -120,7 +120,7 @@ export default function PanelKeSmene({
               ) : null}
               {smena.shift_date === dnesni && smena.employee_id ? (
                 <Link
-                  href={`/${rozsah}/dochazka?osoba=${smena.employee_id}`}
+                  href={`/${rozsah}/dochazka/lide?osoba=${smena.employee_id}`}
                   className="ft-tl ft-tl-male ft-tl-vedlejsi ds-smd-karta-odkaz"
                 >
                   Zobrazit docházku

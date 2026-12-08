@@ -1,6 +1,6 @@
 -- Scénář pro krok 113 — Finance Fáze 0, krok 3: pobočky a platební účty.
 --
--- Migrace: 20261121100000_pobocky_ucty.sql.
+-- Migrace: 20261210120000_pobocky_ucty.sql.
 -- Zadání: docs/finance-faze0-zadani.md, oddíl Krok 3.
 --
 -- Pokrývá:

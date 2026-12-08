@@ -2,7 +2,7 @@
  * Číslo účtu protistrany v jednom tvaru — ať přijde z banky, ze
  * stažení přes API nebo z importovaného výpisu.
  *
- * Proč: otisk pohybu bez id od banky (migrace 20261119100000) počítá
+ * Proč: otisk pohybu bez id od banky (migrace 20261210100000) počítá
  * i s protiúčtem. Kdyby jeden výpis psal `19-2000145399/0800` a druhý
  * `CZ65 0800 0000 1920 0014 5399`, byl by tentýž pohyb dvakrát. Párování
  * a přehledy pak hledají protistranu podle jednoho tvaru.
@@ -119,7 +119,7 @@ export function ibanZUctu(text: string | null | undefined): string | null {
 
 /**
  * Protistrana pro lidi a pro pravidla párování: jméno, a když ho banka
- * nedala, číslo účtu protistrany. Do kroku 1 (migrace 20261119100000)
+ * nedala, číslo účtu protistrany. Do kroku 1 (migrace 20261210100000)
  * stálo číslo účtu přímo v `protistrana`; seznam plateb, export
  * i párování (protistrana proti dodavateli, vrácená platba) s tím počítají
  * — bez náhrady by pohyb bez jména prošel kontrolou dodavatele vždycky.

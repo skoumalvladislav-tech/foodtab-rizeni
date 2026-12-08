@@ -2,7 +2,7 @@
 /**
  * Právo „Schvalovat nákupy a platby" (finance.approve) — Finance Fáze 0,
  * krok 4: lib/schvalovani.ts, katalog práv v lib/authz.ts, migrace
- * 20261122100000_pravo_schvalovat_platby.sql a to, že appka stav faktury
+ * 20261210130000_pravo_schvalovat_platby.sql a to, že appka stav faktury
  * do schváleného stavu sama nezapisuje.
  *
  * Pusť `node scripts/finance-schvalovani.test.mjs`.
@@ -72,7 +72,7 @@ ok('PERMISSIONS v lib/authz.ts se našel a není prázdný', prava.length > 10, 
 ok('PERMISSIONS obsahuje finance.approve', prava.includes('finance.approve'))
 ok('PRAVO_SCHVALOVAT je finance.approve', PRAVO_SCHVALOVAT === 'finance.approve', PRAVO_SCHVALOVAT)
 
-const migrace = cist('supabase/migrations/20261122100000_pravo_schvalovat_platby.sql')
+const migrace = cist('supabase/migrations/20261210130000_pravo_schvalovat_platby.sql')
 const katalog = migrace.match(/insert into public\.permissions \(key, module_key, label, sensitive, sort_order\) values\s*\(\s*'finance\.approve',\s*'([^']*)',\s*'([^']*)',\s*(true|false),\s*(\d+)\s*\)/)
 ok('migrace vkládá finance.approve do katalogu', Boolean(katalog))
 ok('modul práva v katalogu je finance', katalog?.[1] === 'finance', katalog?.[1] ?? '—')

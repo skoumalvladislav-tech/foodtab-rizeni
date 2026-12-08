@@ -198,7 +198,7 @@ function zpetNaUcty(rozsah: string, text: string, ucetId: string | null = null):
  * Tržbách i v exportu pro účetního, a číslo účtu je to, podle čeho
  * párování pozná platby firmy. Správce jedné pobočky účet nepřeřadí:
  * odmítne ho `pripravitFiremni` i databáze (politika platebni_ucty_update,
- * 20261121100000).
+ * 20261210120000).
  *
  * Nic se nemění samo: účet na smazané, vypnuté nebo cizí pobočce stránka
  * jen ukáže, přeřadí ho až člověk tady.
@@ -269,7 +269,7 @@ const BEZ_FAKTUR = 'Párovat s fakturami (a rušit párování) smí ten, kdo m�
 
 /**
  * Hláška databáze pro člověka, nebo obecná věta. Funkce párování
- * (migrace 20261120100000) hlásí česky a bez id — kód 23514/42501
+ * (migrace 20261210110000) hlásí česky a bez id — kód 23514/42501
  * s vlastní větou se ukáže; technická hláška omezení („violates…")
  * ne.
  */

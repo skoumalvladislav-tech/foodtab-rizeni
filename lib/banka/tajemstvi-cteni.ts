@@ -5,7 +5,7 @@
  *
  * Dřív si server šifru bral přes RPC `integrace_precti_tajemstvi`,
  * které měl i přihlášený — tedy i prohlížeč přes /rest/v1/rpc. Od
- * migrace 20261119100000 to RPC u banky odmítne a jde se takhle:
+ * migrace 20261210100000 to RPC u banky odmítne a jde se takhle:
  *
  *   1. přihlášený (jeho klient, jeho JWT) se zeptá databáze, jestli
  *      smí připojení spravovat — `integrace_overit_spravu` vrátí jen

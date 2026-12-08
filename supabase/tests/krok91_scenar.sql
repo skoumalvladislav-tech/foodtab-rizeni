@@ -81,7 +81,7 @@ reset role;
 \echo '== 1b. Platbu „z banky přes API" nezapíše přihlášený uživatel ============'
 
 set role authenticated;
--- Od migrace 20261119100000 má platba z bankovního API jediný zdroj
+-- Od migrace 20261210100000 má platba z bankovního API jediný zdroj
 -- `banka_api` (dřív `fio_api` a `bankovni_agregator`, ty už CHECK
 -- nepustí vůbec — hlídá krok111).
 select pg_temp.check('přihlášený nezapíše platbu se zdrojem banka_api',

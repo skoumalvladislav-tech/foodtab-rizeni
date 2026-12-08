@@ -406,12 +406,13 @@ console.log('\n== 7. Přílohy ==\n')
 
 console.log('\n== 8. Přístup napřed, data potom ==\n')
 {
-  const stranky = ['page.tsx', 'den/[datum]/page.tsx', '[id]/page.tsx', 'nova/page.tsx', 'napojeni/page.tsx', 'upozorneni/page.tsx', 'dokument/[id]/page.tsx'].map((s) => `app/[rozsah]/rezervace/${s}`)
+  const stranky = ['page.tsx', 'den/[datum]/page.tsx', '[id]/page.tsx', 'nova/page.tsx', 'napojeni/page.tsx', 'upozorneni/page.tsx', 'dokument/[id]/page.tsx', 'zmena/[id]/page.tsx'].map((s) => `app/[rozsah]/rezervace/${s}`)
   for (const s of stranky) {
     // Jen tělo stránky — importy nahoře by „data“ našly vždycky první.
     const t = cti(s)
     const telo = t.slice(t.indexOf('export default'))
-    const pristup = telo.indexOf('zkusPristupRezervacim(')
+    // Stránka změny v Choice má vlastní vstup (obsluha s úkoly rezervace vidět nemusí).
+    const pristup = telo.search(/zkusPristup(Rezervacim|KeZmene)\(/)
     const data = Math.min(
       ...['nacistRezervace(', 'nacistRezervaci(', 'nacistPoznamky(', 'nacistPrilohy(', 'nacistPrilohu(', 'stahnoutPrilohu(', 'getServerSupabase(', 'dnesPobocky(']
         .map((x) => (telo.indexOf(x) === -1 ? Infinity : telo.indexOf(x))),
@@ -424,10 +425,30 @@ console.log('\n== 8. Přístup napřed, data potom ==\n')
   ok(`akce se našly (${funkce.length})`, funkce.length >= 10)
   for (let i = 0; i < funkce.length; i++) {
     const telo = akce.slice(funkce[i].od, funkce[i + 1]?.od ?? akce.length)
-    const v = telo.indexOf('await vstup(')
+    // Hotovo/Odvolat u změny v Choice: vlastní vstup, smí i obsluha bez práva na rezervace.
+    const v = telo.search(/await vstup(KeZmene)?\(/)
     const db = telo.indexOf('getServerSupabase(')
     ok(`akce ${funkce[i].jmeno}: přístup dřív než databáze`, v !== -1 && (db === -1 || v < db))
   }
+
+  // Změna v Choice (20261202100000): pobočka z adresy je jen návrh
+  // (pravidlo 4). Stránka i Hotovo/Odvolat ověří právo na pobočce, KAM
+  // ZMĚNA PATŘÍ, a pobočkový rozsah musí být právě ta pobočka.
+  const strankaZmeny = cti('app/[rozsah]/rezervace/zmena/[id]/page.tsx')
+  const pristupTs = cti('app/[rozsah]/rezervace/pristup.ts')
+  const uzavrit = akce.slice(akce.indexOf('export async function uzavritZmenuVeZdroji('))
+  ok('stránka změny ověří právo na pobočce změny, a to dřív, než ji ukáže',
+    /smiNaPobocceZmeny\(tenantId, pristup\.scope, z\.branchId, PRAVA_CIST_ZMENU\)/.test(strankaZmeny)
+    && strankaZmeny.indexOf('smiNaPobocceZmeny(') < strankaZmeny.indexOf('<KartaZmenyVeZdroji'))
+  ok('Hotovo/Odvolat ověří právo na pobočce změny dřív, než ji uzavřou',
+    /smiNaPobocceZmeny\(v\.tenantId, v\.scope, z\.branch_id, prava\)/.test(uzavrit)
+    && uzavrit.indexOf('smiNaPobocceZmeny(') !== -1 && uzavrit.indexOf('smiNaPobocceZmeny(') < uzavrit.indexOf("'rezervace_zmena_hotovo'"))
+  ok('pobočkový rozsah jiné pobočky změnu neotevře (smiNaPobocceZmeny)',
+    /if \(scope\.branchId && scope\.branchId !== branchId\) return false/.test(pristupTs))
+  ok('práva: číst smí i čtenář, Hotovo obsluha a zapisovatel, Odvolat jen zapisovatel',
+    pristupTs.includes("PRAVA_CIST_ZMENU: readonly Permission[] = ['rezervace.zmeny_zdroje', 'rezervace.manage', 'rezervace.read']")
+    && pristupTs.includes("PRAVA_HOTOVO_ZMENY: readonly Permission[] = ['rezervace.zmeny_zdroje', 'rezervace.manage']")
+    && pristupTs.includes("PRAVA_ODVOLAT_ZMENU: readonly Permission[] = ['rezervace.manage']"))
 
   const detail = cti('app/[rozsah]/rezervace/[id]/page.tsx')
   ok('kontakt hosta se načítá jen tomu, kdo zapisuje', /smiZapisovat \? nacistKontakt\(/.test(detail))
@@ -1710,6 +1731,7 @@ console.log('\n== 12. Dokumenty u rezervací v kalendáři (3. 11. 2026) ==\n')
     { znak: '.ds-rez-mesic-prazdny {', jmeno: 'rez', sirka: (px) => px === 640 },
     { znak: '.ds-rez-radek {', jmeno: 'rez-hlavni', sirka: (px) => px === 560 },
     { znak: '.ds-rez-udaje {', jmeno: 'rez-hlavni', sirka: (px) => px === 420 },
+    { znak: '.ds-rez-zmena-tabulka thead {', jmeno: 'rez-hlavni', sirka: (px) => px === 420 },
     { znak: '.ds-plocha.ds-dokument {', jmeno: 'rez', sirka: (px) => px === 560 },
     // Práh úzkého štítku: pod ním se název vedle ikony a přípony nevejde,
     // nad ním by štítek s místem dostal rozvržení na dva řádky zbytečně.

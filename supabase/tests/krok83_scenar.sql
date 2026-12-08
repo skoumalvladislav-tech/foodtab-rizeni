@@ -168,7 +168,7 @@ values (:'tenant', :'ucet', 'vydaj', 15000, current_date, 'ABC s.r.o.', '2026009
 returning id as transakce_api \gset
 
 -- Řádek výpisu (csv_banka) zapisuje import nebo služba — přímým zápisem
--- přihlášeného jen ruční platba (20261119100000). Taky mimo authenticated.
+-- přihlášeného jen ruční platba (20261210100000). Taky mimo authenticated.
 insert into public.transakce (tenant_id, ucet_id, smer, castka_haleru, datum, protistrana, vs, zdroj, externi_id)
 values (:'tenant', :'ucet', 'vydaj', 15000, current_date, 'ABC s.r.o.', '20260099', 'csv_banka', 'csv-radek-83-001')
 returning id as transakce_csv \gset

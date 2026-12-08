@@ -4,6 +4,7 @@ import { redirect } from "next/navigation";
 import { hasAccess } from "@/lib/authz";
 import { getCurrentTenantId, zkusPristup } from "@/lib/firma";
 import { provozniDen } from "@/lib/provozni-den";
+import { VYCHOZI_SAZBY } from "@/lib/sazby-mzdy";
 import { DotazSelhal, funkceNeexistuje } from "@/lib/supabase/dotaz";
 import { getServerSupabase } from "@/lib/supabase/server";
 import {
@@ -24,6 +25,8 @@ import Ikona from "../../../ikona";
 import Nadpis from "../../../nadpis";
 import DochazkaZalozky from "../../zalozky";
 import zalozkyDochazky from "../../zalozky-prava";
+import MzdovaKarta, { naRadekKarty } from "../../karta";
+import { nactiSazbyJsou } from "../../nacti-sazby";
 import SmenyCloveka, { type ObdobiCloveka, type Vysledek } from "../smeny-cloveka";
 
 export const dynamic = "force-dynamic";
@@ -51,7 +54,7 @@ export const dynamic = "force-dynamic";
  *     vlastní docházku jen majitel — rozhoduje databáze, tlačítka se
  *     podle ní jen kreslí (`smi_spravovat`).
  *   * kdo na docházku ostatních nemá a otevře svou vlastní adresu, jde
- *     na Můj účet.
+ *     na Moje docházku (do 29. 11. 2026 na Můj účet).
  *
  * ID z adresy je návrh: ověřuje se tvarem a pak databází
  * (`public.dochazka_clovek` — jméno jen tomu, kdo toho člověka smí vidět).
@@ -111,12 +114,13 @@ export default async function DochazkaCloveka({
   const clovek = ((lide ?? []) as { full_name: string; branch_id: string | null; je_sam: boolean }[])[0];
 
   if (pristup.stav === "odepren") {
-    // Vlastní docházku má každý na Můj účet — bez práva na ostatní.
-    if (clovek?.je_sam) redirect(`/${rozsah}/dochazka/ucet`);
+    // Vlastní úseky po dnech má každý v Moje docházka (od 29. 11. 2026;
+    // do té doby v záložce Můj účet) — bez práva na ostatní.
+    if (clovek?.je_sam) redirect(`/${rozsah}/dochazka${platnyMesic(sp.mesic) ? `?mesic=${sp.mesic}` : ""}`);
     return (
       <Sdeleni nadpis="Na docházku ostatních nemáte oprávnění">
         Docházku ostatních po dnech vidí jen ten, kdo docházku spravuje nebo čte (
-        <code>attendance.read</code>). Svoji vlastní najdete na záložce Můj účet.
+        <code>attendance.read</code>). Svoji vlastní najdete v Moje docházka.
       </Sdeleni>
     );
   }
@@ -134,7 +138,7 @@ export default async function DochazkaCloveka({
   /*
     Kotva provozního dne: pobočka z adresy, jinak domovská pobočka
     člověka, jinak první pobočka firmy (majitel pobočku nemá) — jako
-    Výdělky a Můj účet.
+    Výdělky a Moje docházka → Výdělek.
   */
   const kotva = scope.branchId ?? clovek.branch_id ?? ctx.branches[0]?.id ?? null;
   const dnes = kotva ? await provozniDen(kotva) : null;
@@ -143,7 +147,9 @@ export default async function DochazkaCloveka({
   const zalozky = (
     <DochazkaZalozky
       rozsah={rozsah}
-      aktivni={odkud === "vydelky" ? "vydelky" : "dochazka"}
+      // Docházka člověka patří pod Zaměstnance (29. 11. 2026): svítí
+      // Výdělky, když se přišlo z nich, jinak Zaměstnanci → Docházka.
+      aktivni={odkud === "vydelky" ? "vydelky" : "lide"}
       viditelne={await zalozkyDochazky(tenantId, scope.branchId)}
       mesic={mesicZAdresy}
     />
@@ -199,11 +205,22 @@ export default async function DochazkaCloveka({
   // sama, tady se jen nenabízí tlačítko, které by skončilo odmítnutím.
   const smiZapsat = spravovane.length > 0 && (!clovek.je_sam || ctx.jeMajitel);
 
-  const [useky, penize] = await Promise.all([
+  /*
+    Osobní karta „Měsíc v číslech“ (1. 12. 2026) jen s penězi. Práva
+    hlídá databáze (public.mzdova_karta: payroll.read podmínkou
+    z vydelky_prehled), tady se jen neptá ten, kdo je nemá. Volba firmy
+    „sazby v čistém / v hrubém“ (20261205100000) taky jen s penězi —
+    bez nich se o mzdě nepíše nic.
+  */
+  const [useky, penize, kartaVysledek, sazby] = await Promise.all([
     supabase.rpc("useky_cloveka", { p_tenant: tenantId, p_employee: id, p_mesic: mesic }),
     sPenezi
       ? supabase.rpc("vydelek_cloveka_po_dnech", { p_tenant: tenantId, p_employee: id, p_mesic: mesic })
       : Promise.resolve({ data: null, error: null }),
+    sPenezi
+      ? supabase.rpc("mzdova_karta", { p_tenant: tenantId, p_mesic: mesic, p_employee: id })
+      : Promise.resolve({ data: null, error: null }),
+    sPenezi ? nactiSazbyJsou(supabase, tenantId) : Promise.resolve(VYCHOZI_SAZBY),
   ]);
   if (funkceNeexistuje(useky.error)) {
     return (
@@ -218,6 +235,13 @@ export default async function DochazkaCloveka({
   }
   if (useky.error) throw new DotazSelhal("úseky docházky", useky.error);
   if (penize.error && !funkceNeexistuje(penize.error)) throw new DotazSelhal("výdělek po dnech", penize.error);
+  // Nenasazená migrace karty: karta se nekreslí, docházka běží dál.
+  if (kartaVysledek.error && !funkceNeexistuje(kartaVysledek.error)) {
+    throw new DotazSelhal("osobní karta", kartaVysledek.error);
+  }
+  const radekKarty = kartaVysledek.error
+    ? undefined
+    : ((kartaVysledek.data ?? []) as Record<string, unknown>[])[0];
 
   const radky = ((useky.data ?? []) as Record<string, unknown>[])
     .map(naRadekUseku)
@@ -243,6 +267,9 @@ export default async function DochazkaCloveka({
       {hlavicka}
       <div style={obal}>
         {zalozky}
+        {radekKarty ? (
+          <MzdovaKarta radek={naRadekKarty(radekKarty)} mesic={mesic} obdobi={obdobi} sazby={sazby} />
+        ) : null}
         <SmenyCloveka
           rozsah={rozsah}
           osoba={{ id, jmeno: clovek.full_name }}
@@ -251,6 +278,7 @@ export default async function DochazkaCloveka({
           dnes={dnes}
           dny={dny}
           penize={penizeDnu}
+          sazby={sazby}
           pobocky={Object.fromEntries(ctx.branches.map((b) => [b.id, b.name]))}
           spravovane={spravovane}
           smiZapsat={smiZapsat}

@@ -43,7 +43,7 @@ const MAX_KANDIDATU = 10
 type Supabase = Awaited<ReturnType<typeof getServerSupabase>>
 
 // Přístupové údaje k bance čte jen server po ověření práva v databázi
-// (lib/banka/tajemstvi.ts, migrace 20261119100000) — RPC přihlášenému
+// (lib/banka/tajemstvi.ts, migrace 20261210100000) — RPC přihlášenému
 // šifru k bance nevydá.
 async function klicSifrovani(supabase: Supabase, pripojeniId: string): Promise<string | null> {
   const udaje = await precistTajemstviBanky<TajemstviKb>(supabase, pripojeniId)

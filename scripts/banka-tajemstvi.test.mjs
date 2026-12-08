@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Přístupové údaje k bance jen na serveru — lib/banka/tajemstvi-cteni.ts
- * (Finance Fáze 0, krok 1; migrace 20261119100000, oddíl 5).
+ * (Finance Fáze 0, krok 1; migrace 20261210100000, oddíl 5).
  *
  * Pusť `node scripts/banka-tajemstvi.test.mjs`.
  *

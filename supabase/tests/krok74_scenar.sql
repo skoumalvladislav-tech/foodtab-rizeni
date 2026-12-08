@@ -170,7 +170,7 @@ select pg_temp.check('DELETE na transakci spadne na chybějící grant',
 
 -- Řádky výpisu (csv_banka) zapisuje import (public.importovat_transakce)
 -- nebo služba — přímým zápisem přihlášeného jen ruční platba
--- (app.hlida_zdroj_transakce, 20261119100000). Unikátní index se tu proto
+-- (app.hlida_zdroj_transakce, 20261210100000). Unikátní index se tu proto
 -- zkouší jako vlastník databáze.
 reset role;
 
@@ -219,7 +219,7 @@ select pg_temp.check('transakce s tenant_id=naše firma, ale ucet_id cizí firmy
     '23514', ''));
 
 -- Řádek výpisu (csv_banka), ne ruční: ruční zápis s dávkou odmítne už
--- CHECK transakce_rucni_bez_importu (20261119100000) a tahle kontrola by
+-- CHECK transakce_rucni_bez_importu (20261210100000) a tahle kontrola by
 -- pak prošla, i kdyby spoušť dávku nehlídala. Hláška je spouště.
 select pg_temp.check('transakce s import_davka_id cizí firmy spadne (druhá linie)',
   pg_temp.spadne_hlaskou(

@@ -148,7 +148,7 @@ console.log('\n== Převod pohybu ==')
   ok('bez accountServicer se nezapisuje (zdvojilo by se)', prevestTransakci({ ...zakl, references: { variable: '1' } }, 'CZK') === null)
   ok('nulová částka se nezapisuje', prevestTransakci({ ...zakl, amount: { value: 0, currency: 'CZK' } }, 'CZK') === null)
   {
-    // Od 20261119100000 jméno a účet zvlášť: číslo účtu nezastupuje chybějící jméno.
+    // Od 20261210100000 jméno a účet zvlášť: číslo účtu nezastupuje chybějící jméno.
     const bezJmena = prevestTransakci({ ...zakl, counterParty: { accountNo: '19-2000145399', bankCode: '0800' } }, 'CZK')
     ok('bez jména protistrany: jméno prázdné, číslo účtu/kód banky v protiúčtu jako IBAN',
       bezJmena?.protistrana === '' && bezJmena.protiucet === 'CZ6508000000192000145399')

@@ -150,7 +150,7 @@ values (:'tenant', :'ucet', 'vydaj', 20000, current_date - 2, 'Visící párová
 insert into public.transakce (tenant_id, ucet_id, smer, castka_haleru, datum, protistrana, vs, zdroj)
 values (:'tenant', :'ucet', 'prijem', 30000, current_date - 2, 'Odběratel s.r.o.', '20260815', 'csv_banka') returning id as t5 \gset
 -- Platby z banky (banka_api) s účtem protistrany pro automatické párování
--- (krok 2, 20261120100000: jistá shoda chce i shodný IBAN a důvěryhodný
+-- (krok 2, 20261210110000: jistá shoda chce i shodný IBAN a důvěryhodný
 -- zdroj; řádek výpisu bez potvrzení banky úloha nepáruje).
 insert into public.transakce (tenant_id, ucet_id, smer, castka_haleru, datum, protistrana, protiucet, vs, zdroj, externi_id)
 values (:'tenant', :'ucet', 'vydaj', 77700, current_date - 2, 'Automat s.r.o.', '19-2000145399/0800', '777', 'banka_api', 'krok99-t2a') returning id as t2a \gset
@@ -567,7 +567,7 @@ insert into public.faktury (id, tenant_id, dodavatel, cislo_faktury, castka_hale
 values ('a0000000-0000-4000-8000-0000000000ff', :'tenant', 'Dodavatel s.r.o.', 'FV2026/0815', 1000, 'Ke schválení')
 returning id as nova, stav as nova_stav, duplicita as nova_duplicita \gset
 select pg_temp.check('přihlášený si id nevybírá (dostal náhodné)', :'nova' <> 'a0000000-0000-4000-8000-0000000000ff');
--- Krok 7 (20261125100000, scénář krok117): duplicita = stejný soubor,
+-- Krok 7 (20261210160000, scénář krok117): duplicita = stejný soubor,
 -- nebo stejný dodavatel + číslo + částka + datum. Tady jiná částka a bez
 -- data — možná dobropis, ne duplicita; stav bez předpony. Krok 4: vloženo
 -- jako „Ke schválení“ (do schváleného stavu přihlášený přímo nezaloží).
@@ -667,7 +667,7 @@ select pg_temp.check('víc, než platba nese → odmítnuto',
   pg_temp.spadne_hlaskou(format('select * from public.sparovat_platbu_s_fakturou(%L, %L, %L, 1, null)',
     :'tenant', :'t1', 'a0000000-0000-4000-8000-000000000001'), '23514', 'přesahuje částku platby'));
 -- t2 je volná: faktura v EUR, duplicitní, ve stavu „Nutná ruční kontrola"
--- → od kroku 2 (20261120100000) se nespáruje vůbec (neschválená faktura
+-- → od kroku 2 (20261210110000) se nespáruje vůbec (neschválená faktura
 -- i jiná měna; jiná měna = ruční úhrada v měně faktury).
 select pg_temp.check('faktura v EUR, duplicitní a neschválená: párování odmítnuto, nic nezapsáno',
   pg_temp.spadne_hlaskou(format('select * from public.sparovat_platbu_s_fakturou(%L, %L, %L, 100, null)',

@@ -148,7 +148,7 @@ console.log('\n1. Kontrola přečtení: dobrý doklad → jen návrh, jinak ke k
   const sporne = await zkontrolovatPrecteni(precteni(), kontext({ async sporneIco() { return true } }))
   ok('sporné IČO kontrola v TS nepočítá (přidá ho databáze jednou definicí)', sporne.stav === 'navrh' && !sporne.poznamky.some((p) => p.includes('sporné')))
   const syncZdroj = bezKomentaru(zdroj('lib/faktury-precteni-sync.ts'))
-  const zapsatZdroj = (() => { const m = zdroj('supabase/migrations/20261126100000_precteni_znovu.sql'); return m.slice(m.indexOf('create function public.precteni_zapsat('), m.indexOf('create function public.precteni_zastavit(')) })()
+  const zapsatZdroj = (() => { const m = zdroj('supabase/migrations/20261210170000_precteni_znovu.sql'); return m.slice(m.indexOf('create function public.precteni_zapsat('), m.indexOf('create function public.precteni_zastavit(')) })()
   ok('sporné IČO: sync ho nepočítá, precteni_zapsat volá app.dodavatel_ico_sporne s normalizovaným IČO',
     !/sporne/i.test(syncZdroj) && /app\.dodavatel_ico_sporne\(v_b\.tenant_id, v_ico_n, v_dodavatel\)/.test(zapsatZdroj)
     && /v_ico_n := app\.dodavatel_normalizovat_ico\(v_ico\)/.test(zapsatZdroj))
@@ -572,7 +572,7 @@ console.log('\n4. Spouští jen majitel')
     && /Ukazuje se posledních \$\{neprecteno\.length\}/.test(stranka) && /n\.duvod \?/.test(stranka))
   ok('stránka: blokované jsou i už schválené či zaplacené', /s platbou, možnou duplicitou nebo už schválené či zaplacené \{prehled\.blokovane\}/.test(stranka))
 
-  const sql = zdroj('supabase/migrations/20261126100000_precteni_znovu.sql')
+  const sql = zdroj('supabase/migrations/20261210170000_precteni_znovu.sql')
   const zalozit = sql.slice(sql.indexOf('create function app.precteni_zalozit_beh('), sql.indexOf('create function public.precteni_zalozit_beh('))
   ok('migrace: založení běhu jen pro app.is_owner, dřív než insert',
     zalozit.includes('app.is_owner(p_tenant)') && zalozit.indexOf('app.is_owner(p_tenant)') < zalozit.indexOf('insert into public.faktury_precteni_behy'))
@@ -795,7 +795,7 @@ console.log('\n7. AI přes falešný fetch: co odchází, nastavení jako příj
 
 console.log('\n8. Klíče zápisu výsledku = klíče, které čte public.precteni_zapsat')
 {
-  const sql = zdroj('supabase/migrations/20261126100000_precteni_znovu.sql')
+  const sql = zdroj('supabase/migrations/20261210170000_precteni_znovu.sql')
   const zapsat = sql.slice(sql.indexOf('create function public.precteni_zapsat('), sql.indexOf('create function public.precteni_zastavit('))
   const ctene = new Set([...zapsat.matchAll(/p_vysledek\s*->>?\s*'([a-z_]+)'/g)].map((m) => m[1]))
   const cteneHodnoty = new Set([...zapsat.matchAll(/v_h\s*->>\s*'([a-z_]+)'/g)].map((m) => m[1]))

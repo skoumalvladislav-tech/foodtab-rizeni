@@ -57,7 +57,7 @@ const bezKomentaru = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/
 const bezSqlKomentaru = (s) => s.replace(/--.*$/gm, '')
 
 const SCENAR = cist('supabase/tests/krok117_scenar.sql')
-const MIGRACE = bezSqlKomentaru(cist('supabase/migrations/20261125100000_duplicity_rozhodnuti.sql'))
+const MIGRACE = bezSqlKomentaru(cist('supabase/migrations/20261210160000_duplicity_rozhodnuti.sql'))
 
 /* --- 1. Jedna definice: TS = databáze na sdílených příkladech ----------------- */
 

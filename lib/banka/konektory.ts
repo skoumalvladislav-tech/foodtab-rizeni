@@ -117,7 +117,7 @@ const kb: KonektorBanky = {
 // ROZHODNOUT: než se zapojí, rozhodnout dvojí zápis s výpisem — pohyb odsud
 // nemá VS ani protiúčet (lib/integrace-enablebanking.ts), takže se s řádkem
 // výpisu téže banky podle obsahu nepozná a překryv se zdvojí (migrace
-// 20261119100000, hlavička „DVOJÍ ZÁPIS", mez o poskytovateli bez VS). Totéž
+// 20261210100000, hlavička „DVOJÍ ZÁPIS", mez o poskytovateli bez VS). Totéž
 // platí pro Salt Edge.
 const enableBanking: KonektorBanky = {
   poskytovatel: 'enablebanking',

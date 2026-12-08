@@ -1,6 +1,6 @@
 /**
  * Bankovní strana připojení — co z ní zapisuje server a jak (Finance
- * Fáze 0, krok 4, migrace 20261122100000, oddíly 14d, 14e a 14f).
+ * Fáze 0, krok 4, migrace 20261210130000, oddíly 14d, 14e a 14f).
  *
  * Odkud synchronizace pohyby bere, určuje bankovní strana připojení:
  * poskytovatel, spojení (Salt Edge `connection_id`/`consent_id`),

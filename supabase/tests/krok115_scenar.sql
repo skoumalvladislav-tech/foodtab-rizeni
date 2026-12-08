@@ -1,6 +1,6 @@
 -- Scénář pro krok 115 — Finance Fáze 0, krok 5: kategorie nákladů.
 --
--- Migrace: 20261123100000_nakladove_kategorie.sql.
+-- Migrace: 20261210140000_nakladove_kategorie.sql.
 -- Zadání: docs/finance-faze0-zadani.md, oddíl 3, Krok 5.
 --
 -- Pokrývá:

@@ -7,7 +7,7 @@
  * po pobočkách chybí — a stránky to musí říct nahlas, ne ukázat „0 Kč".
  *
  * Kdo nemá účet, rozhoduje JEN databáze: funkce
- * `public.pobocky_bez_aktivniho_uctu` (migrace 20261121100000). Vypnutý
+ * `public.pobocky_bez_aktivniho_uctu` (migrace 20261210120000). Vypnutý
  * účet je totéž co žádný. Dřív si to každá stránka počítala sama a Rozpočty
  * s KPI braly i vypnuté účty.
  *
@@ -136,7 +136,7 @@ export const CHYBA_FIREMNIHO_UCTU =
 
 /**
  * Má firma AKTIVNÍ platební účet bez pobočky? Jen ano/ne z databáze
- * (public.firma_ma_firemni_ucet, migrace 20261121100000) — nic o účtu
+ * (public.firma_ma_firemni_ucet, migrace 20261210120000) — nic o účtu
  * neprozradí.
  *
  * Kdo to volá: stránky Financí. Na pobočku je ale pustí jen ten, kdo má
@@ -409,7 +409,7 @@ export const UCET_SE_PRESUNUL = 'Platební účet mezitím někdo přesunul na j
 /**
  * Patří účet pořád tam, kde ho člověk při výběru viděl? Ptá se až PO
  * založení připojení: od té chvíle účet přesune jen ten, kdo smí udělovat
- * schvalování (migrace 20261122100000, 14a). Chyba dotazu = ne.
+ * schvalování (migrace 20261210130000, 14a). Chyba dotazu = ne.
  */
 export async function ucetZustalNaPobocce(klient: KlientUctu, tenantId: string, vybrany: VybranyUcet): Promise<boolean> {
   try {
@@ -527,7 +527,7 @@ export function vetaUctuMimoPobocekFirmy(ucty: readonly UcetMimoPobocky[]): stri
  * (app/[rozsah]/finance/integrace/banka/akce.ts).
  *   * 23505 = na účet už míří živé připojení (index jednoho připojení na účet);
  *   * 23514 + „vypnutý" = účet je vypnutý (spoušť
- *     app.hlida_pripojeni_vypnuteho_uctu, 20261121100000).
+ *     app.hlida_pripojeni_vypnuteho_uctu, 20261210120000).
  */
 export function hlaskaZalozeniPripojeni(chyba: { code?: string | null; message?: string | null } | null | undefined): string {
   if (chyba?.code === '23505') return 'Tenhle platební účet už má živé bankovní připojení.'

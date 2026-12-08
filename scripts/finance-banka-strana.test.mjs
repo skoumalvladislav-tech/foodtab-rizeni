@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Bankovní strana připojení — co z ní zapisuje server (Finance Fáze 0,
- * krok 4, migrace 20261122100000, oddíly 14d, 14e a 14f; kontroly 2. 12.):
+ * krok 4, migrace 20261210130000, oddíly 14d, 14e a 14f; kontroly 2. 12.):
  * lib/banka/strana-pripojeni.ts a cesty appky, které ho volají.
  *
  * Pusť `node scripts/finance-banka-strana.test.mjs`.
@@ -366,7 +366,7 @@ await okAsync('souhlas: bez práva, s divnou odpovědí, bez klíče služby, u 
   }
 })
 {
-  const mig = cist('supabase/migrations/20261122100000_pravo_schvalovat_platby.sql')
+  const mig = cist('supabase/migrations/20261210130000_pravo_schvalovat_platby.sql')
   const spoust = mig.match(/create function app\.integrace_pripojeni_hlida_cil_schvalovani\(\)[\s\S]*?end \$\$;/)?.[0] ?? ''
   const pole = [...spoust.matchAll(/foreach v_klic in array array\[([^\]]*)\]/g)].map((m) => [...m[1].matchAll(/'(\w+)'/g)].map((x) => x[1]))
   ok('souhlas: klíče účtu v appce = klíče spojení a účtu ve spoušti 14d',

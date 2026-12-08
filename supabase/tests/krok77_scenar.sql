@@ -38,7 +38,7 @@ select set_config('test.user_id', :'majitel', false);
 \echo '== 1. Počáteční zůstatek + transakce ==========================='
 
 -- Počáteční zůstatek přihlášený nezapíše (sloupcový grant na založení
--- účtu, 20261121100000 — Finance Fáze 0, krok 3): účet s ním založí
+-- účtu, 20261210120000 — Finance Fáze 0, krok 3): účet s ním založí
 -- služba, transakce a zůstatek dál jako přihlášená majitelka.
 reset role;
 insert into public.platebni_ucty (tenant_id, branch_id, nazev, typ, pocatecni_zustatek_haleru)

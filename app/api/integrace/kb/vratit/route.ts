@@ -29,7 +29,7 @@ import { dokoncitNavratZBanky, navratPatriZahajiteli, type KlientSluzby } from '
  *
  * Údaje ze souhlasu (seznam účtů, platnost, kdo souhlas v bance dal)
  * i nový přístup k bance (refresh token) přihlášený nezapíše (spoušť
- * 14d, tajemství 14f, migrace 20261122100000) — ukládá je server jako
+ * 14d, tajemství 14f, migrace 20261210130000) — ukládá je server jako
  * služba (`dokoncitNavratZBanky` → `zapsatSouhlasBanky`, vybraný účet
  * tím nemění) a jediný bankovní účet pak vybere funkce
  * `vybrat_bankovni_ucet` pod přihlášeným (14e). Kontrola 2. 12., nález 2.

@@ -11,7 +11,7 @@
  * zásah do míst, která s bankou nemají nic společného. Teď:
  *
  *   * pohyb z jakékoli banky má jeden tvar (`PohybBanky`) a jeden zdroj
- *     v databázi (`banka_api`, migrace 20261119100000);
+ *     v databázi (`banka_api`, migrace 20261210100000);
  *   * co umí konkrétní banka, ví jen její konektor;
  *   * úloha i tlačítko berou konektory z registru — nová banka = nový
  *     konektor v `lib/banka/konektory.ts`, nic jiného.

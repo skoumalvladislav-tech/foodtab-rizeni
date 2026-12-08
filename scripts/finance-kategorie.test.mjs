@@ -55,7 +55,7 @@ const cist = (cesta) => readFileSync(cesta, 'utf8').split('\r\n').join('\n')
 const cistJestli = (cesta) => (existsSync(cesta) ? cist(cesta) : '')
 const bezKomentaru = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
 
-const MIGRACE = cist('supabase/migrations/20261123100000_nakladove_kategorie.sql')
+const MIGRACE = cist('supabase/migrations/20261210140000_nakladove_kategorie.sql')
 const SCENAR = cist('supabase/tests/krok115_scenar.sql')
 
 /** Řádky ('vstup', 'výsledek' | null) mezi značkami ve scénáři. */

@@ -76,7 +76,7 @@ select case when count(*) filter (where c.column_name is null) = 0
             then 'PŘIPRAVENO: schéma má vše, co suchý běh potřebuje — pusťte BLOK 2.'
             else 'CHYBÍ: ' || string_agg(p.tabulka || '.' || p.sloupec, ', ' order by p.tabulka, p.sloupec)
                    filter (where c.column_name is null)
-                 || ' — databáze ještě nemá nasazenou Fázi 0 (migrace 20261119100000 a 20261120100000). BLOK 2 NEPOUŠTĚJTE.'
+                 || ' — databáze ještě nemá nasazenou Fázi 0 (migrace 20261210100000 a 20261210110000). BLOK 2 NEPOUŠTĚJTE.'
        end as zprava
   from (values ('transakce', 'protiucet'),
                ('transakce', 'zdroj'),

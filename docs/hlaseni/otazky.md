@@ -2404,7 +2404,7 @@ od 25. 6. 2025; automatické párování sahá 180 dní zpět).
 
 ## 113. Smí pobočka zapisovat platby a zůstatky na účet své pobočky?
 
-**Vzniklo:** 20. 11. 2026 (Finance Fáze 0, krok 1). V migraci `20261119100000` označené `ROZHODNOUT`.
+**Vzniklo:** 20. 11. 2026 (Finance Fáze 0, krok 1). V migraci `20261210100000` označené `ROZHODNOUT`.
 
 - **Teď:** nejopatrnější varianta, jako před krokem 1. Pohyby i zůstatky na účtech zapisuje jen člověk
   s právem na Finance za **celou firmu**. Člověk s rozsahem jen pobočky nezapíše nic, ani ruční platbu.
@@ -2430,7 +2430,7 @@ od 25. 6. 2025; automatické párování sahá 180 dní zpět).
 
 ## 115. Zrušit čtení přístupových údajů přes databázi i u rezervací?
 
-**Vzniklo:** 20. 11. 2026 (Finance Fáze 0, krok 1, zkouška 6). V migraci `20261119100000` označené
+**Vzniklo:** 20. 11. 2026 (Finance Fáze 0, krok 1, zkouška 6). V migraci `20261210100000` označené
 `ROZHODNOUT`.
 
 - **Teď:** přístupové údaje k bance databáze přihlášenému nevydá. Server je přečte sám až po ověření práva
@@ -2913,7 +2913,7 @@ krok 1. Nic jsem na něm neměnil.**
 - **Teď:** stránky Financí místo varování „pobočky nemají účet" jen vysvětlí, že pobočky platí přes firemní
   účet, když má firma aspoň jeden **aktivní účet bez pobočky** — bez ohledu na druh účtu (banka, pokladna,
   karta). V kódu je to označené `ROZHODNOUT` ve funkci `public.firma_ma_firemni_ucet` (migrace
-  `20261121100000_pobocky_ucty.sql`) a v `lib/finance-ucty-pobocek.ts`.
+  `20261210120000_pobocky_ucty.sql`) a v `lib/finance-ucty-pobocek.ts`.
 - **Volím:** každý aktivní účet bez pobočky, protože tak firemní účet popisuje zadání. V ostré databázi je
   dnes jediný aktivní účet bez pobočky (bez čísla); jeho druh jsem nečetl.
 - **Když to má být jinak:** má-li se počítat jen bankovní účet, přibude ve funkci jedna podmínka na druh
@@ -2930,8 +2930,514 @@ krok 1. Nic jsem na něm neměnil.**
   firmu, a ten firemní účet vidí i sám. Kdo má finance jen na pobočce, by se ale přímým voláním databáze
   dozvěděl, jestli firma má firemní účet, který on sám nevidí.
 - **Volím:** nechat to tak, protože zadání dodatku tu odpověď výslovně chtělo pro den, kdy se Finance otevřou
-  i lidem na pobočkách. V kódu je to označené `ROZHODNOUT` v migraci `20261121100000_pobocky_ucty.sql`
+  i lidem na pobočkách. V kódu je to označené `ROZHODNOUT` v migraci `20261210120000_pobocky_ucty.sql`
   (oddíl 1b) a v `lib/finance-ucty-pobocek.ts`.
 - **Když to má být jinak:** funkce pustí jen toho, kdo má finance za celou firmu. Člověk s Financemi jen na
   pobočce dostane odmítnutí. Stránky se nezmění, protože mu ji dnes nevolají. Ve scénáři `krok113` se otočí
   kontroly pobočkových čtenářů.
+
+## 290. Zálohy v nákladech: počítat „to větší z vyděláno a zálohy“?
+
+> **ROZHODNUTÍ ŠÉFÍKA (29. 11.): „pravidlo 290 platí."** Náklad na
+> člověka za měsíc = to větší z vyděláno a zálohy (`lib/naklady-lidi.ts`,
+> Finance → Náklady práce a Výdělky → Náklady na lidi). Bez migrace.
+
+**Vzniklo:** 29. 11. 2026, návrh rozdělení Docházky
+(`docs/dochazka-menu-navrh.md`, oddíl 3). Zadání: zálohy vedení se
+počítají do celkových nákladů, stejně jako zálohy zaměstnanců.
+
+- **Teď:** Finance → Přehled → Náklady práce sčítá jen *vydělané* mzdy
+  (docházka × sazba). Kdo nemá sazbu nebo nepíchá (typicky majitel
+  a vedení), má vyděláno 0 a jeho zálohy nejsou v nákladech nikde.
+- **Návrh:** náklad na člověka za měsíc = **to větší** z vyděláno
+  a zálohy. U zaměstnance se sazbou zůstane vyděláno (záloha je kus
+  mzdy, nepočítá se dvakrát), u majitele a vedení bez sazby jejich
+  zálohy. Nikde se nemusí označovat, kdo je vedení.
+- **Slabé místo:** kdo si vybere víc, než vydělal, a přeplatek se mu
+  strhne příští měsíc, toho náklad za oba měsíce vyjde vyšší
+  o přeplatek.
+- **Když to má být jinak:** „vyděláno + zálohy jen u lidí, kteří
+  v měsíci nemají žádnou sazbu“. Je to účetně čistší, ale vedoucí se
+  sazbou, který nepíchá, by měl náklad 0 i se zálohou. Obojí je jedna
+  funkce v `lib/`, bez migrace.
+
+## 291. Bere si majitel zálohy přes Foodtab?
+
+> **ROZHODNUTÍ ŠÉFÍKA (29. 11.): „beru si zálohy přes foodtab."**
+> Výjimka „ne majitel“ se ruší migrací
+> `20261201110000_zaloha_i_majiteli.sql` (scénář krok131, krok57 oddíl e
+> upravený). Majitel bez pobočky se nabízí na každé pobočce firmy jako
+> ostatní lidé „celé firmy“. **Do ostré databáze až po `db push` na
+> pokyn.**
+
+**Vzniklo:** 29. 11. 2026, tamtéž (oddíl 1, „Zálohy v nákladech dnes“).
+
+- **Teď:** majitel **bez domovské pobočky** se v nabídce „Komu“ u záloh
+  nenabízí. V databázi je to napsané výslovně (`app.patri_k_zaloze`,
+  migrace 20260924120000): „zálohu si nebere a v nabídce každé pobočky
+  by jen překážel“. Nabídne se jen tehdy, když má domovskou pobočku
+  nebo na pobočce směnu. Ostatní vedoucí bez pobočky se nabízejí.
+  Záloha navíc potřebuje zaměstnanecký záznam. Majitel bez něj si
+  zálohu zapsat nemůže vůbec.
+- **Otázka:** „moje zálohy“ ze zadání = máte zaměstnanecký záznam
+  s domovskou pobočkou (pak se nic měnit nemusí), nebo se má výjimka
+  „ne majitel“ zrušit (malá migrace, `db push` jen na pokyn)?
+
+## 292. Majitel a vedení bez domovské pobočky v nákladech pobočky
+
+> **ROZHODNUTÍ ŠÉFÍKA (29. 11.): „292 ano."** Zůstává, jak je: kdo nemá
+> domovskou pobočku, je v nákladech jen v pohledu Celá firma.
+
+**Vzniklo:** 29. 11. 2026, tamtéž (oddíl 3).
+
+- **Teď a v návrhu:** mzdy i zálohy se na pobočce počítají podle
+  **domovské pobočky** člověka (`vydelky_prehled`). Kdo ji nemá
+  (typicky majitel), je v nákladech jen v pohledu **Celá firma**.
+- **Když to má být jinak:** zálohy lidí bez domovské pobočky připsat
+  pobočce, **na které se vydaly** (záloha ji má zapsanou). Chce to
+  novou databázovou funkci (migrace) a rozdělení mzdy podle místa
+  práce by pak přirozeně přišlo na řadu taky (stará otázka u Výdělků
+  po dnech, bod C migrace 20260925130000).
+
+## 293. Přehled po lidech s hodinami za měsíc (fáze 2, migrace)
+
+> **ROZHODNUTÍ ŠÉFÍKA (29. 11.): „293 ano."** Fáze 2 je hotová ve větvi
+> `dochazka-menu-rozdeleni`: `public.dochazka_po_lidech`
+> (`20261201100000_dochazka_po_lidech.sql`, scénář krok130). Do `db push`
+> ukazuje obrazovka seznam lidí bez hodin a s poznámkou, že hodiny
+> přibudou po nasazení databáze.
+
+**Vzniklo:** 29. 11. 2026, tamtéž (oddíl 4, bod 8).
+
+- **Návrh fáze 1 (bez migrace):** Zaměstnanci → Docházka ukáže „Teď
+  v práci“, „Neukončené“ a lidi s odkazem na jejich docházku po dnech.
+  Hodiny za měsíc u každého člověka v seznamu ještě nebudou.
+- **Fáze 2:** nová funkce `public.dochazka_po_lidech` (odpracováno,
+  počet dní, neukončené a „teď v práci“ za měsíc u každého člověka).
+  Musí být v databázi, protože vedoucí s docházkou, ale bez Rozpisu
+  směn, seznam zaměstnanců přímo nepřečte. Hodiny se navíc mají počítat
+  stejně jako ve mzdě. `db push` jen na pokyn.
+- **Otázka:** dělat fázi 2 hned po fázi 1, nebo počkat, jestli seznam
+  s odkazy stačí?
+
+## 294. Zaměstnanci na telefonu pod „Více“?
+
+> **ROZHODNUTÍ ŠÉFÍKA (29. 11.): „294 místo vzkazů."** Zaměstnanci stojí
+> v menu před Vzkazy a úkoly, takže kdo je vidí (docházka, mzdy nebo
+> zálohy ostatních), má je na telefonu ve spodní liště místo Vzkazů.
+> Vzkazy jsou pro něj pod „Více“. Ostatním lišta zůstává.
+
+**Vzniklo:** 29. 11. 2026, tamtéž (oddíl 2).
+
+- **Návrh:** spodní lišta zůstává Dnes · Směny · Docházka · Vzkazy.
+  Bere první čtyři položky, takže Zaměstnanci stojí v menu až za
+  Vzkazy a úkoly a na telefonu jsou pod „Více“ (o ťuknutí dál).
+- **Když to má být jinak:** pro vedení dát Zaměstnance do lišty místo
+  Vzkazů. To by ale vedení schovalo Vzkazy, které potřebuje každý den
+  (proto se Vzkazy do lišty 8. 9. dostaly).
+
+## 295. Moje zálohy při volbě firmy „neukazovat“
+
+> **ROZHODNUTÍ ŠÉFÍKA (29. 11.): „295 ne."** Čteno jako „ne jinak“: záložka
+> Moje zálohy zůstává vždycky, při „neukazovat“ ukáže jen zálohy
+> k potvrzení a větu, že přehled firma neukazuje. Kdyby „ne“ mělo
+> znamenat „záložku při neukazovat schovat“, je to malá úprava
+> v `app/[rozsah]/dochazka/zalozky-prava.ts` (přečíst volbu firmy)
+> a vrátit zálohy k potvrzení na Moje docházku. Bez migrace.
+
+**Vzniklo:** 29. 11. 2026, tamtéž (oddíl 2, Moje docházka → Zálohy).
+
+- **Návrh:** záložka Moje zálohy se kreslí vždycky. Zálohy k potvrzení
+  ukazuje vždy (potvrdit převzetí musí jít), ale součty, zálohy po
+  dnech a „zbývá k výplatě“ jen podle volby firmy (nastavení na
+  stránce Záloh: odečítat / jen ukázat / neukazovat), stejně jako
+  dnes dlaždice a Můj účet.
+- **Když to má být jinak:** při „neukazovat“ záložku úplně schovat
+  a zálohy k potvrzení nechat na Moje docházce, kde jsou dnes.
+
+## 296. Kdo s právem „úkoly v Choice“ vidí kontakt hosta
+
+**Vzniklo:** 30. 11. 2026, změna rezervace v Choice rukama obsluhy
+(`docs/rezervace-choice.md`, „Když se má změnit rezervace v Choice“).
+
+- **Vybral jsem:** kdo má právo „Dostávat úkoly změnit rezervaci
+  v Choice“, vidí na stránce úkolu jméno hosta, čas, počet a **nový
+  telefon nebo e-mail**, když se právě ten mění (i dnešní telefon
+  z Choice, aby věděl, co přepisuje). Jinak by změnu na tabletu
+  neudělal. Právo **není označené jako citlivé**, protože ho má
+  dostat běžná obsluha.
+- **Proč opatrně dost:** do push na zamčené obrazovce jméno ani
+  kontakt nejdou nikdy (jen číslo rezervace, den, čas, počet,
+  pobočka). Kontakt ukazuje až stránka po přihlášení a jen tomu, kdo
+  právo má **na té pobočce**.
+- **Když to má být jinak:** (a) právo označit jako citlivé — v migraci
+  jedno slovo (`sensitive true`, nová migrace), Nastavení → Zařazení
+  ho pak ukáže se štítkem „citlivé“; nebo (b) obsluze kontakt neukazovat vůbec a změnu
+  kontaktu dělat jen tomu, kdo rezervace zapisuje — úprava ve funkci
+  `rezervace_zmena_zdroje` (maskovat i pro `zmeny_zdroje`) a nová
+  migrace.
+
+## 297. Úkol v Choice k rezervaci, jejíž den už proběhl
+
+**Vzniklo:** 30. 11. 2026, tamtéž.
+
+- **Vybral jsem:** úkol k rezervaci, jejíž den už proběhl, se nikomu
+  nepošle (ani tomu, kdo si píchne příchod). Úkol, který už odešel,
+  ale zůstane otevřený („Čeká na obsluhu“) a visí ve zvonečku, dokud
+  ho někdo nepotvrdí „Hotovo v Choice“ nebo neodvolá. Nic se neuzavírá
+  samo podle kalendáře — nechtěl jsem, aby úkol zmizel jen proto, že
+  minula půlnoc.
+- **Když to má být jinak:** uzavřít ho samo po skončení provozního
+  dne rezervace (nový stav „propadlo“ a úloha v plánovači) — nová
+  migrace, scénář `krok140` se rozšíří.
+
+## 298. K jakým měsícům jde zálohu přiřadit?
+
+**Vzniklo:** 1. 12. 2026, záloha patří k měsíci (zadání „u vyplácení
+záloh přidej možnost, aby se vydaná záloha vztahovala k určitému
+měsíci“; migrace `20261203100000_zalohy_mesic.sql`).
+
+- **Vybral jsem:** k měsíci výplaty, k předchozímu, nebo
+  k následujícímu. Výchozí je měsíc výplaty — kdo na výběr nesáhne,
+  zapíše zálohu jako dosud. Hlídá to databáze dvakrát: omezení na
+  tabulce (platí pro každou cestu dovnitř) a funkce výplaty (kvůli
+  srozumitelné hlášce).
+- **Proč opatrně:** projde nejčastější případ (záloha za listopad
+  vyplacená začátkem prosince) i záloha dopředu na příští měsíc.
+  Neprojde překlep o půl roku nebo o rok, který by tiše snížil
+  výplatu v měsíci, kam záloha nepatří.
+- **Když to má být jinak:** širší rozsah (např. ±2 měsíce) je úprava
+  omezení `advances_mesic_u_vyplaty` a dvou podmínek ve funkcích
+  `vyplatit_zalohu` a `zmenit_mesic_zalohy` — nová migrace, scénář
+  `krok141` se upraví.
+
+## 299. Do kdy jde měsíc u vyplacené zálohy změnit?
+
+**Vzniklo:** 1. 12. 2026, tamtéž.
+
+- **Vybral jsem:** měsíc u už vyplacené zálohy jde změnit jen **do
+  konce měsíce, který následuje po měsíci výplaty** (vyplacená
+  v listopadu → do 31. 12.). Pak už ne. Uzávěrku mezd Foodtab nemá
+  (mzdy počítá účetní ve svém programu), takže tohle je náhrada: aby
+  se záloha nepřestěhovala v mzdách, které už mohou být spočítané.
+  Měnit smí jen ten, kdo smí zálohu vyplatit a stornovat
+  (`advances.manage` na pobočce, kde se vydala); každá změna jde do
+  auditu se starým i novým měsícem. Storno zůstává, jak bylo.
+- **Když to má být jinak:** (a) měnit kdykoli — vyndat jednu podmínku
+  ve funkci `zmenit_mesic_zalohy` (nová migrace); (b) zavést uzávěrku
+  mezd („Mzdy za listopad uzavřené“) — větší práce, nová tabulka
+  a obrazovka.
+
+## 300. Kde se záloha za jiný měsíc ukáže
+
+**Vzniklo:** 1. 12. 2026, tamtéž.
+
+- **Vybral jsem:**
+  - **Výdělky, Náklady na lidi, Můj výdělek, Moje zálohy:** záloha se
+    počítá v měsíci, ke kterému patří.
+  - **Po dnech** (Výdělky → Po dnech, Moje zálohy): záloha stojí
+    v tabulce měsíce, ke kterému patří, ale **na dni výplaty** — i když
+    je to den z jiného měsíce (2. 12. v tabulce listopadu), s poznámkou
+    „vyplaceno v jiném měsíci“. Den se nemění, aby neříkal nepravdu
+    o tom, kdy peníze přešly z ruky do ruky. Součet dnů je dál přesně
+    součet po lidech.
+  - **Seznam na stránce Zálohy** (běžný měsíc): zálohy vyplacené
+    v tomhle měsíci **i** zálohy, které k němu patří (třeba vyplacená
+    v listopadu dopředu na prosinec). Součet „za prosinec“ je jen
+    z těch, které k prosinci patří — stejné číslo jako ve Výdělcích;
+    vyplacené teď za jiný měsíc se uvedou zvlášť („k jinému měsíci …“).
+  - **Moje zálohy** jdou o jeden měsíc dopředu (zálohy vyplacené
+    dopředu na příští měsíc). Můj výdělek do budoucna dál nejde.
+  - **Ranní přehled** (e-mail) zůstává podle dne výplaty — je to
+    hotovost, která ten den odešla z pokladny.
+- **Když to má být jinak:** zálohu v Po dnech posadit na první den
+  měsíce, ke kterému patří (místo dne výplaty) — úprava funkcí
+  `vydelky_po_dnech` a `muj_pracovni_ucet`, nová migrace.
+
+## 301. Změna měsíce: dát vědět zaměstnanci? Blokovat při pozastavení?
+
+**Vzniklo:** 1. 12. 2026, tamtéž.
+
+- **Vybral jsem:** zaměstnanec o změně měsíce **upozornění nedostane**
+  — vidí ji v Moje zálohy a změna je v auditu. Pozastavení záloh
+  změnu měsíce **neblokuje** (není to nová výplata, peníze už předal).
+  Potvrzení převzetí (PIN, telefon, majitel) se změnou měsíce nemění;
+  potvrzuje se převzetí peněz, ne měsíc.
+- **Když to má být jinak:** upozornění při změně = jedno volání
+  `app.notifikovat` ve funkci `zmenit_mesic_zalohy` a věta v textech
+  upozornění (nová migrace).
+
+## 302. Píchnout i ve spodní liště jiných modulů?
+
+**Vzniklo:** 1. 12. 2026, spodní lišta na mobilu (zadání „aby
+zaměstnanci dole v liště na mobilu nebo i zvýrazněné jako první viděli
+ikonu na píchání příchodů a odchodů“; `lib/spodni-lista.ts`).
+
+- **Vybral jsem:** Píchnout je první a zvýrazněné v liště **Provozu**
+  (Dnes, Směny, Vzkazy…) — tam je každý zaměstnanec. Ve Financích,
+  Marketingu a v Nastavení zůstává lišta jako dnes, s obrazovkami toho
+  modulu. Píchnout tam není a k Moje docházce se jde přes „Více“.
+- **Proč opatrně:** lišta má pět míst a páté je „Více“. Píchnout navíc
+  by ve Financích vytlačilo jednu jejich obrazovku pod „Více“
+  a do modulů, kde se nepíchá, by šlo jen kvůli tomu.
+- **Když to má být jinak:** Píchnout první všude — v `slozListu`
+  přidat Moje docházku i do lišty ostatních modulů (bez migrace);
+  jedna obrazovka modulu pak spadne pod „Více“.
+
+## 303. Kdo Zaměstnance vidí, ale zálohy nevyplácí
+
+**Vzniklo:** 1. 12. 2026, tamtéž (zadání „pro ty co mají právo vydávat
+zálohy, aby dole v liště na mobilu byl název vyplatit zálohy nebo jen
+zálohy. To bych vyměnil za název zaměstnanci“).
+
+- **Vybral jsem:** Zálohy místo Zaměstnanců dostane do lišty jen ten,
+  kdo smí zálohy vyplácet (`advances.manage`). Kdo Zaměstnance vidí
+  kvůli docházce nebo výdělkům (`attendance.read`, `payroll.read`), ale
+  zálohy nevyplácí, má v liště dál **Zaměstnanci** — Zálohy by mu
+  ukázaly jen „nemáte oprávnění“. Zaměstnanci zůstávají pod „Více“
+  i u toho, kdo má v liště Zálohy. V liště je napsané „Zálohy“, ne
+  „Vyplatit zálohy“ — delší název se do pětiny šířky telefonu nevejde.
+- **Když to má být jinak:** jiné pravidlo je jedna podmínka ve funkci
+  `zkratkaZaloh` (`app/[rozsah]/nabidka.ts`), bez migrace.
+
+## 304. Ťuknutí na Píchnout v liště: rovnou píchnout?
+
+**Vzniklo:** 1. 12. 2026, tamtéž.
+
+- **Vybral jsem:** Píchnout v liště **otevře Moje docházku**, kde je
+  nahoře karta s tlačítky Příchod a Odchod (a odkud se píchá i přes QR
+  z tabletu). Samo ťuknutí do lišty nic nezapíše.
+- **Proč opatrně:** lišta je pod palcem a ťukne se do ní i omylem —
+  při posouvání stránky, s mokrýma rukama. Zapsaný příchod nebo odchod
+  pak musí opravovat vedoucí. Na Moje docházce člověk vidí, jestli je
+  přihlášený jako „v práci“, a ťukne vědomě.
+- **Když to má být jinak:** píchnutí rovnou z lišty (s potvrzením
+  „Píchnout příchod v 8:02?“) — nová malá obrazovka, bez migrace;
+  stejná serverová akce jako na Moje docházce.
+
+## 306. „Mzdu dle kalendáře“: Rozpis, nebo fond pracovní doby?
+
+**Vzniklo:** 1. 12. 2026, osobní karta „Měsíc v číslech“ (zadání „přehled
+odpracovaných hodin, předpokládané hodiny a mzdu dle kalendáře, náklady
+zaměstnavatele na hrubou a čistou mzdu samozřejmě orientační“;
+`app/[rozsah]/dochazka/karta.tsx`, migrace `20261204100000`).
+
+- **Vybral jsem:** „dle kalendáře“ = **Rozpis směn**. Předpoklad za
+  měsíc = uzavřená docházka do dneška + směny v Rozpisu od dneška do
+  konce měsíce (i nevydané, bez zrušených). Je to přesně „Předběžně“
+  z Výdělků, teď jednou funkcí pro obojí (`app.plan_podle_rozpisu`).
+- **Proč:** fond pracovní doby (pracovní dny × hodiny úvazku) Foodtab
+  spočítat neumí — nezná úvazek v hodinách týdně, sazby jsou hodinové
+  a v gastru se dělá i o víkendech a svátcích. Rozpis je to, co
+  vedoucí opravdu naplánoval.
+- **Když to má být jinak:** fond podle kalendáře (pracovní dny měsíce
+  bez svátků z `lib/svatky.ts` × denní úvazek) vedle Rozpisu jako
+  druhý řádek — potřebuje týdenní úvazek u člověka (nový sloupec,
+  migrace).
+
+## 307. Prohlášení poplatníka: kde Foodtab pozná, kdo ho podepsal?
+
+**Vzniklo:** 1. 12. 2026, tamtéž (`lib/mzda-orientacne.ts`).
+
+- **Vybral jsem:** Foodtab to neví, a tak karta počítá **bez
+  podepsaného prohlášení** — bez slevy 2 570 Kč a u malých příjmů se
+  srážkovou daní. Čistá tak vyjde spíš nižší, nikdy vyšší. Karta
+  v „Počítáno jako“ řekne, o kolik by čistá s prohlášením byla vyšší.
+- **Proč opatrně:** lidé si čísla čtou jako slib. Odhad, který vyjde
+  vyšší než výplata, je horší než ten, který vyjde nižší.
+- **Když to má být jinak:** zaškrtávátko „podepsal prohlášení
+  poplatníka“ u člověka (nový sloupec, zapisuje jen kdo má
+  `payroll.manage`). Karta pak počítá se slevou; výpočet to už umí
+  (`rozpocitej(…, { prohlaseni: true })`).
+
+## 308. Doplatek zdravotního pojištění do minimálního základu
+
+**Vzniklo:** 1. 12. 2026, tamtéž.
+
+- **Vybral jsem:** když je hrubá u pojištěného úvazku pod minimální
+  mzdou (22 400 Kč v roce 2026), karta počítá **doplatek do
+  minimálního základu, který platí zaměstnanec** (§ 3 odst. 10 zákona
+  592/1992). Výjimky z § 3 odst. 8 (student, důchodce, OSVČ, rodič na
+  rodičovské, ZTP/P a další, za které pojištění platí stát nebo oni
+  sami) Foodtab nezná. Karta proto řekne, o kolik by čistá bez doplatku
+  byla vyšší.
+- **Taky se nebere:** poměrné snížení minimálního základu, když člověk
+  nastoupí nebo odejde v půlce měsíce nebo je nemocný. Doplatek tak
+  vyjde nejvyšší možný.
+- **Když to má být jinak:** příznak „doplatek neplatí (výjimka § 3
+  odst. 8)“ u člověka (nový sloupec), případně počet dní trvání
+  poměru v měsíci.
+
+## 309. Třetina zdravotního pojištění: zaokrouhlení ± 1 Kč
+
+**Vzniklo:** 1. 12. 2026, tamtéž.
+
+- **Vybral jsem:** zdravotní pojištění celkem 13,5 % z hrubé nahoru na
+  koruny, zaměstnanec z toho třetinu (nahoru), firma zbytek. Součet
+  vždy sedí na zákonné pojistné.
+- **Proč se ptám:** mzdové programy třetinu zaokrouhlují různě. Mezi
+  čistou a náklady firmy se pak odhad může od výplatnice lišit o 1 Kč.
+  U orientačního čísla to nevadí, jen ať to nikoho nepřekvapí.
+- **Když to má být jinak:** jiné pravidlo je jeden řádek
+  v `rozpocitej` (`lib/mzda-orientacne.ts`), bez migrace.
+
+## 310. HPP s měsíční mzdou a další, co karta nebere
+
+**Vzniklo:** 1. 12. 2026, tamtéž.
+
+- **Vybral jsem:** hrubá na kartě je vždycky **hodiny × hodinová
+  sazba** — jinou mzdu Foodtab nezná (`employee_rates` jsou hodinové).
+  Kdo má u HPP pevnou měsíční mzdu, příplatky, prémie nebo náhradu za
+  dovolenou, toho odhad podhodnotí. Dál se nebere: sleva zaměstnavatele
+  na pojistném (zkrácený úvazek), slevy na dani za děti a víc DPP
+  u téhož zaměstnavatele v jednom měsíci (sčítají se pro limit
+  12 000 Kč).
+- **Souvisí s otázkou 108 (Finance, větev Fáze 0):** koeficient odvodů
+  zaměstnavatele pro mzdové náklady pobočky. Karta počítá náklady
+  zaměstnavatele **po druhu úvazku** (HPP hrubá × 1,338; DPP a DPČ pod
+  limitem jen hrubá, nad ním × 1,338) — sazby jsou na jednom místě
+  v `lib/mzda-orientacne.ts`. Až se odpoví na 108, mají Finance i karta
+  počítat stejně.
+- **Když to má být jinak:** měsíční mzda u člověka = nový sloupec
+  a druhá cesta výpočtu hrubé (migrace). Ostatní slevy a příplatky =
+  údaje, které dnes má jen mzdová účetní.
+
+## 311. Sazby v čistém, nebo v hrubém: výchozí volba pro nové firmy
+
+**Vzniklo:** 1. 12. 2026, „taxy u zaměstnanců jsou v čistém, oprav to“
+(`tenant_settings.sazby_jsou`, migrace `20261205100000`).
+
+- **Vybral jsem:** nová firma má **v hrubém** (dosavadní význam).
+  Šéfíkova firma (ke dni migrace jediná v ostré databázi) se migrací
+  přepne na **v čistém**. Přepnout jde v Nastavení → Firma → Hodinové
+  sazby (`settings.manage`, zapisuje se do auditu).
+- **Proč hrubá:** je to opatrnější směr vůči lidem. Firma se sazbami
+  v čistém, která volbu nenastaví, uvidí na kartě čistou **nižší**, než
+  lidé dostanou. Opačná chyba by slibovala víc, než přijde na účet.
+- **Když to má být jinak:** výchozí hodnota je jeden řádek migrace
+  (`default 'hruba'`); případně se volba může ptát při zakládání firmy.
+
+## 312. Sazby v čistém: opatrné předpoklady nafouknou hrubou a náklady
+
+**Vzniklo:** 1. 12. 2026, tamtéž (`hrubaZCiste` v
+`lib/mzda-orientacne.ts`).
+
+- **Vybral jsem:** u sazeb v čistém je čistá daná a karta k ní hledá
+  hrubou. Bere stejné opatrné předpoklady jako u hrubých sazeb (bez
+  prohlášení poplatníka, otázka 307; s doplatkem zdravotního, otázka
+  308). Z čisté tak vyjde **nejvyšší** hrubá a **nejvyšší** náklady
+  firmy. Karta v „Počítáno jako“ řekne, o kolik by firmu člověk stál
+  méně s prohlášením a bez doplatku.
+- **Proč se ptám:** u čistých sazeb je rozdíl velký. Příklad na DPP:
+  čistá 10 300 Kč → bez prohlášení přes limit 12 000 Kč, hrubá
+  15 344 Kč a náklady **20 531 Kč**; s prohlášením zůstane pod limitem
+  a náklady jsou **10 300 Kč**. U hrubých sazeb se stejné předpoklady
+  projeví jen o pár stovek čisté.
+- **Když to má být jinak:** zaškrtávátka u člověka „podepsal prohlášení
+  poplatníka“ a „doplatek neplatí (výjimka § 3 odst. 8)“ (otázky 307
+  a 308). Výpočet obojí už umí, chybí jen údaj u člověka (migrace,
+  zapisuje `payroll.manage`).
+
+## 313. Finance: Náklady na lidi u sazeb v čistém
+
+**Vzniklo:** 1. 12. 2026, tamtéž.
+
+- **Stav:** Finance (Náklady na lidi, `lib/naklady-lidi.ts`,
+  `lib/finance-kpi.ts`) berou výdělek podle sazeb jako mzdový náklad.
+  U sazeb v čistém je skutečný náklad vyšší o daň a odvody: u HPP
+  zhruba o 80 % (čistá 25 000 Kč → náklady 45 583 Kč, opatrně), u DPP
+  pod limitem o srážkovou daň (čistá 10 000 Kč → 11 764 Kč).
+- **Proč jsem to neměnil:** Finance se teď přestavují ve vlastní větvi
+  (Fáze 0) a do těch souborů tahle změna nesahá. Volba firmy je ale
+  v databázi a Finance ji mohou číst (`tenant_settings.sazby_jsou`).
+  Oddíl v Nastavení → Firma to říká: „Náklady na lidi ve Financích
+  s tím zatím nepočítají.“
+- **Návrh:** Finance při sazbách v čistém počítají náklad po lidech
+  přes `orientacniMzda({ …, sazby: 'cista' })`, tedy stejně jako karta.
+  Souvisí s otázkou 108 (koeficient odvodů).
+
+## 318. Rezervace: místo konání akce jako údaj navíc, ne „pobočka“
+
+**Vzniklo:** 2. 12. 2026, větev `rezervace-akce-misto-konani`
+(zadání „přidej možnost do rezervací při přidání akce pobočku catering,
+stánek nebo napsat možnost“).
+
+- **Stav:** Akce dál PATŘÍ pobočce (`branch_id`) a „Místo konání“ je
+  nový výběr vedle ní: Na pobočce / Catering / Stánek / Jiné… (u Jiné…
+  povinný vlastní text, u cateringu a stánku nepovinné upřesnění). U akce
+  mimo pobočku se výběr pobočky jmenuje „Zajišťuje pobočka“.
+- **Proč takhle, a ne „Catering“ místo pobočky v jednom výběru:** podle
+  pobočky se rozhoduje, kdo akci vidí a mění (práva a RLS), komu jde
+  upozornění, do kterého kalendáře, Rozpisu směn a ranního souhrnu patří
+  a v jakém časovém pásmu se počítá provozní den. Akce bez pobočky by
+  z toho všeho vypadla. Catering vždycky někdo zajišťuje — kuchyně
+  a lidé té pobočky.
+- **Otázka:** Sedí to tak? Kdyby catering zajišťovala „firma“ bez
+  pobočky (např. centrální kuchyně), je to větší změna práv a kalendářů
+  — samostatné zadání.
+
+## 319. Rezervace: počítat hosty cateringu a stánku do pobočky?
+
+**Vzniklo:** 2. 12. 2026, tamtéž.
+
+- **Stav:** Akce na cateringu, stánku nebo jinde se dál počítá do hostů
+  pobočky, která ji zajišťuje — v okénku hostů v Rozpisu směn, v souhrnu
+  dne v kalendáři i v ranním souhrnu (jako dnes; nic se nezměnilo).
+- **Proč:** kuchyně té pobočky jídlo chystá, takže počet porcí pro ni
+  platí. Pro obsluhu v sále ale 80 hostů na zámku nepřijde.
+- **Otázka:** Má se u akcí mimo pobočku počet hostů ukazovat zvlášť
+  (např. „25 hostů + 80 na cateringu“), nebo je vynechat? Zatím zůstává
+  dnešní součet — nejopatrnější, nic nezmizí.
+
+## 320. Rezervace: pevný seznam míst konání, nebo vlastní za firmu?
+
+**Vzniklo:** 2. 12. 2026, tamtéž.
+
+- **Stav:** Volby jsou pevné (Na pobočce, Catering, Stánek, Jiné…)
+  a konkrétní místo se píše do pole „Kde“ (do 120 znaků). Kalendář
+  ukazuje „Catering: Firma ABC“, „Stánek: Farmářský trh“, „Jinde: …“.
+- **Otázka:** Chcete si místa pojmenovat a uložit za firmu (třeba
+  „Stánek Náměstí“, „Catering Zámek“), ať se nepíšou pokaždé? To by byla
+  nová tabulka a nastavení — samostatné zadání. Do Choice ani do
+  příjmového API se místo konání neposílá a import ho nemění.
+
+## 321. Lidé → Archiv: rozpracované směny, otevřený příchod a Výdělky
+
+**Vzniklo:** 2. 12. 2026, větev `zamestnanci-archiv` (zadání „při
+vymazání zaměstnance z registru se člověk odebral i ze seznamu lidé,
+přesunul bych ho do archivu“). Hlášení
+`docs/hlaseni/stav-2026-12-02-lide-archiv.md`.
+
+- **Stav:** „Smazat“ v Lidech je teď „Do archivu“. Člověk zmizí z Lidí
+  a objeví se v Nastavení → Lidé → Archiv, odkud ho jde vrátit
+  („Vrátit zpět“ — se stejným zařazením a právy). Nic se nemaže. Kdo má
+  účet, přestane do firmy vidět (členství se pozastaví jako dosud).
+- **a) Budoucí směny — zvoleno: přesun odmítnout.** Dokud má člověk
+  v Rozpisu naplánovanou směnu, která ještě nezačala, do Archivu nejde;
+  hláška řekne kolik a od kdy a poradí směny přeřadit nebo zrušit.
+  Proč: směna člověka v Archivu by v Rozpisu dál visela pod jeho jménem
+  a počítala by se do hodin i do exportu, ale uložit ani přeřadit by ji
+  nešlo (výběr „Kdo“ ho už nenabízí). **Otázka:** Má to tak zůstat, nebo
+  má program při přesunu budoucí směny sám uvolnit jako neobsazené?
+- **b) Neukončený příchod — zvoleno: přesun odmítnout.** S příchodem bez
+  odchodu (za posledních 31 dní) do Archivu nejde; nejdřív v Docházce
+  doplnit odchod, nebo příchod stornovat. Proč: „Doplnit odchod“ nabízí
+  jen lidi z Lidí, takže by příchod visel v Neukončených a ukončit by
+  nešel. **Otázka:** Nebo ho má program při přesunu ukončit sám? Tím by
+  sám určil odpracované hodiny — proto zatím ne.
+- **c) Výdělky, Docházka po dnech, náklady na lidi ve Financích —
+  zvoleno: beze změny.** Člověk v Archivu z nich zmizí i za minulé
+  měsíce. Stejně to bylo i u dosavadního „Smazat“. Záznamy docházky,
+  směn a záloh zůstávají a s vrácením se všude objeví zpátky. Obrazovky
+  to teď říkají nahlas: Archiv, potvrzení přesunu i hláška po něm.
+  **Otázka:** Mají lidé v Archivu ve Výdělcích a v Docházce zůstat za
+  měsíce, kdy pracovali? Je to změna výpočtů mezd — samostatné zadání.
+- **d) Upozornění k rezervacím.** Výběr lidí pro upozornění (akce,
+  rezervace, ranní souhrn) se při přesunu nemaže a po vrácení platí
+  zase. Člověka v Archivu upozornění přeskočí. Když byl na pobočce
+  vybraný pro souhrn jen on, chová se to jako „nikdo nevybraný“ — souhrn
+  jde všem s právem na rezervace (dosavadní chování). **Otázka:** Je to
+  tak správně, nebo má souhrn v tom případě nechodit nikomu?
+- **e) PIN na kiosku** zůstává uložený a po vrácení platí. Kiosek
+  člověka v Archivu nepřijme. Mazat PIN při přesunu by znamenalo
+  nastavovat ho po vrácení znovu.

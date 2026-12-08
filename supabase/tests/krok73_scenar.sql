@@ -132,7 +132,7 @@ select pg_temp.check('přímý UPDATE na integrace_tajemstvi spadne na chybějí
 \echo ''
 \echo '== 3. Tajemství jde jen přes RPC ============================'
 
--- Přístup k BANCE od migrace 20261122100000 (14f) RPC přihlášenému
+-- Přístup k BANCE od migrace 20261210130000 (14f) RPC přihlášenému
 -- neuloží ani majiteli — ukládá ho jen server (app.banka_uloz_tajemstvi,
 -- jen service_role). Ukládání a rotace se proto zkouší tou funkcí, mimo
 -- roli authenticated; RPC musí odmítnout.
@@ -145,7 +145,7 @@ select app.banka_uloz_tajemstvi(:'tenant', :'pripojeni', :'majitel', 'sifrovany-
 set role authenticated;
 select set_config('test.user_id', :'majitel', false);
 
--- Přístupové údaje k BANCE od migrace 20261119100000 RPC přihlášenému
+-- Přístupové údaje k BANCE od migrace 20261210100000 RPC přihlášenému
 -- nevydá (čte je jen server přes integrace_overit_spravu, krok111).
 -- Uložená šifra se proto ověřuje přímo v tabulce, mimo roli authenticated.
 select pg_temp.check('RPC přihlášenému majiteli šifru k bance nevydá (42501)',

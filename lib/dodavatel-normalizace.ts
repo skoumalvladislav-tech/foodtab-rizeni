@@ -4,7 +4,7 @@
  *
  * Databáze má TUTÉŽ definici (app.dodavatel_normalizovat_ico,
  * app.dodavatel_normalizovat_nazev, app.dodavatel_klic v migraci
- * 20261123100000_nakladove_kategorie.sql). Rozhoduje databáze — tady je
+ * 20261210140000_nakladove_kategorie.sql). Rozhoduje databáze — tady je
  * kopie jen pro obrazovky (seskupení, nápověda u návrhu). Shodu hlídá
  * scripts/finance-kategorie.test.mjs nad společnými příklady ze scénáře
  * krok115 a nad textem migrace.

@@ -117,7 +117,7 @@ select set_config('test.user_id', :'majitel', false);
 -- (Zdroj csv_banka, ne fio_api: platbu „z Fio" od migrace 20261008120000
 -- zapisuje jen synchronizace — tady jde o externí ID, ne o zdroj.)
 -- Řádek výpisu (csv_banka) zapisuje import nebo služba — přímým zápisem
--- přihlášeného jen ruční platba (20261119100000). Proto jako vlastník
+-- přihlášeného jen ruční platba (20261210100000). Proto jako vlastník
 -- databáze; viditelnost (RLS) se dál zkouší pod authenticated.
 reset role;
 insert into public.transakce (tenant_id, ucet_id, smer, castka_haleru, datum, protistrana, vs, zdroj, externi_id)

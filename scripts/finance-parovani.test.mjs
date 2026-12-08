@@ -442,7 +442,7 @@ console.log('\n== Návrhy párování (navrhyParovani) ==')
       && jeden([p('t', 250000, { vs: '31' })], [fa('d', -10000, { vs: '31', mena: 'EUR' })]).length === 0)
 
   // Důvody: stejné kódy jako databáze (CHECK platby_faktury_duvod_kod a zapsat_navrhy_parovani)
-  const migrace = cist('supabase/migrations/20261120100000_parovani_pravidla.sql')
+  const migrace = cist('supabase/migrations/20261210110000_parovani_pravidla.sql')
   const kodyTs = Object.keys(DUVODY_NAVRHU).sort().join()
   const vZapisu = /v_duvod not in \(([^)]*)\)/.exec(migrace)?.[1] ?? ''
   const kodyDb = [...vZapisu.matchAll(/'([^']+)'/g)].map((m) => m[1]).sort().join()
@@ -512,7 +512,7 @@ console.log('\n== Stav faktury, jisté shody a návrhy jdou přes databázi ==')
     // Regulárka z akce proti hláškám, které databáze opravdu píše (tělo
     // app.vratit_fakturu_mezi_neuhrazene v migraci kroku 2).
     const vzor = /const vidiPlatby = \/([^/]+)\/\.test\(zprava\)/.exec(fakturyAkce)?.[1]
-    const migraceVratit = cist('supabase/migrations/20261120100000_parovani_pravidla.sql')
+    const migraceVratit = cist('supabase/migrations/20261210110000_parovani_pravidla.sql')
     const zacatek = migraceVratit.indexOf('create function app.vratit_fakturu_mezi_neuhrazene(')
     const telo = zacatek < 0 ? '' : migraceVratit.slice(zacatek, migraceVratit.indexOf('end $$;', zacatek))
     const hlasky = [...telo.matchAll(/raise exception '([^']+)'/g)].map((m) => m[1])
@@ -584,7 +584,7 @@ console.log('\n== Zkouška 11: migrace kroku 2 nesahá omezeními na existujíc�
   // jen text migrace. Povolené: CHECK nad novým sloupcem duvod a částečný
   // unikátní index návrhů (výslovně v zadání, ROZHODNOUT v migraci);
   // cokoli dalšího jen NOT VALID.
-  const sql = cist('supabase/migrations/20261120100000_parovani_pravidla.sql').replace(/--.*$/gm, '')
+  const sql = cist('supabase/migrations/20261210110000_parovani_pravidla.sql').replace(/--.*$/gm, '')
   const TABULKY = '(faktury|transakce|platby_faktury|kontakty)'
   const prikazy = sql.split(';').map((s) => s.replace(/\s+/g, ' ').trim())
   const omezeni = prikazy.filter((p) => new RegExp(`^alter table (only )?(if exists )?public\\.${TABULKY} `, 'i').test(p)

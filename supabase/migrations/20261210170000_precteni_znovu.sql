@@ -38,7 +38,7 @@
 -- Nové jsou jen tabulky, funkce, politiky a granty; CHECKy jen nad novými
 -- tabulkami. Ostrá data se nemění.
 --
--- REDEFINICE (poslední definice v této větvi: 20261125100000, krok 7)
+-- REDEFINICE (poslední definice v této větvi: 20261210160000, krok 7)
 --   * app.faktury_oznacit_duplicitu() — tělo hledání originálu se
 --     přesunulo do nové app.faktura_najit_original(), kterou volá i
 --     potvrzení návrhu (jedno pravidlo kroku 7 pro vložení i pro faktury
@@ -477,7 +477,7 @@ $$;
 revoke all on function app.faktura_najit_original(uuid, uuid, text, text, text, integer, text, date, uuid, text, text)
   from public, anon, authenticated, service_role;
 
--- REDEFINICE spouště z 20261125100000 (krok 7) — viz hlavička. Stejné
+-- REDEFINICE spouště z 20261210160000 (krok 7) — viz hlavička. Stejné
 -- jméno, stejná spoušť, stejné chování; hledání je v
 -- app.faktura_najit_original (jedno pravidlo i pro potvrzení návrhu).
 create or replace function app.faktury_oznacit_duplicitu()

@@ -65,31 +65,41 @@ proto doporučuju A.
 
 ## 2. Pořadí migrací Fáze 0
 
-Ostrá databáze je na `88935dc`; poslední nasazená migrace je
-`20261108100000_rezervace_choice_vypadek.sql`. Na kopii se pustí
-v pořadí razítek **všechny novější**:
+Ostrá databáze má (k 8. 12. 2026) všechny migrace z `main` až po
+`20261208100000_lide_archiv.sql`. Otevřená PR #202 čeká
+s `20261209100000_zaloha_z_karty.sql`. Migrace Fáze 0 se proto 8. 12. při
+sloučení s `main` **přerazítkovaly** na 10. 12. Na kopii se pustí po všech
+dnešních migracích, v tomhle pořadí:
 
 | # | Migrace | Krok | Mění data? |
 |---|---|---|---|
-| 1 | `20261119100000_banka_neutralni_vrstva.sql` | 1 — neutrální vrstva banky | ano: `transakce.zdroj`, `bankovni_zustatky.zdroj` a `import_davky.typ` z `fio_api`/`bankovni_agregator` na `banka_api`; `transakce.otisk` u importovaných pohybů |
-| 2 | `20261120100000_parovani_pravidla.sql` | 2 — pravidla párování | ne (nové sloupce prázdné, nová tabulka `faktury_rucni_uhrady`) |
-| 3 | `20261121100000_pobocky_ucty.sql` | 3 — pobočky a účty | ne |
-| 4 | `20261122…` | 4 — právo schvalovat (větev `finance-faze0-k4`, 26. 11. zatím bez migrace v gitu) | podle kroku 4 |
-| 5 | `20261123…`–`20261126…` | 5–8 (větev `finance-faze0-k5678`; jména souborů doplnit po sloučení) | podle kroků 5–8 |
-| 6 | `20261127100000_uklid_faktur_suchy_beh.sql` | 9 — suchý běh a hromadné označení | ne (jen funkce) |
+| 1 | `20261210100000_banka_neutralni_vrstva.sql` | 1 — neutrální vrstva banky | ano: `transakce.zdroj`, `bankovni_zustatky.zdroj` a `import_davky.typ` z `fio_api`/`bankovni_agregator` na `banka_api`; `transakce.otisk` u importovaných pohybů |
+| 2 | `20261210110000_parovani_pravidla.sql` | 2 — pravidla párování | ne (nové sloupce prázdné, nová tabulka `faktury_rucni_uhrady`) |
+| 3 | `20261210120000_pobocky_ucty.sql` | 3 — pobočky a účty | ne |
+| 4 | `20261210130000_pravo_schvalovat_platby.sql` | 4 — právo schvalovat platby, připojení banky | ne: nové právo v katalogu (nikomu se samo nepřidělí), nové tabulky limitů a záznamů schválení |
+| 5 | `20261210140000_nakladove_kategorie.sql` | 5 — nákladové kategorie | ne: nové tabulky, nové sloupce faktur prázdné |
+| 6 | `20261210150000_registr_dodavatelu.sql` | 6 — registr dodavatelů | ne, ale unikátní IČO dodavatelů v Kontaktech může na ostrých datech spadnout — čtecí dotaz z DO-bloku migrace pustit předem (otázka 200) |
+| 7 | `20261210160000_duplicity_rozhodnuti.sql` | 7 — duplicity faktur | ne: nové sloupce prázdné, staré řádky s předponou se nepřepisují (otázka 222) |
+| 8 | `20261210170000_precteni_znovu.sql` | 8 — přečtení faktur AI | ne: nové tabulky |
+| 9 | `20261210180000_uklid_faktur_suchy_beh.sql` | 9 — suchý běh a hromadné označení | ne (jen funkce) |
 
-Přesné pořadí řádků 4 a 5 rozhodnou razítka po sloučení do
-`finance-faze0`. Každý soubor zvlášť, v jedné transakci (`-1`), a na
-první chybě konec — kopie pak zůstane ve stavu před tím souborem:
+Když do `main` mezitím přibude migrace s razítkem 10. 12. nebo pozdějším,
+Fáze 0 se před sloučením přerazítkuje znovu za ni (pořadí mezi sebou drží).
+Každý soubor zvlášť, v jedné transakci (`-1`), a na první chybě konec —
+kopie pak zůstane ve stavu před tím souborem:
 
 ```bat
 set KOPIE=postgresql://postgres:postgres@127.0.0.1:54322/postgres
 cd /d C:\Users\vladi\foodtab
-psql "%KOPIE%" -v ON_ERROR_STOP=1 -1 -f supabase\migrations\20261119100000_banka_neutralni_vrstva.sql || goto :konec
-psql "%KOPIE%" -v ON_ERROR_STOP=1 -1 -f supabase\migrations\20261120100000_parovani_pravidla.sql || goto :konec
-psql "%KOPIE%" -v ON_ERROR_STOP=1 -1 -f supabase\migrations\20261121100000_pobocky_ucty.sql || goto :konec
-rem … migrace kroků 4–8 v pořadí razítek …
-psql "%KOPIE%" -v ON_ERROR_STOP=1 -1 -f supabase\migrations\20261127100000_uklid_faktur_suchy_beh.sql || goto :konec
+psql "%KOPIE%" -v ON_ERROR_STOP=1 -1 -f supabase\migrations\20261210100000_banka_neutralni_vrstva.sql || goto :konec
+psql "%KOPIE%" -v ON_ERROR_STOP=1 -1 -f supabase\migrations\20261210110000_parovani_pravidla.sql || goto :konec
+psql "%KOPIE%" -v ON_ERROR_STOP=1 -1 -f supabase\migrations\20261210120000_pobocky_ucty.sql || goto :konec
+psql "%KOPIE%" -v ON_ERROR_STOP=1 -1 -f supabase\migrations\20261210130000_pravo_schvalovat_platby.sql || goto :konec
+psql "%KOPIE%" -v ON_ERROR_STOP=1 -1 -f supabase\migrations\20261210140000_nakladove_kategorie.sql || goto :konec
+psql "%KOPIE%" -v ON_ERROR_STOP=1 -1 -f supabase\migrations\20261210150000_registr_dodavatelu.sql || goto :konec
+psql "%KOPIE%" -v ON_ERROR_STOP=1 -1 -f supabase\migrations\20261210160000_duplicity_rozhodnuti.sql || goto :konec
+psql "%KOPIE%" -v ON_ERROR_STOP=1 -1 -f supabase\migrations\20261210170000_precteni_znovu.sql || goto :konec
+psql "%KOPIE%" -v ON_ERROR_STOP=1 -1 -f supabase\migrations\20261210180000_uklid_faktur_suchy_beh.sql || goto :konec
 :konec
 ```
 
@@ -127,7 +137,8 @@ Co dotazy dělají:
   párování (po stavu a způsobu) a pohybů (po zdroji, směru a měně).
 * **3.2, 3.4, 3.6, 3.7** — otisk (md5) VŠECH řádků faktur, párování,
   pohybů a kontaktů. Počítá se jen ze sloupců, které tabulka měla
-  v `88935dc` (ostrá databáze dnes) — **jménem**: faktury 28 sloupců,
+  v `88935dc` (migrace z `main` od té doby až po 20261208100000 na tyhle
+  čtyři tabulky nesahají, ověřeno 8. 12.) — **jménem**: faktury 28 sloupců,
   párování 12, pohyby 18, kontakty 15. Každý řádek jako JSON
   `{sloupec: hodnota}`, takže i prázdná hodnota má své místo: kdyby
   migrace přesunula hodnotu mezi dvěma sloupci, které smějí být prázdné

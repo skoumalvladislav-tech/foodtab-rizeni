@@ -6,7 +6,7 @@
  * něj odkazuje sloupcem dodavatel_id; text dodavatele z dokladu se nikdy
  * nepřepisuje. Odkaz vzniká jen potvrzením návrhu sloučení (člověk) nebo
  * při vložení faktury podle názvu, který už člověk potvrdil (alias) —
- * rozhoduje databáze (migrace 20261124100000_registr_dodavatelu.sql).
+ * rozhoduje databáze (migrace 20261210150000_registr_dodavatelu.sql).
  *
  * Karty dodavatelů a žebříčky ve Fakturách seskupují:
  *   * podle dodavatele z registru, když ho faktura má;

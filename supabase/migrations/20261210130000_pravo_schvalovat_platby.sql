@@ -62,9 +62,9 @@
 --   public.smi_potvrdit_parovani, app.smi_rucne_uhradit,
 --   app.sparovat_platbu_s_fakturou, app.zrusit_parovani_faktury,
 --   app.potvrdit_navrh_parovani, app.odmitnout_navrh_parovani,
---   app.posoudit_jistou_shodu, app.faktury_hlida_uhradu (20261120100000);
+--   app.posoudit_jistou_shodu, app.faktury_hlida_uhradu (20261210110000);
 --   politika employee_permissions_delete (20260909100000).
---   Těla párovacích funkcí jsou přesná kopie z 20261120100000, změněné
+--   Těla párovacích funkcí jsou přesná kopie z 20261210110000, změněné
 --   jen řádky s právem (částka + měna) a hlášky.
 -- NOVÉ SPOUŠTĚ NA EXISTUJÍCÍCH TABULKÁCH (nic se neredefinuje):
 --   platebni_ucty (přesun účtu), positions, employees (limit zařazení),
@@ -530,7 +530,7 @@ $$;
 
 
 -- ---------------------------------------------------------------------
--- 8. Párování s částkou A MĚNOU (přesné kopie z 20261120100000)
+-- 8. Párování s částkou A MĚNOU (přesné kopie z 20261210110000)
 -- ---------------------------------------------------------------------
 -- Změněné jen řádky s právem: app.smi_potvrdit_parovani dostává částku
 -- CELÉ PLATBY (ne alokace ani návrhu — po kouscích by šel limit obejít)
@@ -832,7 +832,7 @@ end $$;
 -- ---------------------------------------------------------------------
 -- 8b. Jistá shoda z dávky výpisu: právo s měnou platby
 -- ---------------------------------------------------------------------
--- Přesná kopie z 20261120100000, změněný jen řádek práva u dávky, kterou
+-- Přesná kopie z 20261210110000, změněný jen řádek práva u dávky, kterou
 -- nahrál člověk: app.smi_potvrdit_parovani dostává i MĚNU platby. Bez ní
 -- by byla měna NULL = neznámá a člověk s limitem by z vlastní dávky jistě
 -- nespároval nic, ani platbu hluboko pod limitem. Zadání kroku 4: dávce
@@ -984,7 +984,7 @@ end $$;
 -- ---------------------------------------------------------------------
 -- 9. Spoušť: do schváleného stavu jen schválením
 -- ---------------------------------------------------------------------
--- Tělo z 20261120100000 + schválené stavy. Přihlášený (přímý zápis přes
+-- Tělo z 20261210110000 + schválené stavy. Přihlášený (přímý zápis přes
 -- REST) nesmí: založit fakturu ve schváleném stavu, přesunout ji do
 -- schváleného stavu odjinud, ani ji přesunout mezi dvěma schválenými
 -- (Ke kontrole úhrady ↔ Neuhrazeno). Ven ze schváleného stavu (Odmítnuto,

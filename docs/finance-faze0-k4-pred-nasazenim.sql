@@ -1,4 +1,4 @@
--- Finance Fáze 0, krok 4 — kontrola PŘED db push migrace 20261122100000.
+-- Finance Fáze 0, krok 4 — kontrola PŘED db push migrace 20261210130000.
 -- JEN ČTENÍ (žádný zápis). Tři dotazy: dvojice (otázka 177), připojení
 -- odpojená jen napůl (otázka 178) a bankovní strana jiného tvaru než
 -- objekt (otázka 172, doplněno 7. 12. 2026).

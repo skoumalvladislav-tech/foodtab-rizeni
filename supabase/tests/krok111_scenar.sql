@@ -1,6 +1,6 @@
 -- Scénář pro krok 111 — Finance Fáze 0, krok 1: neutrální bankovní vrstva.
 --
--- Migrace: 20261119100000_banka_neutralni_vrstva.sql.
+-- Migrace: 20261210100000_banka_neutralni_vrstva.sql.
 -- Zadání: docs/finance-faze0-zadani.md, oddíl 3 (Krok 1), 5 (zkoušky 1 a 6).
 --
 -- Pokrývá:
@@ -497,7 +497,7 @@ select pg_temp.check('pokladní uzávěrka, pak stažení BEZ id: pohyb z banky 
 
 -- Stornovaný řádek výpisu pohyb z banky nezablokuje.
 -- (Storna tu mají opačný směr než stornovaný výdaj — od kroku 2,
--- 20261120100000, to hlídá spoušť trg_transakce_storno_kontrola.)
+-- 20261210110000, to hlídá spoušť trg_transakce_storno_kontrola.)
 select pg_temp.importovat(:'firma_a', :'u_storno', 'csv_banka', 'krok111-storno-v',
   jsonb_build_array(pg_temp.r('2033-06-11'))) as storno_v \gset
 insert into public.transakce (tenant_id, ucet_id, smer, castka_haleru, datum, zdroj, storno_of)

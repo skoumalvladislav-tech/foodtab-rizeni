@@ -143,7 +143,7 @@ export function dphRadkuSedi(r: RadekRozpisu): boolean {
 
 /**
  * Sedí rozpis DPH (v haléřích) s částkou k úhradě? Totéž pravidlo jako
- * app.precteni_rozpis_sedi v migraci 20261126100000 — cokoli jiného než
+ * app.precteni_rozpis_sedi v migraci 20261210170000 — cokoli jiného než
  * pole 1–10 řádků s čísly = false.
  */
 export function rozpisSedi(rozpis: unknown, castkaHaleru: number | null): boolean {

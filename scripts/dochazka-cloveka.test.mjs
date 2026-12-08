@@ -332,8 +332,13 @@ ma('přes Silvestra', lib.posunMesic('2026-01-01', -1), '2025-12-01')
 ma('odchod po půlnoci přes konec roku', lib.dalsiDen('2026-12-31'), '2027-01-01')
 ma('odkud: výčet, ne adresa', lib.naOdkud('https://zlo.example'), null)
 ma('zpět do Výdělků i s měsícem', lib.odkazZpet('cerna-perla', 'vydelky', 'e1', '2026-09').href, '/cerna-perla/dochazka/vydelky?mesic=2026-09')
-ma('zpět do přehledu s otevřeným člověkem', lib.odkazZpet('cerna-perla', 'prehled', 'e1', '2026-09').href, '/cerna-perla/dochazka?osoba=e1')
-ma('neznámo odkud → Docházka', lib.odkazZpet('cerna-perla', null, 'e1', '2026-09').href, '/cerna-perla/dochazka')
+// Od 29. 11. 2026 je přehled lidí v Zaměstnanci → Docházka (/dochazka/lide).
+ma('zpět do přehledu s otevřeným člověkem', lib.odkazZpet('cerna-perla', 'prehled', 'e1', '2026-09').href, '/cerna-perla/dochazka/lide?osoba=e1')
+ma('zpět do seznamu Zaměstnanců i s měsícem', JSON.stringify(lib.odkazZpet('cerna-perla', 'zamestnanci', 'e1', '2026-09')),
+  JSON.stringify({ href: '/cerna-perla/dochazka/lide?mesic=2026-09', popisek: 'Zaměstnanci' }))
+ma('neznámo odkud → Zaměstnanci → Docházka', JSON.stringify(lib.odkazZpet('cerna-perla', null, 'e1', '2026-09')),
+  JSON.stringify({ href: '/cerna-perla/dochazka/lide', popisek: 'Zaměstnanci' }))
+ma('„zamestnanci“ je platné odkud, ze seznamu po lidech', lib.naOdkud('zamestnanci'), 'zamestnanci')
 ma('adresa člověka', lib.adresaCloveka('firma', 'e1', { mesic: '2026-09', odkud: 'lide' }), '/firma/dochazka/clovek/e1?mesic=2026-09&z=lide')
 
 /* ======================================================================
@@ -413,6 +418,17 @@ ma('… a „část dnů bez sazby"', text(html).includes('část dnů bez sazby
 ma('nikde „0 Kč"', nulaKorun(html), false)
 const bezPenez = vykresli({ penize: null, dny: lib.seskupitPoDnech(prevedene, null) })
 ma('bez payroll.read: žádné Kč, žádná karta Vyděláno', `${bezPenez.includes('Kč')}/${bezPenez.includes('Vyděláno')}`, 'false/false')
+ma('… ani věta o hrubé či čisté mzdě', /hrubá mzda|čistá mzda/.test(text(bezPenez)), false)
+
+console.log('\n== Sazby v čistém (volba firmy, 20261205100000) ==')
+const sHrube = text(vykresli({ sazby: 'hruba' }))
+const sCiste = text(vykresli({ sazby: 'cista' }))
+ma('v hrubém: karta Vyděláno „hrubá mzda za celý měsíc“ a vysvětlivka o hrubé',
+  `${sHrube.includes('hrubá mzda za celý měsíc, jako Výdělky')} / ${sHrube.includes('Částky jsou hrubá mzda, orientačně — před daněmi a odvody.')}`, 'true / true')
+ma('v čistém: „čistá mzda za celý měsíc“ a vysvětlivka „na ruku“, o hrubé nic',
+  `${sCiste.includes('čistá mzda za celý měsíc, jako Výdělky')} / ${sCiste.includes('Částky jsou čistá mzda podle sazeb, orientačně — na ruku; daně a odvody k ní platí firma navíc.')} / ${/hrub/i.test(sCiste)}`,
+  'true / true / false')
+ma('… částky jsou tytéž', (sCiste.match(/[\d ]+ Kč/g) ?? []).join('|') === (sHrube.match(/[\d ]+ Kč/g) ?? []).join('|') && /Kč/.test(sCiste), true)
 ma('detektor „0 Kč" umí spadnout', nulaKorun('<p>0 Kč</p>'), true)
 
 console.log('\n== Karta Odpracováno a Vyděláno: celý měsíc, nebo část ==')
@@ -556,7 +572,15 @@ const SERVER = js(
 const PRAVA_ZALOZEK = js(
   'export default async function zalozkyDochazky(t, pobocka) {\n' +
     '  globalThis.__s.volani.push(["zalozky", pobocka]);\n' +
-    '  return ["dochazka", "ucet", "vydelky"];\n' +
+    '  return ["dochazka", "muj-vydelek", "moje-zalohy", "lide", "vydelky"];\n' +
+    '}\n',
+)
+
+// Volba firmy „sazby v čistém / v hrubém“; skutečné čtení hlídá sazby-mzdy.test.mjs.
+const NACTI_SAZBY = js(
+  'export async function nactiSazbyJsou(supabase, tenant) {\n' +
+    '  globalThis.__s.volani.push(["sazby", tenant]);\n' +
+    '  return globalThis.__s.sazby;\n' +
     '}\n',
 )
 
@@ -569,10 +593,22 @@ const Stranka = await nactiKomponentu('app/[rozsah]/dochazka/clovek/[id]/page.ts
   ['@/lib/supabase/dotaz', DOTAZ],
   ['@/lib/supabase/server', SERVER],
   ['../../zalozky-prava', PRAVA_ZALOZEK],
+  ['../../nacti-sazby', NACTI_SAZBY],
 ])
 
 const ID = '11111111-2222-4333-8444-555555555555'
-const POBOCKA = { level: 'branch', branchId: 'B1', branchName: 'Černá Perla', branchSlug: 'cerna-perla' }
+/**
+ * Osobní karta (1. 12. 2026), jak ji vrací public.mzdova_karta cizímu
+ * s payroll.read: DPP, 19 h 21 min + 8 h v Rozpisu, 2 600 + 960 Kč,
+ * zálohy 500 Kč. Předpoklad 3 560 Kč (pod limitem DPP → bez pojištění).
+ */
+const KARTA = [{
+  employee_id: ID, vlastni: false, uvazek: 'dpp',
+  odpracovano_minut: 1161, vydelano_haleru: 260000, sazba_chybi: true,
+  plan_minut: 480, plan_haleru: 96000, plan_sazba_chybi: false, plan_smen: 1,
+  zalohy_haleru: 50000, zobrazeni: 'odecitat',
+}]
+const POBOCKA ={ level: 'branch', branchId: 'B1', branchName: 'Černá Perla', branchSlug: 'cerna-perla' }
 const CTX = {
   jeMajitel: false,
   branches: [{ id: 'B1', name: 'Černá Perla' }, { id: 'B2', name: 'Bernard' }],
@@ -587,12 +623,15 @@ async function stranka({
   hledani = {},
   den = '2026-09-26',
   clovek = [{ full_name: 'Karel Novák', branch_id: 'B1', je_sam: false }],
+  karta = { data: KARTA, error: null },
   odpoved = null,
+  sazby = 'hruba',
 } = {}) {
   globalThis.__s = {
     pristup,
     pravo,
     den,
+    sazby,
     volani: [],
     odpoved:
       odpoved ??
@@ -610,7 +649,9 @@ async function stranka({
                   ],
                   error: null,
                 }
-              : { data: null, error: { code: 'X', message: 'neznámá funkce ' + jmeno } }),
+              : jmeno === 'mzdova_karta'
+                ? karta
+                : { data: null, error: { code: 'X', message: 'neznámá funkce ' + jmeno } }),
   }
   let vystup = ''
   let chyba = null
@@ -631,7 +672,11 @@ ma('bez attendance.read: věta o oprávnění', text(bez.html).includes('Na doch
 ma('… na úseky se databáze VŮBEC nezeptá', bez.rpc.some((r) => r[1] === 'useky_cloveka'), false)
 ma('ptá se na attendance.read s rozsahem z adresy', JSON.stringify(bez.volani.find((v) => v[0] === 'zkusPristup')), JSON.stringify(['zkusPristup', 'attendance.read', 'cerna-perla']))
 const sam = await stranka({ pristup: () => ({ stav: 'odepren' }), clovek: [{ full_name: 'Já', branch_id: 'B1', je_sam: true }] })
-ma('bez práva, ale vlastní id → Můj účet', sam.chyba?.adresa, '/cerna-perla/dochazka/ucet')
+ma('bez práva, ale vlastní id → Moje docházka (tam jsou vlastní úseky po dnech)', sam.chyba?.adresa, '/cerna-perla/dochazka')
+const samMesic = await stranka({ pristup: () => ({ stav: 'odepren' }), clovek: [{ full_name: 'Já', branch_id: 'B1', je_sam: true }], hledani: { mesic: '2026-08' } })
+ma('… i s měsícem z adresy', samMesic.chyba?.adresa, '/cerna-perla/dochazka?mesic=2026-08')
+const samZly = await stranka({ pristup: () => ({ stav: 'odepren' }), clovek: [{ full_name: 'Já', branch_id: 'B1', je_sam: true }], hledani: { mesic: '//zlo.example' } })
+ma('… nesmysl místo měsíce do adresy nepronikne', samZly.chyba?.adresa, '/cerna-perla/dochazka')
 const nepr = await stranka({ pristup: () => ({ stav: 'neprihlasen' }) })
 ma('nepřihlášený → přihlášení', nepr.chyba?.adresa, '/prihlaseni')
 const spatneId = await stranka({ id: '../../vydelky' })
@@ -649,6 +694,9 @@ ma('jeden h1 = jméno člověka', (ok.html.match(/<h1>/g) ?? []).length === 1 &&
 ma('provozní den z pobočky z adresy', JSON.stringify(ok.volani.find((v) => v[0] === 'provozniDen')), '["provozniDen","B1"]')
 ma('peníze: payroll.read na DOMOVSKÉ pobočce člověka', JSON.stringify(ok.prava.find((p) => p[1] === 'payroll.read')), '["hasAccess","payroll.read","B1"]')
 ma('bez payroll.read se na peníze neptá', ok.rpc.some((r) => r[1] === 'vydelek_cloveka_po_dnech'), false)
+ma('… ani na volbu sazeb', ok.volani.some((v) => v[0] === 'sazby'), false)
+ma('… ani na osobní kartu (a karta tam není)',
+  `${ok.rpc.some((r) => r[1] === 'mzdova_karta')} / ${ok.html.includes('data-karta="mesic-v-cislech"')}`, 'false / false')
 ma('… a Kč na stránce nejsou', ok.html.includes('Kč'), false)
 ma('správa se zjišťuje po pobočkách', ok.prava.filter((p) => p[1] === 'attendance.manage').map((p) => p[2]).join(','), 'B1,B2')
 ma('bez správy nic k úpravě ani „Zapsat úsek"', /Zapsat úsek/.test(ok.html), false)
@@ -659,9 +707,52 @@ const majitel = await stranka({
 })
 ma('člověk bez pobočky (majitel): payroll.read na firmě (null)', JSON.stringify(majitel.prava.find((p) => p[1] === 'payroll.read')), '["hasAccess","payroll.read",null]')
 ma('s payroll.read: peníze po dnech se stejnými parametry', JSON.stringify(majitel.rpc.find((r) => r[1] === 'vydelek_cloveka_po_dnech')?.[2]), JSON.stringify({ p_tenant: 't1', p_employee: ID, p_mesic: '2026-09-01' }))
-ma('… a „Vyděláno" se ukáže', text(majitel.html).includes('Vyděláno'), true)
+// Jen nadpis karty Vyděláno (h2): slovo „Vyděláno“ má i osobní karta
+// (řádek v dl), s ním by kontrola prošla i bez karty Vyděláno.
+ma('… a karta „Vyděláno" se ukáže', /Vyděláno<\/h2>/.test(majitel.html), true)
+ma('s payroll.read: volbu sazeb čte pro TUHLE firmu',
+  JSON.stringify(majitel.volani.filter((v) => v[0] === 'sazby')), '[["sazby","t1"]]')
+const majitelCiste = await stranka({
+  clovek: [{ full_name: 'Majitel', branch_id: null, je_sam: false }],
+  pravo: () => true,
+  sazby: 'cista',
+})
+ma('sazby v čistém: dny i osobní karta to vědí',
+  `${text(majitelCiste.html).includes('čistá mzda za celý měsíc')} / ${/data-sazby="cista"/.test(majitelCiste.html)} / ${text(majitelCiste.html).includes('dopočítaná z čisté')}`,
+  'true / true / true')
+ma('… v hrubém (výchozí) karta nic nedopočítává z čisté',
+  `${/data-sazby="hruba"/.test(majitel.html)} / ${text(majitel.html).includes('dopočítaná z čisté')}`, 'true / false')
+ma('s payroll.read: osobní karta s firmou, měsícem a TÍMHLE člověkem',
+  JSON.stringify(majitel.rpc.find((r) => r[1] === 'mzdova_karta')?.[2]), JSON.stringify({ p_tenant: 't1', p_mesic: '2026-09-01', p_employee: ID }))
+ma('… a karta „Září 2026 v číslech“ je na stránce s čísly z databáze (předpoklad 3 560 Kč)',
+  `${text(majitel.html).includes('Září 2026 v číslech')} / ${/Předpoklad za měsíc\s*3\s560\sKč/.test(text(majitel.html))}`, 'true / true')
+const kartaNenasazena = await stranka({
+  clovek: [{ full_name: 'Majitel', branch_id: null, je_sam: false }],
+  pravo: () => true,
+  karta: { data: null, error: { code: 'PGRST202', message: 'Could not find the function' } },
+})
+ma('nenasazená karta: stránka bez karty, nic nespadlo',
+  `${kartaNenasazena.chyba} / ${/Vyděláno<\/h2>/.test(kartaNenasazena.html)} / ${kartaNenasazena.html.includes('data-karta="mesic-v-cislech"')}`,
+  'null / true / false')
+const kartaPorucha = await stranka({
+  clovek: [{ full_name: 'Majitel', branch_id: null, je_sam: false }],
+  pravo: () => true,
+  karta: { data: null, error: { code: '42501', message: 'permission denied' } },
+})
+ma('jiná chyba karty se NEZAMETE — spadne', kartaPorucha.chyba instanceof Error && /osobní karta/.test(kartaPorucha.chyba.message), true)
 ma('den bez sazby z databáze: „bez sazby", ne 0 Kč', text(kartaDne(majitel.html, '2026-09-25') ?? '').includes('bez sazby'), true)
-ma('… a na celé stránce žádné „0 Kč"', nulaKorun(majitel.html), false)
+/*
+  Rozsah zúžený 1. 12. 2026: osobní karta „Měsíc v číslech“ ukazuje
+  skutečné nuly („Pojištění 0 Kč — pod limitem se neplatí“ u DPP). Tahle
+  kontrola hlídá dny a součty BEZ SAZBY, ne kartu — ta má svoje kontroly
+  ve scripts/mzdova-karta.test.mjs. Karta (jeden <section> bez vnořených)
+  se vyřízne a vedle je kontrola, že výřez opravdu proběhl.
+*/
+const bezOsobniKarty = majitel.html.replace(/<section[^>]*data-karta="mesic-v-cislech"[^>]*>[\s\S]*?<\/section>/, '')
+ma('výřez osobní karty proběhl (karta byla, po výřezu není, karta Vyděláno zůstala)',
+  `${majitel.html.includes('data-karta="mesic-v-cislech"')} / ${bezOsobniKarty.includes('data-karta="mesic-v-cislech"')} / ${/Vyděláno<\/h2>/.test(bezOsobniKarty)}`,
+  'true / false / true')
+ma('… a na celé stránce (mimo osobní kartu) žádné „0 Kč"', nulaKorun(bezOsobniKarty), false)
 ma('se správou: „Zapsat úsek"', text(majitel.html).includes('Zapsat úsek'), true)
 
 const vedouciSam = await stranka({ clovek: [{ full_name: 'Vedoucí', branch_id: 'B1', je_sam: true }], pravo: (p) => p === 'attendance.manage' })
@@ -680,9 +771,13 @@ ma('budoucí měsíc → běžící', (await stranka({ hledani: { mesic: '2026-1
 const zVydelku = await stranka({ hledani: { z: 'vydelky', mesic: '2026-08' } })
 ma('z Výdělků: odkaz zpět do Výdělků téhož měsíce', /class="ds-uc-zpet"/.test(zVydelku.html) && zVydelku.html.includes('href="/cerna-perla/dochazka/vydelky?mesic=2026-08"'), true)
 ma('z Výdělků: aktivní záložka Výdělky', /href="\/cerna-perla\/dochazka\/vydelky\?mesic=2026-08" aria-current="page"/.test(zVydelku.html), true)
+ma('jinak aktivní Docházka lidí (sada Zaměstnanci, ne Moje docházka)',
+  /href="\/cerna-perla\/dochazka\/lide" aria-current="page"/.test(ok.html) && !ok.html.includes('/dochazka/muj-vydelek'), true)
 ma('šipka měsíce nese „odkud"', zVydelku.html.includes(`href="/cerna-perla/dochazka/clovek/${ID}?mesic=2026-07&amp;z=vydelky"`), true)
 const zlo = await stranka({ hledani: { z: 'https://zlo.example' } })
-ma('neznámé „odkud": zpět na Docházku, žádná cizí adresa', `${zlo.html.includes('href="/cerna-perla/dochazka"')}/${zlo.html.includes('zlo.example')}`, 'true/false')
+// Odkaz zpět, ne záložka (ta vede na /dochazka/lide taky): podle třídy.
+ma('neznámé „odkud": zpět na Zaměstnance, žádná cizí adresa',
+  `${/href="\/cerna-perla\/dochazka\/lide" class="ds-uc-zpet"/.test(zlo.html)}/${zlo.html.includes('zlo.example')}`, 'true/false')
 const hlaska = await stranka({ hledani: { chyba: 'uprava', den: '2026-09-25', text: 'Mezitím to někdo změnil — obnovte stránku.' } })
 ma('hláška z adresy v kartě dne', text(kartaDne(hlaska.html, '2026-09-25') ?? '').includes('Mezitím to někdo změnil — obnovte stránku.'), true)
 
@@ -715,6 +810,11 @@ ma('dochazka_clovek: parametry i sloupce', `${serazeno(Object.keys(ok.rpc.find((
 const hPenize = hlavicka('vydelek_cloveka_po_dnech')
 ma('vydelek_cloveka_po_dnech: parametry', serazeno(Object.keys(majitel.rpc.find((r) => r[1] === 'vydelek_cloveka_po_dnech')?.[2] ?? {})), serazeno(hPenize.parametry))
 ma('vydelek_cloveka_po_dnech: sloupce, které stránka čte', hPenize.sloupce.join(','), 'den,minut,sazba,haleru')
+// Osobní karta (migrace 20261204100000).
+const hK = fs.readFileSync(new URL('supabase/migrations/20261204100000_mzdova_karta.sql', KOREN), 'utf8')
+  .match(/create function public\.mzdova_karta\(([^)]*)\)\s*returns table \(([^)]*)\)/)
+ma('mzdova_karta: stránka posílá právě parametry funkce', serazeno(Object.keys(majitel.rpc.find((r) => r[1] === 'mzdova_karta')?.[2] ?? {})), serazeno(jmena(hK?.[1] ?? '')))
+ma('podstrčená karta má právě sloupce funkce', serazeno(Object.keys(KARTA[0])), serazeno(jmena(hK?.[2] ?? '')))
 
 /* ======================================================================
    4. SERVEROVÉ AKCE
@@ -815,7 +915,7 @@ const jinyMesic = await odeslat(akce.upravitUsek, { ...UPRAVA, prichod_id: '', o
 })
 ma('úsek zapsaný do jiného měsíce: zpět na TEN měsíc, ne na zobrazený', jinyMesic.kam, `/cerna-perla/dochazka/clovek/${ID}?mesic=2026-09&z=vydelky&ulozeno=2026-09-30#den-2026-09-30`)
 const cizi = await odeslat(akce.upravitUsek, { ...UPRAVA, zamestnanec: 'x' })
-ma('zaměstnanec, který není uuid: zpět na Docházku, žádný dotaz', `${cizi.kam}/${cizi.rpc.length}`, '/cerna-perla/dochazka/0')
+ma('zaměstnanec, který není uuid: zpět na Zaměstnance, žádný dotaz', `${cizi.kam} / ${cizi.rpc.length}`, '/cerna-perla/dochazka/lide / 0')
 
 console.log('\n== Akce: storno ==')
 const st = await odeslat(akce.stornovatUsek, { rozsah: 'cerna-perla', zamestnanec: ID, mesic: '2026-09', den: '2026-09-26', prichod_id: PRICHOD, duvod: 'píchnutí omylem' }, { odpoved: () => ({ data: [{ den: '2026-09-26', stornovano: 1 }], error: null }) })
@@ -823,7 +923,7 @@ ma('volá stornovat_usek_dochazky jen s příchodem', `${st.rpc[0]?.[1]}/${st.rp
 ma('kontrakt: právě parametry stornovat_usek_dochazky', serazeno(Object.keys(st.rpc[0]?.[2] ?? {})), serazeno(hlavicka('stornovat_usek_dochazky').parametry))
 ma('zpět na člověka se „stornovano" u dne', st.kam, `/cerna-perla/dochazka/clovek/${ID}?mesic=2026-09&stornovano=2026-09-26#den-2026-09-26`)
 const zPrehledu = await odeslat(akce.stornovatUsek, { rozsah: 'cerna-perla', zamestnanec: ID, prichod_id: PRICHOD, duvod: 'omyl', zpet: 'prehled' })
-ma('z bočního panelu: zpět do přehledu s otevřeným člověkem', zPrehledu.kam, `/cerna-perla/dochazka?osoba=${ID}&storno=ok`)
+ma('z bočního panelu: zpět do přehledu s otevřeným člověkem', zPrehledu.kam, `/cerna-perla/dochazka/lide?osoba=${ID}&storno=ok`)
 const zPrehleduChyba = await odeslat(akce.stornovatUsek, { rozsah: 'cerna-perla', zamestnanec: ID, prichod_id: PRICHOD, duvod: 'omyl', zpet: 'prehled' }, {
   odpoved: () => ({ data: null, error: { message: 'Vlastní docházku si stornovat nemůžete — udělá to majitel nebo jiný vedoucí.' } }),
 })

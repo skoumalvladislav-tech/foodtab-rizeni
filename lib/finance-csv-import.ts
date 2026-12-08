@@ -16,7 +16,7 @@
  * znaménko částky), Protistrana, Protiúčet (volitelný, s kódem banky
  * buď v buňce, nebo ve sloupci Kód banky), VS, Poznámka, Externí ID
  * (volitelný — bez něj dvojí import téhož řádku pozná databáze podle
- * otisku pohybu, migrace 20261119100000).
+ * otisku pohybu, migrace 20261210100000).
  *
  * Částka snese mezeru nebo tečku jako oddělovač tisíců a čárku jako
  * desetinnou (`1 234,50`, `1.234,50`); tečka s jednou či dvěma

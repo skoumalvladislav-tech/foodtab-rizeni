@@ -15,7 +15,7 @@ import { zapsatVypis } from './banka/zapis.ts'
  *
  * Zápis jde společnou cestou všech bank (lib/banka/zapis.ts):
  *   * pohyby `importovat_vypis` se zdrojem `banka_api` (migrace
- *     20261119100000) — smí ho zapsat jen service_role, automatické
+ *     20261210100000) — smí ho zapsat jen service_role, automatické
  *     párování mu věří; pohyb se pozná podle id od banky
  *     (`(ucet_id, zdroj, externi_id)`, `externi_id =
  *     references.accountServicer`); stejný pohyb z nahraného výpisu

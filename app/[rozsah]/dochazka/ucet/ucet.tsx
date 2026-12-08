@@ -2,17 +2,29 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 
 import { hodinyAMinuty, koruny, nazevMesice, sazbaZaHodinu } from "@/lib/mzdy";
+import { coJsouCastky, slovoMzdy, type SazbyJsou } from "@/lib/sazby-mzdy";
 import { pocet } from "@/lib/sklonovani";
 import { denZkraceny } from "@/lib/upozorneni-text";
-import { denNadpis, minutySlovy, type DenUseku } from "@/lib/useky-dochazky";
 import { KpiKarta, PanelHlava } from "../../dnes/prvky";
-import SeznamUseku from "../clovek/seznam-useku";
 
 /**
- * Můj pracovní účet — kreslicí část záložky Můj účet v Docházce.
+ * Můj pracovní účet — kreslicí část záložek Moje docházka → Výdělek
+ * a Moje docházka → Zálohy.
  *
  * Zadání majitele 24. 9. večer: „zaměstnanec ať má možnost vidět svůj
  * výdělek a odebrané zálohy … dal bych tam přehled pracovního účtu.“
+ * Do 29. 11. 2026 to byla jedna záložka Můj účet. Od rozdělení Docházky
+ * (docs/dochazka-menu-navrh.md, „oddělit od sebe výdělky, docházku
+ * a zálohy“) jsou to dvě a tahle komponenta kreslí jednu z nich podle
+ * `rezim`:
+ *
+ *   vydelek   odpracováno a výdělek podle sazby po dnech, BEZ záloh
+ *   zalohy    zálohy po dnech, jejich součet a „zbývá k výplatě“ —
+ *             co z toho, říká volba firmy (odečítat / jen ukázat /
+ *             neukazovat)
+ *
+ * Úseky po dnech (příchody a odchody) se přestěhovaly na Moje docházka
+ * → Docházka (`../moje-useky.tsx`).
  *
  * ČISTĚ KRESLICÍ, stejně jako tabulka Výdělků: žádný dotaz, žádné
  * právo. Kdo to je, rozhodla databáze (`public.muj_pracovni_ucet` —
@@ -30,7 +42,8 @@ import SeznamUseku from "../clovek/seznam-useku";
  * Pravidla ze zadání mezd (oddíl 6), každé s důvodem:
  *   * chybějící sazba NIKDY jako „0 Kč“ — nula vypadá jako výsledek;
  *     píše se „bez sazby“
- *   * všechno je HRUBÁ mzda a orientačně — lidé si čísla čtou jako slib
+ *   * všechno je mzda podle sazeb (hrubá, nebo čistá — volba firmy,
+ *     lib/sazby-mzdy.ts) a orientačně — lidé si čísla čtou jako slib
  *   * pod částkou, z čeho vyšla (hodiny a sazba ke dni)
  *
  * Mzdy a zálohy nikdy do jazykového modelu (CLAUDE.md, pravidlo 8).
@@ -59,26 +72,38 @@ export type RadekUctu = {
 
 export type Zobrazeni = "odecitat" | "jen_ukazat" | "neukazovat";
 
-/** Běžící, nebo uzavřený měsíc (do budoucna se tu nechodí). */
-export type ObdobiUctu = "tento" | "minuly";
+/**
+ * Běžící, uzavřený, nebo příští měsíc. Do příštího jen v Zálohách
+ * (záloha vyplacená dopředu k příštímu měsíci, 1. 12. 2026).
+ */
+export type ObdobiUctu = "tento" | "minuly" | "pristi";
+
+/** Kterou záložku Moje docházky komponenta kreslí. */
+export type RezimUctu = "vydelek" | "zalohy";
 
 export default function UcetZamestnance({
+  rezim,
   radky,
   zobrazeni,
+  sazby,
   mesic,
   obdobi,
   predchozi,
   nasledujici,
-  useky = null,
-  dnes = null,
-  pobocky = {},
+  karta,
 }: {
+  rezim: RezimUctu;
   radky: RadekUctu[];
   /**
    * Volba firmy. S řádky je to jejich `zobrazeni` (tu databáze právě
    * uplatnila), bez řádků hodnota z nastavení firmy — viz stránka.
    */
   zobrazeni: Zobrazeni;
+  /**
+   * Co znamená sazba: hrubá, nebo čistá mzda (volba firmy, 20261205100000).
+   * Mění jen nápisy — částky jsou pořád minuty × sazba.
+   */
+  sazby: SazbyJsou;
   /** První den měsíce, RRRR-MM-DD. */
   mesic: string;
   obdobi: ObdobiUctu;
@@ -86,26 +111,35 @@ export default function UcetZamestnance({
   predchozi: { href: string; mesic: string };
   nasledujici: { href: string; mesic: string } | null;
   /**
-   * Vlastní úseky po dnech (27. 9. 2026), jen pro čtení — z
-   * `public.useky_cloveka`. NULL = funkce ještě není nasazená.
+   * Osobní karta „Měsíc v číslech“ (1. 12. 2026, ../karta.tsx) — jen ve
+   * Výdělku. Hotový uzel ze stránky: dotaz na ni má vlastní funkci
+   * v databázi a před jejím nasazením se karta nekreslí vůbec.
    */
-  useky?: DenUseku[] | null;
-  /** Dnešní provozní den (u otevřeného úseku „v práci od"). */
-  dnes?: string | null;
-  /** Názvy poboček podle id. */
-  pobocky?: Record<string, string>;
+  karta?: ReactNode;
 }) {
-  const dny = [...radky].sort((a, b) => a.den.localeCompare(b.den));
-  const s = souhrn(dny);
+  const vsechny = [...radky].sort((a, b) => a.den.localeCompare(b.den));
+  // Souhrn vždy ze VŠECH dnů: „zbývá“ je poslední průběžný zůstatek
+  // a ten stojí i na dni bez zálohy.
+  const s = souhrn(vsechny);
   const sZalohami = zobrazeni !== "neukazovat";
   const sZustatkem = zobrazeni === "odecitat";
-  const sloupce = [
-    "Den",
-    "Odpracováno",
-    "Výdělek",
-    ...(sZalohami ? ["Zálohy"] : []),
-    ...(sZustatkem ? ["Zůstatek"] : []),
-  ];
+
+  /*
+    Které dny a sloupce. Výdělek: dny s docházkou (den jen se zálohou
+    tam nemá co dělat). Zálohy: dny se zálohou.
+  */
+  const dny = vsechny.filter((r) => (rezim === "vydelek" ? jePrace(r) : (r.zaloh ?? 0) > 0));
+  const sloupce =
+    rezim === "vydelek"
+      ? ["Den", "Odpracováno", "Výdělek"]
+      : ["Den", "Zálohy", ...(sZustatkem ? ["Zůstatek"] : [])];
+  const bunkyDne = (r: RadekUctu): ReactNode[] =>
+    rezim === "vydelek"
+      ? [jePrace(r) ? hodinyAMinuty(r.odpracovano_minut) : <Nic key="o" />, vydelek(r)]
+      : [zalohy(r), ...(sZustatkem ? [zustatek(r)] : [])];
+
+  // Firma zálohy neukazuje: záložka zůstává (otázka 295), ale bez čísel.
+  const schovano = rezim === "zalohy" && !sZalohami;
 
   return (
     <div className="ds-vy">
@@ -117,7 +151,9 @@ export default function UcetZamestnance({
           <span>
             {obdobi === "tento"
               ? "běžící měsíc — do dneška, co je uzavřené"
-              : "uzavřený měsíc"}
+              : obdobi === "pristi"
+                ? "příští měsíc — zálohy, které k němu už patří"
+                : "uzavřený měsíc"}
           </span>
         </p>
         {/* Měsíc v adrese, šipky jsou odkazy — stejně jako na Výdělcích. */}
@@ -141,68 +177,94 @@ export default function UcetZamestnance({
         </nav>
       </div>
 
-      {dny.length === 0 ? (
+      {schovano ? (
         <section className="ds-plocha ds-vy-prazdno" role="status">
           <p>
-            Za {nazevMesice(mesic)} tu zatím nic není — žádná uzavřená docházka
-            {sZalohami ? " ani záloha" : ""}.
-            {obdobi === "tento" ? " Kdo je právě v práci, přičte se po odchodu." : ""}
+            Přehled záloh tu firma neukazuje — zeptejte se vedoucího. Zálohu
+            k potvrzení najdete výš, jakmile nějaká přijde.
           </p>
         </section>
-      ) : (
+      ) : dny.length === 0 ? (
+        <section className="ds-plocha ds-vy-prazdno" role="status">
+          <p>
+            {rezim === "vydelek"
+              ? `Za ${nazevMesice(mesic)} tu zatím nic není — žádná uzavřená docházka.`
+              : `Za ${nazevMesice(mesic)} tu žádná záloha není.`}
+            {rezim === "vydelek" && obdobi === "tento"
+              ? " Kdo je právě v práci, přičte se po odchodu."
+              : ""}
+          </p>
+        </section>
+      ) : null}
+
+      {/* Karta i bez uzavřené docházky: plán z Rozpisu už může být. */}
+      {!schovano && dny.length === 0 && rezim === "vydelek" ? karta : null}
+
+      {schovano || dny.length === 0 ? null : (
         <>
           <div className="ds-kpi-mrizka">
-            <KpiKarta
-              ikona="mince"
-              ton="dobre"
-              titulek={obdobi === "tento" ? "Vyděláno do dneška" : "Vyděláno za měsíc"}
-              hodnota={s.dnuBezSazby > 0 && s.vydelano === 0 ? "bez sazby" : koruny(s.vydelano)}
-              popisy={[
-                s.minut > 0 ? `${hodinyAMinuty(s.minut)} uzavřené docházky` : "zatím žádná uzavřená docházka",
-                "hrubá mzda, orientačně",
-              ]}
-            >
-              <Varovani
-                text={
-                  s.dnuBezSazby > 0
-                    ? `${pocet(s.dnuBezSazby, "den", "dny", "dnů")} bez sazby — v součtu chybí`
-                    : null
-                }
-              />
-            </KpiKarta>
-
-            {sZalohami ? (
+            {rezim === "vydelek" ? (
               <KpiKarta
-                ikona="kniha"
-                ton="neutral"
-                titulek="Zálohy"
-                hodnota={koruny(s.zalohy)}
+                ikona="mince"
+                ton="dobre"
+                titulek={obdobi === "tento" ? "Vyděláno do dneška" : "Vyděláno za měsíc"}
+                hodnota={s.dnuBezSazby > 0 && s.vydelano === 0 ? "bez sazby" : koruny(s.vydelano)}
                 popisy={[
-                  s.zaloh > 0 ? pocet(s.zaloh, "záloha", "zálohy", "záloh") : "za tenhle měsíc žádná",
-                  s.nepotvrzenych > 0
-                    ? `${pocet(s.nepotvrzenych, "čeká", "čekají", "čeká")} na potvrzení`
-                    : null,
+                  s.minut > 0 ? `${hodinyAMinuty(s.minut)} uzavřené docházky` : "zatím žádná uzavřená docházka",
+                  `${slovoMzdy(sazby)}, orientačně`,
                 ]}
-              />
-            ) : null}
-
-            {sZustatkem ? (
-              <KpiKarta
-                ikona={napred(s.zbyva) ? "varovani" : "fajfkaKruh"}
-                ton={napred(s.zbyva) ? "pozor" : "neutral"}
-                titulek="Zbývá k výplatě"
-                hodnota={zbyvaHodnota(s)}
-                popisy={["hrubá mzda minus zálohy, před daněmi a odvody"]}
               >
                 <Varovani
-                  text={napred(s.zbyva) ? `zálohy předběhly výdělek o ${koruny(-s.zbyva)}` : null}
-                />
-                <Varovani
-                  text={s.dnuBezSazby > 0 ? "část dnů bez sazby — skutečně zbývá víc" : null}
+                  text={
+                    s.dnuBezSazby > 0
+                      ? `${pocet(s.dnuBezSazby, "den", "dny", "dnů")} bez sazby — v součtu chybí`
+                      : null
+                  }
                 />
               </KpiKarta>
-            ) : null}
+            ) : (
+              <>
+                <KpiKarta
+                  ikona="kniha"
+                  ton="neutral"
+                  titulek="Zálohy"
+                  hodnota={koruny(s.zalohy)}
+                  popisy={[
+                    s.zaloh > 0 ? pocet(s.zaloh, "záloha", "zálohy", "záloh") : "za tenhle měsíc žádná",
+                    s.nepotvrzenych > 0
+                      ? `${pocet(s.nepotvrzenych, "čeká", "čekají", "čeká")} na potvrzení`
+                      : null,
+                  ]}
+                />
+
+                {sZustatkem ? (
+                  <KpiKarta
+                    ikona={napred(s.zbyva) ? "varovani" : "fajfkaKruh"}
+                    ton={napred(s.zbyva) ? "pozor" : "neutral"}
+                    titulek="Zbývá k výplatě"
+                    hodnota={zbyvaHodnota(s)}
+                    popisy={[
+                      sazby === "cista"
+                        ? "čistá mzda minus zálohy, na ruku"
+                        : "hrubá mzda minus zálohy, před daněmi a odvody",
+                      // Karta Vyděláno je v záložce Výdělek; tady se aspoň
+                      // řekne, od čeho se odečítá.
+                      s.vydelano > 0 ? `vyděláno ${koruny(s.vydelano)}` : null,
+                    ]}
+                  >
+                    <Varovani
+                      text={napred(s.zbyva) ? `zálohy předběhly výdělek o ${koruny(-s.zbyva)}` : null}
+                    />
+                    <Varovani
+                      text={s.dnuBezSazby > 0 ? "část dnů bez sazby — skutečně zbývá víc" : null}
+                    />
+                  </KpiKarta>
+                ) : null}
+              </>
+            )}
           </div>
+
+          {rezim === "vydelek" ? karta : null}
 
           <section className="ds-plocha ds-vy-dny">
             <PanelHlava ikona="kalendar" nadpis="Po dnech" />
@@ -221,8 +283,11 @@ export default function UcetZamestnance({
                 <tbody>
                   {dny.map((r) => (
                     <tr key={r.den} data-den={r.den}>
-                      <th scope="row">{denZkraceny(r.den)}</th>
-                      {bunky(r, sZalohami, sZustatkem).map((b, i) => (
+                      <th scope="row">
+                        {denZkraceny(r.den)}
+                        <JinyMesic den={r.den} mesic={mesic} />
+                      </th>
+                      {bunkyDne(r).map((b, i) => (
                         <td key={sloupce[i + 1]}>{b}</td>
                       ))}
                     </tr>
@@ -235,9 +300,12 @@ export default function UcetZamestnance({
             <ul className="ds-vy-karty">
               {dny.map((r) => (
                 <li key={r.den} className="ds-vy-karta" data-den={r.den}>
-                  <span className="ds-vy-jmeno">{denZkraceny(r.den)}</span>
+                  <span className="ds-vy-jmeno">
+                    {denZkraceny(r.den)}
+                    <JinyMesic den={r.den} mesic={mesic} />
+                  </span>
                   <dl>
-                    {bunky(r, sZalohami, sZustatkem).map((b, i) => (
+                    {bunkyDne(r).map((b, i) => (
                       <div key={sloupce[i + 1]} className="ds-vy-radek">
                         <dt>{sloupce[i + 1]}</dt>
                         <dd>{b}</dd>
@@ -251,58 +319,54 @@ export default function UcetZamestnance({
         </>
       )}
 
-      {useky && useky.length > 0 ? (
-        <section className="ds-plocha" aria-label="Moje úseky po dnech">
-          <PanelHlava ikona="hodiny" nadpis="Moje úseky" />
-          <p className="ds-vy-poznamka">
-            Příchody a odchody po dnech. Co upravil nebo stornoval vedoucí, je tu i s tím, kdo
-            a proč — nic se nemaže.
-          </p>
-          <div className="ds-uc-muj">
-            {useky.map((d) => (
-              <details key={d.den} className="ds-uc-muj-den" data-den={d.den}>
-                <summary>
-                  <span>{denNadpis(d.den)}</span>
-                  <span>{souhrnDne(d)}</span>
-                </summary>
-                <SeznamUseku den={d} dnes={dnes} pobocky={pobocky} viceBranches={viceBranches(useky)} />
-              </details>
-            ))}
-          </div>
-        </section>
-      ) : null}
-
       <ul className="ds-vy-vysvetlivky">
         <li>
-          Všechny částky jsou <strong>hrubá mzda</strong>, orientačně — před
-          daněmi a odvody. Na výplatní pásce bude číslo jiné.
+          {coJsouCastky(sazby).pred}
+          <strong>{coJsouCastky(sazby).mzda}</strong>
+          {coJsouCastky(sazby).po}{" "}
+          {sazby === "cista" ? "Na výplatní pásce může být číslo jiné." : "Na výplatní pásce bude číslo jiné."}
         </li>
-        <li>
-          Výdělek počítá jen uzavřenou docházku (příchod i odchod), se
-          sazbou platnou v ten den. Noc po půlnoci patří do provozního dne,
-          kdy směna začala.
-        </li>
-        {sZalohami ? (
-          <li>
-            Zálohy jsou nestornované zálohy ze všech poboček, i ty, které
-            ještě čekají na potvrzení.
-          </li>
-        ) : (
-          <li>Zálohy tu firma neukazuje — zeptejte se vedoucího.</li>
-        )}
-        {sZustatkem ? (
-          <li>
-            Zůstatek je výdělek do toho dne minus zálohy do toho dne.
-            Zálohy se vyplácejí z čisté mzdy, takže na pásce bude „zbývá“
-            nižší.
-          </li>
+        {rezim === "vydelek" ? (
+          <>
+            <li>
+              Výdělek počítá jen uzavřenou docházku (příchod i odchod), se
+              sazbou platnou v ten den. Noc po půlnoci patří do provozního dne,
+              kdy směna začala.
+            </li>
+            <li>
+              „Bez sazby“ znamená, že sazba chybí a z hodin se mzda spočítat
+              nedá. Doplní ji ten, kdo spravuje mzdy.
+            </li>
+            {/* „Co zbývá“ jen tam, kde ho záložka Zálohy opravdu ukáže. */}
+            {sZalohami ? (
+              <li>
+                {sZustatkem
+                  ? "Zálohy a to, co zbývá k výplatě, jsou v záložce Zálohy."
+                  : "Zálohy jsou v záložce Zálohy."}
+              </li>
+            ) : null}
+          </>
         ) : sZalohami ? (
-          <li>Zálohy se tu od výdělku neodečítají — tak to firma nastavila.</li>
+          <>
+            <li>
+              Zálohy jsou nestornované zálohy ze všech poboček, i ty, které
+              ještě čekají na potvrzení.
+            </li>
+            <li>
+              Záloha se počítá v měsíci, ke kterému patří — i když se vyplatila
+              dřív nebo později. U takové stojí „vyplaceno v jiném měsíci“.
+            </li>
+            {sZustatkem ? (
+              <li>
+                Zůstatek je výdělek do toho dne minus zálohy do toho dne.
+                Zálohy se vyplácejí z čisté mzdy, takže na pásce bude „zbývá“
+                nižší.
+              </li>
+            ) : (
+              <li>Zálohy se tu od výdělku neodečítají — tak to firma nastavila.</li>
+            )}
+          </>
         ) : null}
-        <li>
-          „Bez sazby“ znamená, že sazba chybí a z hodin se mzda spočítat
-          nedá. Doplní ji ten, kdo spravuje mzdy.
-        </li>
       </ul>
     </div>
   );
@@ -310,23 +374,13 @@ export default function UcetZamestnance({
 
 /* --- kousky ------------------------------------------------------------ */
 
-/**
- * Buňky dne po sloupci Den. Jedna funkce pro tabulku i karty na
- * telefonu — dvě kopie by se dřív nebo později rozešly.
- */
-function bunky(r: RadekUctu, sZalohami: boolean, sZustatkem: boolean): ReactNode[] {
-  // Den jen se zálohou nemá sazbu ani příznak — docházka ten den nebyla.
-  const prace = r.hodinova_haleru !== null || r.sazba_chybi;
-  return [
-    prace ? hodinyAMinuty(r.odpracovano_minut) : <Nic key="o" />,
-    vydelek(r, prace),
-    ...(sZalohami ? [zalohy(r)] : []),
-    ...(sZustatkem ? [zustatek(r)] : []),
-  ];
+/** Den s docházkou. Den jen se zálohou nemá sazbu ani příznak. */
+function jePrace(r: RadekUctu): boolean {
+  return r.hodinova_haleru !== null || r.sazba_chybi;
 }
 
-function vydelek(r: RadekUctu, prace: boolean): ReactNode {
-  if (!prace) return <Nic />;
+function vydelek(r: RadekUctu): ReactNode {
+  if (!jePrace(r)) return <Nic />;
   if (r.sazba_chybi || r.vydelano_haleru === null || r.hodinova_haleru === null) return <BezSazby />;
   return (
     <>
@@ -394,6 +448,17 @@ function zbyvaHodnota(s: Souhrn): string {
   return koruny(Math.max(0, s.zbyva));
 }
 
+/**
+ * Den výplaty mimo zobrazený měsíc (1. 12. 2026): záloha za listopad
+ * vyplacená 2. prosince stojí v listopadu na 2. 12. Bez téhle poznámky
+ * by „2. 12." v listopadové tabulce vypadalo jako chyba.
+ */
+function JinyMesic({ den, mesic }: { den: string; mesic: string }) {
+  return den.slice(0, 7) !== mesic.slice(0, 7) ? (
+    <span className="ds-vy-sazba ds-vy-pod">vyplaceno v jiném měsíci</span>
+  ) : null;
+}
+
 function BezSazby() {
   return <span className="ds-vy-bez-sazby">bez sazby</span>;
 }
@@ -436,25 +501,6 @@ function souhrn(dny: RadekUctu[]) {
   }
   s.zbyva = dny[dny.length - 1]?.zustatek_haleru ?? 0;
   return s;
-}
-
-/** „8 h 2 min · upraveno" — souhrn dne v řádku Moje úseky. */
-function souhrnDne(d: DenUseku): string {
-  const kusy: string[] = [];
-  if (d.denMinut !== null && d.denMinut > 0) kusy.push(minutySlovy(d.denMinut));
-  if (d.useky.some((u) => u.druh === "otevreny")) kusy.push("chybí odchod");
-  else if (d.nezapocitane.length > 0) kusy.push("nezapočítaný záznam");
-  if (d.stornovane.length > 0) kusy.push("upraveno");
-  return kusy.join(" · ");
-}
-
-/** Měsíc má záznamy na víc pobočkách — pak se u úseku píše pobočka. */
-function viceBranches(dny: DenUseku[]): boolean {
-  const p = new Set<string>();
-  for (const d of dny)
-    for (const r of [...d.useky, ...d.nezapocitane, ...d.stornovane])
-      for (const z of [r.prichod, r.odchod]) if (z?.pobocka) p.add(z.pobocka);
-  return p.size > 1;
 }
 
 function velkym(slovo: string): string {

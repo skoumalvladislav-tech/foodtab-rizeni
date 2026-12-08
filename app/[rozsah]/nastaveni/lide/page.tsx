@@ -4,6 +4,7 @@ import { redirect } from "next/navigation";
 import { getUser, hasAccess, smiSpravovatPrava } from "@/lib/authz";
 import type { Cekajici } from "@/lib/ceka-na-opravneni";
 import { getCurrentTenantId, zkusPristup } from "@/lib/firma";
+import { adresaArchivu, popisekArchivu, rozdelitLidi } from "@/lib/lide-archiv";
 import { prvniDenMesice, sazbaZaHodinu } from "@/lib/mzdy";
 import { smimPridelit } from "@/lib/prideleni";
 import { DotazSelhal, funkceNeexistuje, seznam } from "@/lib/supabase/dotaz";
@@ -16,13 +17,12 @@ import { SeznamCekajicich } from "../../ceka-na-opravneni";
 import Ikona from "../../ikona";
 import Sdeleni from "@/app/sdeleni";
 import Nadpis from "../../nadpis";
-import { nastavitSazbu, upravitZamestnance, smazatZamestnance, obnovitZamestnance } from "./akce";
+import { nastavitSazbu, upravitZamestnance, smazatZamestnance } from "./akce";
 import PolePozice from "./pole-pozice";
 import PanelOpravneni from "./panel-opravneni";
 import LimitSchvalovani from "../limit-schvalovani";
 import PanelPinu from "./pin";
 import SmazatZamestnance from "./smazani";
-import ObnovitZamestnance from "./obnoveni";
 import VystavitPozvankuFormular from "./vystaveni";
 import CekajiciPozvanky, { type CekajiciPozvankaFirmy } from "./cekajici-pozvanky";
 
@@ -54,8 +54,13 @@ type Zamestnanec = {
 /**
  * Nastavení → Lidé a pozvánky
  *
- * Seznam zaměstnanců s možností přidat, upravit a smazat (soft-delete).
+ * Seznam zaměstnanců s možností přidat, upravit a přesunout do Archivu.
  * Brigádník bez účtu je normální stav, ne chyba.
+ *
+ * ARCHIV (2. 12. 2026): kdo je v Archivu (`deleted_at`), v tabulce
+ * NENÍ — do té doby tu stál zašedle napořád. Je na vlastní obrazovce
+ * `./archiv`, odkud ho jde vrátit. Rozděluje `rozdelitLidi`
+ * (lib/lide-archiv.ts), jedna funkce pro obě obrazovky.
  */
 export default async function NastaveniLide({
   params,
@@ -83,6 +88,9 @@ export default async function NastaveniLide({
     /** Po uložení limitu schvalování (krok 4): 'ulozen' | 'zrusen'. */
     limit?: string;
     limit_chyba?: string;
+    /** Jméno člověka, který se právě přesunul do Archivu / vrátil z něj. */
+    archivovano?: string;
+    vraceno?: string;
   }>;
 }) {
   const { rozsah } = await params;
@@ -102,6 +110,8 @@ export default async function NastaveniLide({
     pozvat,
     limit: limitStav,
     limit_chyba: limitChyba,
+    archivovano,
+    vraceno,
   } = await searchParams;
 
   const tenantId = await getCurrentTenantId();
@@ -141,6 +151,14 @@ export default async function NastaveniLide({
       .eq("tenant_id", tenantId)
       .order("full_name"),
   );
+
+  /*
+    Kdo je v Lidech a kdo v Archivu. Dotaz bere všechny (majitelé
+    a čekající pozvánky potřebují i archivované), tabulka, úprava,
+    oprávnění, PIN a pozvánka jen ŽIVÉ — na člověka v Archivu se
+    nesahá, dokud se nevrátí.
+  */
+  const { zivi, archiv } = rozdelitLidi(zamestnanci ?? []);
 
   /*
     Pozice. Sloupec se jmenuje `label`, ne `name` — dotaz se tu dřív ptal
@@ -344,11 +362,7 @@ export default async function NastaveniLide({
     vrátilo by to `false` pro KAŽDÉHO: zmizelo by „(jediný)“
     a odemklo by se Smazat u posledního majitele.
   */
-  const majitele = new Set(
-    (zamestnanci ?? [])
-      .filter((z) => z.je_majitel && !z.deleted_at)
-      .map((z) => z.id),
-  );
+  const majitele = new Set(zivi.filter((z) => z.je_majitel).map((z) => z.id));
   const jeMajitel = (zamestnanecId: string | null) =>
     zamestnanecId != null && majitele.has(zamestnanecId);
 
@@ -418,15 +432,15 @@ export default async function NastaveniLide({
       nahrazuje_ucet: string | null;
     }[]
   ).map((p) => {
-    // Pozvánka pro člověka, kterého mezitím smazali, se nepřijme
-    // („už ve firmě v Lidech není") — ať je vidět, že patří zrušit.
+    // Pozvánka pro člověka, kterého mezitím přesunuli do Archivu, se
+    // nepřijme („už ve firmě v Lidech není") — ať je vidět, že patří zrušit.
     const z = p.employee_id ? (zamestnanci ?? []).find((x) => x.id === p.employee_id) : null;
     return {
       id: p.id,
       jmeno: p.employee_id
         ? z && !z.deleted_at
           ? z.full_name
-          : `${z?.full_name ?? "Člověk"} (v Lidech smazaný)`
+          : `${z?.full_name ?? "Člověk"} (v Archivu)`
         : null,
       kontakt: (p.channel === "sms" ? p.phone : p.email) ?? "",
       presun: Boolean(p.nahrazuje_ucet),
@@ -440,7 +454,7 @@ export default async function NastaveniLide({
     navíc kvůli sloupci, který v tabulce stejně není.
   */
   const prideluje = opravneniProId
-    ? (zamestnanci ?? []).find((z) => z.id === opravneniProId) ?? null
+    ? zivi.find((z) => z.id === opravneniProId) ?? null
     : null;
 
   // Limity schvalování čte jen ten, kdo je smí nastavit (krok 4).
@@ -463,10 +477,7 @@ export default async function NastaveniLide({
     : [];
 
   const upravujeId = upravuji ? String(upravuji) : null;
-  const upravuje =
-    upravujeId && zamestnanci
-      ? (zamestnanci.find((z) => z.id === upravujeId) as Zamestnanec)
-      : null;
+  const upravuje = upravujeId ? zivi.find((z) => z.id === upravujeId) ?? null : null;
 
   /*
     Sazby. Zadání §4 na to upozorňuje zvlášť: people.manage NESTAČÍ.
@@ -546,7 +557,7 @@ export default async function NastaveniLide({
     znamenalo hádat a nechat se odmítnout až při uložení.
   */
   async function panelPinu(id: string) {
-    const clovek = (zamestnanci ?? []).find((z) => z.id === id);
+    const clovek = zivi.find((z) => z.id === id);
     if (!clovek) return null;
 
     const { data: pinRadek } = await supabase
@@ -967,8 +978,40 @@ export default async function NastaveniLide({
         </div>
       ) : null}
 
-      {/* Seznam */}
-      <div style={{ overflowX: "auto", marginTop: "32px" }}>
+      {/*
+        Seznam. Nad ním odkaz do Archivu — i prázdného, ať je vidět, kam
+        člověk po „Do archivu" odejde a odkud se vrací.
+      */}
+      {archivovano ? (
+        <p role="status" style={{ margin: "24px 0 0", fontSize: "14px", color: "var(--dobre)" }}>
+          {archivovano}: přesunuto do Archivu. V Lidech už není a do firmy
+          nevidí. Nic se nesmazalo — docházka, směny a zálohy zůstaly; jen
+          přehled Výdělky ho nepočítá, ani za minulé měsíce. Vrátit jde
+          v <Link href={adresaArchivu(rozsah)}>Archivu</Link>.
+        </p>
+      ) : null}
+      {vraceno ? (
+        <p role="status" style={{ margin: "24px 0 0", fontSize: "14px", color: "var(--dobre)" }}>
+          {vraceno}: vráceno z Archivu do Lidí — se stejným zařazením
+          a právy jako předtím.
+        </p>
+      ) : null}
+      <div
+        style={{
+          display: "flex",
+          justifyContent: "flex-end",
+          marginTop: "32px",
+        }}
+      >
+        <Link
+          href={adresaArchivu(rozsah)}
+          className="ft-tl ft-tl-vedlejsi ft-tl-male"
+          data-odkaz-archiv={archiv.length}
+        >
+          <Ikona klic="schranka" /> {popisekArchivu(archiv.length)}
+        </Link>
+      </div>
+      <div style={{ overflowX: "auto", marginTop: "12px" }}>
         <table style={tabulka}>
           <thead>
             <tr style={headRow}>
@@ -984,8 +1027,8 @@ export default async function NastaveniLide({
             </tr>
           </thead>
           <tbody>
-            {(zamestnanci ?? []).map((z) => (
-              <tr key={z.id} style={{ ...tr, opacity: z.deleted_at ? 0.5 : 1 }}>
+            {zivi.map((z) => (
+              <tr key={z.id} data-clovek={z.id} style={tr}>
                 {/*
                   Čtvereček u jména je táž značka jako v rozpisu — kdo
                   barvu zrovna nastavil, musí ji poznat i tady, ne až
@@ -1083,22 +1126,10 @@ export default async function NastaveniLide({
                         Upravit
                       </Link>
                       {/*
-                        Obnovit smazaného (otázka 18 e). Server-side
-                        logika (spoušť app.clenstvi_podle_zaznamu, se
-                        stropem app.smi_pridelit_zamestnance) existuje
-                        a je otestovaná už od 20260925150000 — chybělo
-                        jen tlačítko. Dva kroky jako Smazat.
+                        Vrátit zpět (dřív „Obnovit", otázka 18 e) je od
+                        2. 12. 2026 v Archivu (./archiv) — člověk
+                        v Archivu v téhle tabulce není.
                       */}
-                      {z.deleted_at ? (
-                        <div className="ft-kebab-polozka" style={{ padding: "4px 6px" }}>
-                          <ObnovitZamestnance
-                            akce={obnovitZamestnance}
-                            id={z.id}
-                            rozsah={rozsah}
-                            jmeno={z.full_name}
-                          />
-                        </div>
-                      ) : null}
                       {/*
                         Oprávnění. Do 25. 9. 2026 k nim vedl jen odkaz
                         ve sloupci Oprávnění — na telefonu mimo obrazovku
@@ -1111,7 +1142,7 @@ export default async function NastaveniLide({
                         kliknutí stránka nahoře a panel mimo obrazovku —
                         vypadá to, že se nestalo nic.
                       */}
-                      {!z.deleted_at && !posledniMajitel(z.id) ? (
+                      {!posledniMajitel(z.id) ? (
                         <Link
                           href={`/${rozsah}/nastaveni/lide?opravneni=${z.id}#opravneni`}
                           className="ft-kebab-polozka"
@@ -1120,12 +1151,12 @@ export default async function NastaveniLide({
                         </Link>
                       ) : null}
                       {/*
-                        PIN. Kreslí se jen tomu, kdo spravuje docházku —
-                        a jen u nesmazaného člověka. U brigádníka bez
-                        účtu je to jediná cesta, jak mu píchání
-                        zpřístupnit.
+                        PIN. Kreslí se jen tomu, kdo spravuje docházku
+                        (člověk v Archivu v tabulce není vůbec). U
+                        brigádníka bez účtu je to jediná cesta, jak mu
+                        píchání zpřístupnit.
                       */}
-                      {vidiDochazku && !z.deleted_at ? (
+                      {vidiDochazku ? (
                         <Link
                           href={`/${rozsah}/dochazka/clovek/${z.id}?z=lide`}
                           className="ft-kebab-polozka"
@@ -1133,7 +1164,7 @@ export default async function NastaveniLide({
                           Docházka po dnech
                         </Link>
                       ) : null}
-                      {smiPin && !z.deleted_at ? (
+                      {smiPin ? (
                         <Link
                           href={`/${rozsah}/nastaveni/lide?pin=${z.id}`}
                           className="ft-kebab-polozka"
@@ -1152,7 +1183,7 @@ export default async function NastaveniLide({
                         nikdo nenašel a Smazat se nabízelo i jedinému
                         majiteli.
                       */}
-                      {!z.deleted_at && posledniMajitel(z.id) ? (
+                      {posledniMajitel(z.id) ? (
                         <span
                           className="ft-kebab-polozka"
                           style={{ color: "var(--muted)", fontSize: "12.5px" }}
@@ -1161,7 +1192,7 @@ export default async function NastaveniLide({
                           Jediný majitel
                         </span>
                       ) : null}
-                      {!z.deleted_at && !posledniMajitel(z.id) && (
+                      {!posledniMajitel(z.id) && (
                         <div className="ft-kebab-polozka" style={{ padding: "4px 6px" }}>
                           <SmazatZamestnance
                             akce={smazatZamestnance}
@@ -1185,7 +1216,7 @@ export default async function NastaveniLide({
       {/* Vystavení pozvánky */}
       <VystavitPozvankuFormular
         rozsah={rozsah}
-        zamestnanci={(zamestnanci ?? []).filter((z) => !z.deleted_at).map((z) => ({
+        zamestnanci={zivi.map((z) => ({
           id: z.id,
           full_name: z.full_name,
           branch_id: z.branch_id,
@@ -1316,11 +1347,10 @@ function popisChyby(kod: string): string {
       return "Na zadávání sazeb nemáte právo.";
     // Text píše databáze a chodí v adrese; tenhle je jen návěští.
     case "smazani":
-      return "Smazat se to nepovedlo.";
-    // Strop app.smi_pridelit_zamestnance (otázka 18 e): text u něj
-    // vysvětlí, čí práva by se vracela.
-    case "obnoveni":
-      return "Obnovit se to nepovedlo.";
+      return "Do Archivu se to nepřesunulo.";
+    // Nula změněných řádků: politika zápis tiše zahodila.
+    case "smazani-neprovedeno":
+      return "Do Archivu se to nepřesunulo — na tohohle člověka nemáte právo, nebo už v Archivu je.";
     // Člověk bez účtu nebo bez přijaté pozvánky sem nechodí: uložilo
     // se všechno, co jde, a hlásí se to jako úspěch (`bezuctu`,
     // `bezclenstvi` u `ulozeno=opravneni`).

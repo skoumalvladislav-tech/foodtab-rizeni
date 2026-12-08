@@ -186,7 +186,7 @@ export const STAVY_PRO_AUTOMATICKE_PAROVANI: readonly string[] = ['Ke kontrole �
 /**
  * Platby z banky přes API — zapisuje je jen synchronizace (trigger
  * hlida_zdroj_transakce). Jeden zdroj pro všechny banky (migrace
- * 20261119100000) — která banka to byla, ví jen připojení.
+ * 20261210100000) — která banka to byla, ví jen připojení.
  */
 export const ZDROJE_Z_API: readonly string[] = [ZDROJ_BANKY_API]
 

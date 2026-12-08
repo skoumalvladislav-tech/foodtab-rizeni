@@ -396,7 +396,7 @@ select pg_temp.check('jen Perla: přehled počítá PŘESNĚ pobočky, které RL
 select pg_temp.check('jen Perla: platby a způsoby jen z Perly',
   jsonb_array_length(:'perla_json'::jsonb -> 'zpusoby') = 1
   and not exists (select 1 from jsonb_array_elements(:'perla_json'::jsonb -> 'platby') e where e ->> 'branch_id' <> :'perla'));
--- Od 20261119100000 (krok111) firemní účet bez pobočky vidí jen rozsah
+-- Od 20261210100000 (krok111) firemní účet bez pobočky vidí jen rozsah
 -- celé firmy — člen jedné pobočky jen účty své pobočky (dřív i firemní 300).
 select pg_temp.check('jen Perla: banka = součet, který dá RLS přímým dotazem (jen účet Perly 2000, firemní účet ne)',
   (select sum((e ->> 'prijmy_haleru')::bigint) from jsonb_array_elements(:'perla_json'::jsonb -> 'banka') e)

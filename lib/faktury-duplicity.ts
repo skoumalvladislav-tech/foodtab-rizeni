@@ -4,7 +4,7 @@
  * scripts/finance-duplicity.test.mjs.
  *
  * O tom, CO je duplicita, rozhoduje databáze (pravidlo při vložení
- * faktury a rozhodnutí člověka, migrace 20261125100000) a jedna definice
+ * faktury a rozhodnutí člověka, migrace 20261210160000) a jedna definice
  * v lib/faktury-types.ts (stavDuplicity). Tady se jen skládají skupiny
  * „originál + kopie" vedle sebe a upozornění, čím se liší.
  */

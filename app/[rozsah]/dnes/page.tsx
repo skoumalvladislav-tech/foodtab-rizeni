@@ -781,7 +781,7 @@ export default async function Dnes({
         pozornost.push({
           uroven: "warning",
           text: `${pocet(pocetNedokoncenych, "nedokončený příchod", "nedokončené příchody", "nedokončených příchodů")} za posledních 30 dní — chybí odchod.`,
-          akce: { popisek: "Zkontrolovat docházku", href: `/${rozsah}/dochazka` },
+          akce: { popisek: "Zkontrolovat docházku", href: `/${rozsah}/dochazka/lide` },
         });
       }
     }
@@ -1187,7 +1187,7 @@ export default async function Dnes({
 
           <p style={{ margin: 0, fontSize: "13px" }}>
             <Link href={`/${rozsah}/dochazka`} style={odkaz}>
-              Tenhle měsíc — odpracováno, hrubá mzda, zálohy
+              Tenhle měsíc — odpracováno, výdělek, zálohy
             </Link>
           </p>
 

@@ -32,6 +32,18 @@ const nextConfig: NextConfig = {
         permanent: true,
       },
       /*
+        Záložka Můj účet se 29. 11. 2026 rozdělila na Moje docházka →
+        Výdělek a Moje docházka → Zálohy (docs/dochazka-menu-navrh.md).
+        Stará adresa vede na Výdělek; ?mesic= Next přenese sám.
+        Dočasné (307), ne trvalé: kdyby se Můj účet vracel, prohlížeče
+        by si trvalé přesměrování pamatovaly.
+      */
+      {
+        source: "/:rozsah/dochazka/ucet",
+        destination: "/:rozsah/dochazka/muj-vydelek",
+        permanent: false,
+      },
+      /*
         Moje údaje se odstěhovaly zpod rozsahu ven: osobní údaje patří
         člověku, ne provozovně, a kdo čeká na přidělení oprávnění, žádný
         platný rozsah nemá — na `/cerna-perla/moje-udaje` by se tedy

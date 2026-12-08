@@ -118,7 +118,7 @@ export async function synchronizovatFioPripojeni(integracePripojeniId: string): 
   }
 
   // Dávka i pohyby v jedné transakci, zdroj bez jména banky
-  // (lib/banka/zapis.ts, migrace 20261119100000).
+  // (lib/banka/zapis.ts, migrace 20261210100000).
   const zapis = await zapsatVypis(supabase, {
     tenantId: pripojeni.tenant_id,
     ucetId: pripojeni.platebni_ucet_id,

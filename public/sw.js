@@ -60,15 +60,29 @@ self.addEventListener("push", (event) => {
   );
 });
 
+/*
+  Klepnutí na oznámení. Do 30. 11. 2026 se otevřené okno aplikace jen
+  vytáhlo dopředu a adresa z oznámení se zahodila — obsluha pak hledala,
+  o co jde. Teď: nese-li oznámení adresu (změna rezervace v Choice), okno
+  na ni přejde; nové okno se otevře rovnou na ní. Adresa musí být uvnitř
+  aplikace (jedno lomítko na začátku), jinak se jde na úvod.
+*/
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
-  const url = (event.notification.data && event.notification.data.url) || "/";
+  const data = event.notification.data || {};
+  const url = typeof data.url === "string" && /^\/(?![/\\])/.test(data.url) ? data.url : "/";
   event.waitUntil(
-    self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((okna) => {
-      for (const okno of okna) {
-        if ("focus" in okno) return okno.focus();
+    self.clients.matchAll({ type: "window", includeUncontrolled: true }).then(async (okna) => {
+      const okno = okna.find((o) => "focus" in o);
+      if (!okno) return self.clients.openWindow(url);
+      const vpredu = await okno.focus();
+      if (url === "/") return vpredu;
+      try {
+        // Okno, které tenhle service worker neřídí, přejít nedovolí.
+        return await (vpredu || okno).navigate(url);
+      } catch {
+        return self.clients.openWindow(url);
       }
-      return self.clients.openWindow(url);
     }),
   );
 });

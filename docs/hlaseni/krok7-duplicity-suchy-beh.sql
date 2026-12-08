@@ -1,6 +1,6 @@
 -- Finance Fáze 0, krok 7 — SUCHÝ BĚH převodu staré předpony „Duplicitní - zkontrolovat (…)".
 -- JEN SELECT: nic nezapisuje, nic nepřevádí. Popis a jak číst výsledek: krok7-duplicity-suchy-beh.md.
--- Pouští se AŽ PO nasazení migrace 20261125100000 (bere její funkce app.faktura_*).
+-- Pouští se AŽ PO nasazení migrace 20261210160000 (bere její funkce app.faktura_*).
 -- Každý blok začíná řádkem -- @název a je to jediný příkaz SELECT/WITH (stejně jako audit-finance-faze0-sql.sql).
 -- Scénář supabase/tests/krok117_scenar.sql tenhle soubor pouští (\ir) a hlídá, že se v public.faktury nic nezmění.
 

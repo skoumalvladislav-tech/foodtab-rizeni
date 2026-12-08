@@ -109,7 +109,7 @@ export const NEPODARILO_ZAPSAT_PLATBU = 'Platbu se nepodařilo zapsat.'
  * Hláška, když databáze zápis platby odmítla (Platby, Zakázky).
  * 23514 s „vypnutý" = účet se mezi načtením stránky a odesláním vypnul,
  * nebo ho stránka k zápisu nabídla, ač vypnutý je — spoušť
- * app.hlida_zapis_na_vypnuty_ucet (20261121100000) zápis odmítne.
+ * app.hlida_zapis_na_vypnuty_ucet (20261210120000) zápis odmítne.
  * Člověk má vybrat jiný účet, ne číst „nepodařilo se". Jinak obecná věta
  * (technickou hlášku databáze nikomu neukazujeme).
  */
@@ -159,10 +159,10 @@ export const NEPODARILO_ULOZIT_UCET = 'Účet se nepodařilo uložit.'
  *   * Na účet může mířit připojení banky POBOČKY (synchronizace zapisuje
  *     do účtu té pobočky) — takový účet databáze nepřestěhuje, dokud se
  *     připojení neodpojí (spoušť app.hlida_firmu_platebniho_uctu,
- *     20261119100000).
+ *     20261210100000).
  *   * Účet, na který míří živé připojení banky, nejde vypnout — pohyby
  *     by do něj dál chodily, ale v součtech by nebyly (spoušť
- *     app.hlida_vypnuti_platebniho_uctu, 20261121100000).
+ *     app.hlida_vypnuti_platebniho_uctu, 20261210120000).
  *   * 42501 = politika nebo sloupcový grant: upravuje jen finance.manage
  *     za celou firmu.
  * Jinak obecná věta.

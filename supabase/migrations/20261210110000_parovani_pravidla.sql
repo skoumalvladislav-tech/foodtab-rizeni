@@ -2112,7 +2112,7 @@ end $$;
 revoke all on function app.storno_z_importu(uuid, uuid, jsonb, text, integer, text, uuid) from public, anon, authenticated, service_role;
 grant execute on function app.storno_z_importu(uuid, uuid, jsonb, text, integer, text, uuid) to service_role;
 
--- importovat_transakce (krok 1, 20261119100000) — tělo beze změny kromě
+-- importovat_transakce (krok 1, 20261210100000) — tělo beze změny kromě
 -- storna u stažení z banky (sloupec storno_of z app.storno_z_importu).
 create or replace function public.importovat_transakce(
   p_tenant uuid,

@@ -1247,7 +1247,7 @@ comment on function public.pokladna_prehled_trzeb(uuid, date, date, text) is
   'platby po druhu, rozpad po způsobu za celé období a příjmy v CZK na '
   'bankovní účty. Jeden JSON (žádný strop řádků). SECURITY DEFINER s právy '
   'ověřenými jednou (finance.read + viditelné pobočky) — stejný výsledek '
-  'jako RLS, bez kontroly po řádcích. Bankovní část od 20261119100000 podle '
+  'jako RLS, bez kontroly po řádcích. Bankovní část od 20261210100000 podle '
   'pobočky účtu (firemní účet jen za celou firmu).';
 
 revoke all on function public.pokladna_prehled_trzeb(uuid, date, date, text) from public, anon;

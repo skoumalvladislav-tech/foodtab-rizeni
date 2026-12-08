@@ -10,6 +10,7 @@ import {
   kartaZmenySmeny,
   jeUpozorneniKRezervaci,
   jeUpozorneniNapojeni,
+  jeZmenaVeZdroji,
   nadpisUpozorneni,
   obdobiRozpisu,
   popisMarketingu,
@@ -21,6 +22,7 @@ import {
   popisSouhrnuDne,
   popisZalohy,
   popisZapomenuteho,
+  popisZmenyVeZdroji,
   odkazNaZalohu,
   pocetUpozorneni,
   prioritaUpozorneni,
@@ -475,6 +477,27 @@ export default async function Upozorneni({
                         {z.druh === 'rezervace.nova' && pocetUpozorneni(z.telo) > 1
                           ? 'Otevřít rezervace'
                           : z.druh.startsWith('akce.') ? 'Otevřít akci' : 'Otevřít rezervaci'}
+                      </Link>
+                    </p>
+                  </>
+                ) : null}
+
+                {/*
+                  ZMĚNA V CHOICE (30. 11. 2026). Úkol pro obsluhu: co se mění
+                  (bez hodnot — ty ukáže až stránka změny, která ověří, kdo
+                  je smí vidět) a tlačítko na tu stránku.
+                */}
+                {jeZmenaVeZdroji(z.druh) ? (
+                  <>
+                    {popisZmenyVeZdroji(z.telo) ? (
+                      <p style={{ margin: '6px 0 0' }}>{popisZmenyVeZdroji(z.telo)}</p>
+                    ) : null}
+                    <p style={{ margin: '10px 0 0' }}>
+                      <Link
+                        href={odkazUpozorneni(rozsah, { druh: z.druh, telo: z.telo })}
+                        className="ft-tl ft-tl-hlavni ft-tl-male"
+                      >
+                        Ukázat, co změnit
                       </Link>
                     </p>
                   </>

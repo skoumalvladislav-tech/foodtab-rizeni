@@ -1,6 +1,6 @@
 /**
  * Zápis staženého nebo importovaného výpisu — jedna cesta pro všechny
- * banky i pro soubor (`importovat_vypis`, migrace 20261119100000).
+ * banky i pro soubor (`importovat_vypis`, migrace 20261210100000).
  *
  * Dávka i pohyby vzniknou v JEDNÉ databázové transakci: když zápis
  * pohybů spadne, nezůstane po něm dávka, která by opakovaný import
@@ -14,7 +14,7 @@
  * Pohyby z banky (`banka_api`) jdou funkcí `importovat_vypis_banky` s id
  * připojení: databáze v téže transakci zamkne připojení a zápis odmítne,
  * když ho někdo mezitím odpojil nebo když míří na jiný platební účet
- * (migrace 20261122100000, 14g; kontrola 7. kola, nález 0). Firmu
+ * (migrace 20261210130000, 14g; kontrola 7. kola, nález 0). Firmu
  * bere z připojení. Kontrola v appce před zápisem by okno jen zúžila.
  *
  * Bez `server-only` a bez vlastního klienta: klienta dává volající

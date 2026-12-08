@@ -307,7 +307,7 @@ ok('krátký důvod „–" v KPI a Rozpočtech říká, kde čísla jsou', /^pl
 
 console.log('\n== Zakázky a Platby: vypnutý účet (23514) jasnou větou ==')
 {
-  const migraceUctu = readFileSync(new URL('../supabase/migrations/20261121100000_pobocky_ucty.sql', import.meta.url), 'utf8')
+  const migraceUctu = readFileSync(new URL('../supabase/migrations/20261210120000_pobocky_ucty.sql', import.meta.url), 'utf8')
   const hlaskaSpouste = migraceUctu.match(/raise exception '(Platební účet je vypnutý[^']*)'\s*using errcode = 'check_violation'/)?.[1] ?? ''
   ok(`spoušť vypnutého účtu: hláška se našla v migraci — naměřeno: ${hlaskaSpouste.slice(0, 40)}…`, hlaskaSpouste.length > 0)
   const vypnuty = hlaskaZapisuPlatby({ code: '23514', message: hlaskaSpouste })
@@ -445,7 +445,7 @@ await okAsync('výjimka nebo data, která nejsou seznam → stav chyba, ne výji
 
 console.log('\n== Připojení banky k vypnutému účtu: věta, ne „nepodařilo" ==')
 {
-  const migraceKroku = readFileSync(new URL('../supabase/migrations/20261121100000_pobocky_ucty.sql', import.meta.url), 'utf8')
+  const migraceKroku = readFileSync(new URL('../supabase/migrations/20261210120000_pobocky_ucty.sql', import.meta.url), 'utf8')
   const hlaskaSpouste = migraceKroku.match(/raise exception '(Platební účet je vypnutý[^']*)'/)?.[1] ?? ''
   ok('hláška spouště připojení k vypnutému účtu se v migraci našla', hlaskaSpouste.length > 0)
   const v = hlaskaZalozeniPripojeni({ code: '23514', message: hlaskaSpouste })
@@ -544,7 +544,7 @@ ok('neplatný IBAN → chyba, ne uložení', upravaUctu(UCET, { ...beze(UCET, BE
 console.log('\n== Zdroj: databáze a stránky to doopravdy používají ==')
 const zdroj = (cesta) => readFileSync(new URL(`../${cesta}`, import.meta.url), 'utf8').replace(/\r\n/g, '\n')
 
-const migrace = zdroj('supabase/migrations/20261121100000_pobocky_ucty.sql')
+const migrace = zdroj('supabase/migrations/20261210120000_pobocky_ucty.sql')
 const funkce = migrace.match(/create function public\.pobocky_bez_aktivniho_uctu[\s\S]*?\nend \$\$;/)?.[0] ?? ''
 ok('migrace: funkce se našla a je SECURITY INVOKER', funkce.length > 0 && /security invoker/.test(funkce) && !/security definer/.test(funkce))
 ok('migrace: bez finance.read 42501, ne prázdný seznam', /raise exception[^;]*42501/.test(funkce))
@@ -690,7 +690,7 @@ ok('Platby zapsatTransakci: chyba zápisu přes hlaskaZapisuPlatby(error)',
   /encodeURIComponent\(hlaskaZapisuPlatby\(error\)\)/.test(zdroj('app/[rozsah]/finance/platby/akce.ts')))
 {
   // Otázka 160: hlášky párování jmenují právo z katalogu, ne „Správu financí".
-  const parovani = zdroj('supabase/migrations/20261120100000_parovani_pravidla.sql')
+  const parovani = zdroj('supabase/migrations/20261210110000_parovani_pravidla.sql')
   const hlasky = [...parovani.matchAll(/raise exception\s+'([^']*)'/g)].map((m) => m[1]).filter((t) => /párov/i.test(t))
   const sPravem = hlasky.filter((t) => t.includes(`„${PRAVO_SPRAVY_FINANCI}"`))
   ok(`otázka 160: hlášky párování bez práva jmenují „${PRAVO_SPRAVY_FINANCI}" — naměřeno: ${sPravem.length} z ${hlasky.length}`,

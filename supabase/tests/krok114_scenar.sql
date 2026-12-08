@@ -1,7 +1,7 @@
 -- Scénář pro krok 114 — Finance Fáze 0, krok 4: právo „Schvalovat nákupy
 -- a platby" (finance.approve), limit, pobočky, záznam schválení.
 --
--- Migrace: 20261122100000_pravo_schvalovat_platby.sql.
+-- Migrace: 20261210130000_pravo_schvalovat_platby.sql.
 -- Zadání: docs/finance-faze0-zadani.md, oddíl Krok 4, zkoušky 5 a 6.
 --
 -- Pokrývá:

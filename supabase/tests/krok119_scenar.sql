@@ -1,6 +1,6 @@
 -- Scénář pro krok 119 — Finance Fáze 0, krok 9: úklid starých faktur.
 --
--- Migrace: 20261127100000_uklid_faktur_suchy_beh.sql.
+-- Migrace: 20261210180000_uklid_faktur_suchy_beh.sql.
 -- Čtecí dotaz: docs/hlaseni/finance-sucha-uhrada.sql.
 -- Zadání: docs/finance-faze0-zadani.md, oddíl Krok 9, zkoušky 10 a 11.
 --
@@ -197,7 +197,7 @@ select case when count(*) filter (where c.column_name is null) = 0
             then 'PŘIPRAVENO: schéma má vše, co suchý běh potřebuje — pusťte BLOK 2.'
             else 'CHYBÍ: ' || string_agg(p.tabulka || '.' || p.sloupec, ', ' order by p.tabulka, p.sloupec)
                    filter (where c.column_name is null)
-                 || ' — databáze ještě nemá nasazenou Fázi 0 (migrace 20261119100000 a 20261120100000). BLOK 2 NEPOUŠTĚJTE.'
+                 || ' — databáze ještě nemá nasazenou Fázi 0 (migrace 20261210100000 a 20261210110000). BLOK 2 NEPOUŠTĚJTE.'
        end as zprava
   from (values ('transakce', 'protiucet'),
                ('transakce', 'zdroj'),

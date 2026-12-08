@@ -2,7 +2,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 
 /**
  * Právo „Schvalovat nákupy a platby" (finance.approve) — Finance Fáze 0,
- * krok 4, migrace 20261122100000_pravo_schvalovat_platby.sql.
+ * krok 4, migrace 20261210130000_pravo_schvalovat_platby.sql.
  *
  * Rozhoduje JEN databáze (`app.smi_schvalit`): majitel vždy, jinak právo
  * + volitelný limit v haléřích (jen pro Kč se známou částkou) + volitelné

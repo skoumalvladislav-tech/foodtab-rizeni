@@ -8,7 +8,7 @@ Stará spoušť (z migrace 20261018100000) duplicitu nehlásila příznakem, ale
 „Duplicitní - zkontrolovat (původní stav)“. Krok 7 ji nahradil novým pravidlem (příznak + odkaz na originál
 + rozhodnutí „možná / je / není“) a stav už nepřepisuje.
 
-**Migrace 20261125100000 staré řádky s předponou NEPŘEPISUJE.** Appka i databáze je počítají stejně jako
+**Migrace 20261210160000 staré řádky s předponou NEPŘEPISUJE.** Appka i databáze je počítají stejně jako
 příznak (jedna definice: `app.faktura_duplicita` = `stavDuplicity` v `lib/faktury-types.ts`), takže převod
 není potřeba k tomu, aby součty seděly. Převod by jen uklidil stav (předpona pryč, příznak + „možná“) a doplnil
 odkaz na originál. Jestli a kdy převést, rozhodne Šéfík — proto nejdřív suchý běh.
@@ -24,7 +24,7 @@ Soubor [`krok7-duplicity-suchy-beh.sql`](krok7-duplicity-suchy-beh.sql). Dva blo
 | `@predpony` | Každá faktura se starou předponou: stav uvnitř předpony, co by s ní převod udělal, nový stav, jestli má platbu, navržený originál a druh shody (`soubor` / `udaje`), počet v kategorii a celkem. |
 | `@stejny_soubor_bez_oznaceni` | Skupiny faktur jedné firmy se **stejným souborem** (otisk přílohy), z nichž žádná není označená — stará spoušť je nechytila (faktura bez čísla, jinak zapsaný dodavatel). Nové pravidlo je chytí jen u nově vložených; tyhle zůstanou, jak jsou (otázka 222). |
 
-**Pouštět až po `db push` migrace 20261125100000** — dotazy volají její funkce (`app.faktura_vnitrni_stav`,
+**Pouštět až po `db push` migrace 20261210160000** — dotazy volají její funkce (`app.faktura_vnitrni_stav`,
 `app.faktura_otisk_souboru`, `app.faktura_stejny_dodavatel`, …). Před nasazením spadnou na „function does not exist“,
 nic se nestane.
 

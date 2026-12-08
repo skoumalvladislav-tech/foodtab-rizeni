@@ -26,7 +26,7 @@ import { dokoncitNavratZBanky, navratPatriZahajiteli, type KlientSluzby } from '
  * (`zapsatSouhlasBanky`) a bankovní účet vybere funkce
  * `vybrat_bankovni_ucet` pod přihlášeným — přímým zápisem ho přihlášený
  * bez práva udělovat schvalování nevybere (spoušť 14d, migrace
- * 20261122100000; kontrola 2. 12.). Appka dál bere první účet ze
+ * 20261210130000; kontrola 2. 12.). Appka dál bere první účet ze
  * souhlasu (otázka 170).
  */
 export async function GET(request: NextRequest) {

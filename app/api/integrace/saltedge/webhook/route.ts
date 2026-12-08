@@ -16,7 +16,7 @@ import { zpracovatCallbackSaltEdge, type CallbackSaltEdge, type KlientSluzby } f
  *
  * Běží BEZ přihlášeného uživatele (`klientUlohy`, service_role) —
  * stejný důvod jako `app/api/uloha/*`. Spoušť bankovní strany
- * (migrace 20261122100000, 14d) službu nehlídá, proto co se zapíše,
+ * (migrace 20261210130000, 14d) službu nehlídá, proto co se zapíše,
  * rozhoduje `zpracovatCallbackSaltEdge` (lib/banka/strana-pripojeni.ts):
  * jen obnoví stav připojení, které spojení už zná. Čekajícímu připojení
  * spojení nepřidělí — ani jedinému čekajícímu připojení firmy (kontrola

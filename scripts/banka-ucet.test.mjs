@@ -5,7 +5,7 @@
  * Pusť `node scripts/banka-ucet.test.mjs`.
  *
  * Proč na tom záleží: otisk pohybu bez id od banky (migrace
- * 20261119100000) počítá i s protiúčtem. Kdyby tentýž účet přišel
+ * 20261210100000) počítá i s protiúčtem. Kdyby tentýž účet přišel
  * jednou jako `19-2000145399/0800` a podruhé jako IBAN, byl by tentýž
  * pohyb v databázi dvakrát. Kontroly tu proto porovnávají PŘESNÝ tvar
  * výstupu, ne „něco se vrátilo".

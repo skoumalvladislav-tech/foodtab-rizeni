@@ -1,6 +1,7 @@
 import Link from "next/link";
 
 import { koruny, nazevMesice } from "@/lib/mzdy";
+import { slovoMzdy, type SazbyJsou } from "@/lib/sazby-mzdy";
 import { pocet } from "@/lib/sklonovani";
 import {
   casZaznamu,
@@ -46,6 +47,7 @@ export default function SmenyCloveka({
   dnes,
   dny,
   penize,
+  sazby,
   pobocky,
   spravovane,
   smiZapsat,
@@ -68,6 +70,8 @@ export default function SmenyCloveka({
    * (payroll.read) — pak se nekreslí vůbec.
    */
   penize: Map<string, PenizeDne> | null;
+  /** Co znamená sazba: hrubá, nebo čistá mzda (volba firmy). Jen nápisy. */
+  sazby: SazbyJsou;
   /** Názvy všech poboček, které volající vidí. */
   pobocky: Record<string, string>;
   /** Pobočky, na kterých volající docházku spravuje (formulář). */
@@ -209,7 +213,7 @@ export default function SmenyCloveka({
                 titulek="Vyděláno"
                 hodnota={s.bezSazby && (s.haleru ?? 0) === 0 ? "bez sazby" : koruny(s.haleru ?? 0)}
                 popisy={[
-                  "hrubá mzda za celý měsíc, jako Výdělky",
+                  `${slovoMzdy(sazby)} za celý měsíc, jako Výdělky`,
                   s.dnuPenezJinde > 0
                     ? `včetně ${pocet(s.dnuPenezJinde, "dne", "dnů", "dnů")} na pobočkách, kam docházku nevidíte`
                     : null,
@@ -291,7 +295,13 @@ export default function SmenyCloveka({
           Oprava ani storno nic nemažou: starý záznam zůstane přeškrtnutý i s důvodem, kdo a kdy. Úprava se
           zapíše jako ruční záznam s vaším jménem.
         </li>
-        {sPenezi ? <li>Částky jsou hrubá mzda, orientačně — před daněmi a odvody.</li> : null}
+        {sPenezi ? (
+          <li>
+            {sazby === "cista"
+              ? "Částky jsou čistá mzda podle sazeb, orientačně — na ruku; daně a odvody k ní platí firma navíc."
+              : "Částky jsou hrubá mzda, orientačně — před daněmi a odvody."}
+          </li>
+        ) : null}
       </ul>
     </div>
   );
