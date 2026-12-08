@@ -2559,30 +2559,60 @@ select pg_temp.check('pohyby z banky: k připojení odpojenému během stahován
   and not exists (select 1 from public.import_davky where tenant_id = :'firma' and soubor_hash in ('k114-j1-hash', 'k114-j1b-hash', 'k114-j1c-hash'))
   and (select count(*) from public.transakce where ucet_id = :'u_j2' and zdroj = 'banka_api' and externi_id = 'k114-j-1') = 1);
 
--- Zápis drží řádek připojení zamčený (for share) do konce transakce:
--- odpojení, které přijde během zápisu, počká, a přesun účtu pak platby
--- vidí. Zámek řádku je vidět na xmax: zamyká transakce zápisu nebo její
--- podtransakce (blok výjimek), tedy id ne menší než txid_current().
+-- Zápis drží řádek připojení zamčený FOR SHARE do konce transakce:
+-- odpojení (UPDATE stavu bere FOR NO KEY UPDATE), které přijde během
+-- zápisu, počká, a přesun účtu pak platby vidí. Slabší FOR KEY SHARE se
+-- s odpojením nesrazí — přesun účtu by zase proklouzl mezi zápis a jeho
+-- potvrzení (kolo 7, nález 0, oprava 2). Souběh dvou spojení PGlite
+-- nesimuluje, proto se DRUH zámku čte přímo z hlavičky řádku na stránce
+-- (pageinspect, jen na dobu měření ve vlastním schématu; v obrazu
+-- postgres:16 je, PGlite ho runner nahraje):
+--   * xmax patří téhle transakci nebo její podtransakci (blok výjimek),
+--     tedy id ne menší než txid_current() — bity zámku po dřívějších
+--     transakcích na řádku zůstávají;
+--   * t_infomask: LOCK_ONLY 0x0080 a oba bity KEYSHR 0x0010 + EXCL 0x0040
+--     (= SHR_LOCK, FOR SHARE), ne MULTI 0x1000; FOR KEY SHARE má jen
+--     0x0010, FOR UPDATE i FOR NO KEY UPDATE jen 0x0040;
+--   * t_infomask2 bez KEYS_UPDATED 0x2000 (to nastaví FOR UPDATE).
+-- Zápis volá service_role, hlavičku čte superuživatel (get_raw_page).
+create schema k114_stranky;
+create extension pageinspect schema k114_stranky;
 create or replace function pg_temp.zamkne_pripojeni(p_pripojeni uuid, p_ucet uuid, p_hash text, p_radky jsonb)
 returns text language plpgsql as $$
 declare
-  v_pred text;
-  v_po   text;
+  v_pred   text;
+  v_po     text;
+  v_blok   integer;
+  v_lp     integer;
+  v_maska  integer;
+  v_maska2 integer;
 begin
   select xmax::text into v_pred from public.integrace_pripojeni where id = p_pripojeni;
+  set role service_role;
   perform * from public.importovat_vypis_banky(p_pripojeni, p_ucet, 'k114-zamek.json', p_hash, p_radky);
-  select xmax::text into v_po from public.integrace_pripojeni where id = p_pripojeni;
-  return v_pred || '>' || v_po || '|' || (txid_current() % 4294967296)::text;
+  reset role;
+  select xmax::text, (ctid::text::point)[0]::integer, (ctid::text::point)[1]::integer
+    into v_po, v_blok, v_lp
+    from public.integrace_pripojeni where id = p_pripojeni;
+  select h.t_infomask, h.t_infomask2 into v_maska, v_maska2
+    from k114_stranky.heap_page_items(k114_stranky.get_raw_page('public.integrace_pripojeni', v_blok)) h
+   where h.lp = v_lp;
+  return v_pred || '>' || v_po || '|' || (txid_current() % 4294967296)::text
+      || '|' || coalesce(v_maska::text, '-') || '|' || coalesce(v_maska2::text, '-');
 exception when others then
   return 'chyba ' || sqlstate || ': ' || sqlerrm;
 end $$;
-set role service_role;
 select pg_temp.zamkne_pripojeni(:'c_j2', :'u_j2', 'k114-j-zamek-hash', :'radky_j') as v \gset
-reset role;
-select pg_temp.check('pohyby z banky: zápis zamkne řádek připojení (for share) do konce své transakce — naměřeno xmax před > po | transakce: ' || :'v',
-  :'v' ~ '^[0-9]+>[0-9]+[|][0-9]+$'
+drop extension pageinspect;
+drop schema k114_stranky;
+select pg_temp.check('pohyby z banky: zápis zamkne řádek připojení FOR SHARE (ne slabším KEY SHARE, se kterým odpojení nepočká, ani výhradně) do konce své transakce — naměřeno xmax před > po | transakce | infomask | infomask2: ' || :'v',
+  :'v' ~ '^[0-9]+>[0-9]+[|][0-9]+[|][0-9]+[|][0-9]+$'
   and split_part(split_part(:'v', '|', 1), '>', 2)::bigint >= split_part(:'v', '|', 2)::bigint
-  and split_part(split_part(:'v', '|', 1), '>', 1) <> split_part(split_part(:'v', '|', 1), '>', 2));
+  and split_part(split_part(:'v', '|', 1), '>', 1) <> split_part(split_part(:'v', '|', 1), '>', 2)
+  -- MULTI|LOCK_ONLY|EXCL|KEYSHR (0x10D0) → musí zbýt LOCK_ONLY|EXCL|KEYSHR (0x00D0)
+  and (split_part(:'v', '|', 3)::integer & 4304) = 208
+  -- KEYS_UPDATED (0x2000) v infomask2 nastaví jen FOR UPDATE
+  and (split_part(:'v', '|', 4)::integer & 8192) = 0);
 
 -- Odmítnout musí už FUNKCE (permission denied for function …), ne tabulka:
 -- v PGlite service_role práva na tabulky nemá, takže holé „permission
@@ -2691,21 +2721,35 @@ select pg_temp.check('jeden bankovní účet: kontrola při založení, změně 
 -- i u čekajícího připojení pobočky. Jinak by Iva (jen PA) založila
 -- čekající připojení se souhlasem a seznamem účtů, které banka nikdy
 -- nenabídla, a vybrala si z něj (vybrat_bankovni_ucet věří souhlasu).
+-- Pokusy Ivy jdou přes všechny poskytovatele: výběr funkcí umí jen KB
+-- a Enable Banking, a výjimka z pravidla jen pro ně (rozbití N6B, kolo 7,
+-- oprava 2) by u samotného Salt Edge prošla. Výběr se
+-- proto zkouší nad čekajícím připojením pobočky KB a EB (projde jen
+-- s prázdnou stranou), ne nad Salt Edge, které funkce odmítne vždy.
 insert into public.platebni_ucty (tenant_id, branch_id, nazev, typ)
 values (:'firma', :'pa', 'Krok114 12j PA Ivy prázdná strana', 'banka') returning id as u_j_iva \gset
+insert into public.platebni_ucty (tenant_id, branch_id, nazev, typ)
+values (:'firma', :'pa', 'Krok114 12j PA Ivy KB prázdná strana', 'banka') returning id as u_j_iva_kb \gset
+insert into public.platebni_ucty (tenant_id, branch_id, nazev, typ)
+values (:'firma', :'pa', 'Krok114 12j PA Ivy EB prázdná strana', 'banka') returning id as u_j_iva_eb \gset
 insert into public.platebni_ucty (tenant_id, branch_id, nazev, typ)
 values (:'firma', null, 'Krok114 12j firemní Báry prázdná strana', 'banka') returning id as u_j_bara \gset
 set role authenticated;
 select set_config('test.user_id', :'iva', false);
 select (count(*) filter (where pg_temp.spadne_hlaskou(format($s$insert into public.integrace_pripojeni (tenant_id, branch_id, oblast, poskytovatel, rezim, nazev, stav, platebni_ucet_id, externi_ucet)
-      values (%L, %L, 'banka', 'saltedge', 'zakaznicky', 'Krok114 12j Iva strana', %L, %L, %L::jsonb)$s$, :'firma', :'pa', s.stav, :'u_j_iva', k.strana),
+      values (%L, %L, 'banka', %L, 'zakaznicky', 'Krok114 12j Iva strana', %L, %L, %L::jsonb)$s$, :'firma', :'pa', p.posk, s.stav, :'u_j_iva', k.strana),
     '42501', 's prázdnou bankovní stranou')))::text || '/' || count(*)::text as v
-  from (values ('pripojuje_se'), ('vyzaduje_pozornost'), ('chyba')) s(stav)
+  from (values ('kb_adaa'), ('enablebanking'), ('saltedge'), ('fio')) p(posk)
+ cross join (values ('pripojuje_se'), ('vyzaduje_pozornost'), ('chyba')) s(stav)
  cross join (values (jsonb_build_object('souhlas_dal', :'iva'::text)), (jsonb_build_object('zahajil', :'iva'::text)),
-                    ('{"ucty": [{"account_id": "K114-SE-CIZI-J", "iban": "CZ0001140000000000000099"}]}'::jsonb),
+                    ('{"ucty": [{"account_id": "K114-KB-CIZI-J", "account_uid": "K114-EB-CIZI-J", "iban": "CZ0001140000000000000099"}]}'::jsonb),
                     ('{"iban": "CZ0001140000000000000099"}'::jsonb), ('{"mena": "CZK"}'::jsonb)) k(strana) \gset
 select pg_temp.projde(format($s$insert into public.integrace_pripojeni (tenant_id, branch_id, oblast, poskytovatel, rezim, nazev, stav, platebni_ucet_id, externi_ucet)
     values (%L, %L, 'banka', 'saltedge', 'zakaznicky', 'Krok114 12j Iva prázdná', 'pripojuje_se', %L, '{}'::jsonb)$s$, :'firma', :'pa', :'u_j_iva')) as v2 \gset
+select pg_temp.projde(format($s$insert into public.integrace_pripojeni (tenant_id, branch_id, oblast, poskytovatel, rezim, nazev, stav, platebni_ucet_id, externi_ucet)
+    values (%L, %L, 'banka', 'kb_adaa', 'zakaznicky', 'Krok114 12j Iva prázdná KB', 'pripojuje_se', %L, '{}'::jsonb)$s$, :'firma', :'pa', :'u_j_iva_kb')) as v7 \gset
+select pg_temp.projde(format($s$insert into public.integrace_pripojeni (tenant_id, branch_id, oblast, poskytovatel, rezim, nazev, stav, platebni_ucet_id, externi_ucet)
+    values (%L, %L, 'banka', 'enablebanking', 'zakaznicky', 'Krok114 12j Iva prázdná EB', 'pripojuje_se', %L, '{}'::jsonb)$s$, :'firma', :'pa', :'u_j_iva_eb')) as v8 \gset
 select set_config('test.user_id', :'bara', false);
 select (count(*) filter (where pg_temp.spadne_hlaskou(format($s$insert into public.integrace_pripojeni (tenant_id, oblast, poskytovatel, rezim, nazev, stav, platebni_ucet_id, externi_ucet)
       values (%L, 'banka', 'kb_adaa', 'zakaznicky', 'Krok114 12j Bára strana', %L, %L, %L::jsonb)$s$, :'firma', s.stav, :'u_j_bara', k.strana),
@@ -2729,18 +2773,28 @@ reset role;
 select set_config('test.user_id', '', false);
 select id as c_j_iva from public.integrace_pripojeni where platebni_ucet_id = :'u_j_iva' \gset
 select id as c_j_bara from public.integrace_pripojeni where platebni_ucet_id = :'u_j_bara' \gset
+select coalesce((select id::text from public.integrace_pripojeni where platebni_ucet_id = :'u_j_iva_kb'), gen_random_uuid()::text) as c_j_iva_kb \gset
+select coalesce((select id::text from public.integrace_pripojeni where platebni_ucet_id = :'u_j_iva_eb'), gen_random_uuid()::text) as c_j_iva_eb \gset
 set role authenticated;
 select set_config('test.user_id', :'iva', false);
-select pg_temp.hodnota(format('select public.vybrat_bankovni_ucet(%L, %L, %L)', :'firma', :'c_j_iva', 'K114-SE-CIZI-J')) as v5 \gset
+select pg_temp.spadne_hlaskou(format('select public.vybrat_bankovni_ucet(%L, %L, %L)', :'firma', :'c_j_iva_kb', 'K114-KB-CIZI-J'),
+                              '42501', 'souhlas v bance tu dal někdo jiný') as v5 \gset
+select pg_temp.spadne_hlaskou(format('select public.vybrat_bankovni_ucet(%L, %L, %L)', :'firma', :'c_j_iva_eb', 'K114-EB-CIZI-J'),
+                              '42501', 'souhlas v bance tu dal někdo jiný') as v9 \gset
 reset role;
 select set_config('test.user_id', '', false);
-select pg_temp.check('prázdná bankovní strana: Iva (jen PA) ani Bára nezaloží čekající, „vyžaduje pozornost" ani „chyba" připojení se souhlasem, zahajitelem, seznamem účtů, IBAN ani měnou, Bára ani bez platebního účtu — 42501; s prázdnou ano a bankovní účet si z něj pak nevybere — naměřeno: '
-    || :'v' || ' / ' || :'v2' || ' / ' || :'v3' || ' / ' || :'v4' || ' / ' || :'v5' || ' / ' || :'v6',
-  :'v' = '15/15' and :'v2'::boolean and :'v3' = '15/15' and :'v4'::boolean and :'v5' <> 'pripojeno' and :'v6' = '6/6'
-  and not exists (select 1 from public.integrace_pripojeni where nazev = 'Krok114 12j Bára bez účtu')
+select pg_temp.check('prázdná bankovní strana: Iva (jen PA) u KB, Enable Banking, Salt Edge ani Fio a Bára nezaloží čekající, „vyžaduje pozornost" ani „chyba" připojení se souhlasem, zahajitelem, seznamem účtů, IBAN ani měnou, Bára ani bez platebního účtu — 42501; s prázdnou ano a bankovní účet si Iva z čekajícího připojení pobočky u KB ani Enable Banking nevybere (42501, souhlas nedala), připojení zůstane čekající bez účtu — naměřeno: '
+    || :'v' || ' / ' || :'v2' || ' / ' || :'v3' || ' / ' || :'v4' || ' / ' || :'v5' || ' / ' || :'v6'
+    || ' / ' || :'v7' || ' / ' || :'v8' || ' / ' || :'v9',
+  :'v' = '60/60' and :'v2'::boolean and :'v3' = '15/15' and :'v4'::boolean and :'v5'::boolean and :'v6' = '6/6'
+  and :'v7'::boolean and :'v8'::boolean and :'v9'::boolean
+  and not exists (select 1 from public.integrace_pripojeni where nazev in ('Krok114 12j Bára bez účtu', 'Krok114 12j Iva strana'))
   and (select externi_ucet::text || stav from public.integrace_pripojeni where id = :'c_j_iva') = '{}pripojuje_se'
   and (select externi_ucet::text || stav from public.integrace_pripojeni where id = :'c_j_bara') = '{}pripojuje_se'
-  and (select count(*) from public.integrace_pripojeni where platebni_ucet_id in (:'u_j_iva', :'u_j_bara')) = 2);
+  and (select externi_ucet::text || stav from public.integrace_pripojeni where id = :'c_j_iva_kb') = '{}pripojuje_se'
+  and (select externi_ucet::text || stav from public.integrace_pripojeni where id = :'c_j_iva_eb') = '{}pripojuje_se'
+  and (select count(*) from public.integrace_pripojeni
+        where platebni_ucet_id in (:'u_j_iva', :'u_j_bara', :'u_j_iva_kb', :'u_j_iva_eb')) = 4);
 
 -- Nález 7: spojení s bankou (connection_id, consent_id) zapisuje jen
 -- návrat z banky — ani ZMĚNOU existujícího připojení pobočky či firmy.
