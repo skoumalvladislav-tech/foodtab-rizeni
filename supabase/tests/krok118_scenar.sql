@@ -1206,7 +1206,15 @@ set role service_role;
 select pg_temp.zapis(:'v1', :'x_zustava', pg_temp.vysledek_jiny('preskoceno', 'Soubor faktury v úložišti Foodtabu není.')) as xz \gset
 select pg_temp.zapis(:'v1', :'x_arch', pg_temp.vysledek_jiny('chyba', 'Model odmítl doklad zpracovat.')) as xa \gset
 select pg_temp.zapis(:'v1', :'x_ven', pg_temp.vysledek_jiny('preskoceno', 'PDF má 21 stran.')) as xv \gset
+-- Cizí firma B: faktura ve frontě s chybou čtení (běh a položka vlastníkem
+-- databáze) — mezi nepřečtenými firmy C být nesmí.
+select pg_temp.faktura(:'firma_b', '', 'Nutná ruční kontrola (nepodařilo se přečíst údaje – vyplňte je ručně)',
+  p_cesta => :'firma_b' || '/' || repeat('e4', 32) || '.pdf') as x_cizi \gset
 reset role;
+insert into public.faktury_precteni_behy (tenant_id, druh, stav, max_pocet, strop_mikro_usd, za_minutu, skonceno_kdy)
+values (:'firma_b', 'vzorek', 'dokonceno', 1, 1000, 6, now()) returning id as beh_b \gset
+insert into public.faktury_precteni_polozky (tenant_id, beh, faktura, stav, duvod, hotovo_kdy)
+values (:'firma_b', :'beh_b', :'x_cizi', 'chyba', 'Cizí chyba čtení.', now());
 
 -- Položky výsledku jako text „faktura|stav|důvod" (pro porovnání).
 create or replace function pg_temp.neprectene(p jsonb)
@@ -1249,6 +1257,14 @@ select pg_temp.check('nepřečtené: počet je skutečný počet, ne délka sezn
   and (:'np_jeden'::jsonb ->> 'pocet')::int = (:'np_po'::jsonb ->> 'pocet')::int
   and (:'np_po'::jsonb ->> 'pocet')::int > 1);
 select pg_temp.check('nepřečtené: cizí majitel nepřečtené firmy C nedostane — 42501', :'np_cizi'::boolean);
+select pg_temp.check('nepřečtené: doklad přečtený ke kontrole ani nepřečtený doklad cizí firmy tam nejsou — naměřeno: '
+    || coalesce(array_to_string(pg_temp.neprectene(:'np_pred'::jsonb), ' ; '), '-'),
+  not exists (select 1 from unnest(pg_temp.neprectene(:'np_pred'::jsonb)) t
+               where t like :'p_bezcisla' || '|%' or t like :'x_cizi' || '|%')
+  and exists (select 1 from public.faktury_precteni_polozky
+               where faktura = :'p_bezcisla' and stav = 'ke_kontrole')
+  and exists (select 1 from public.faktury_precteni_polozky
+               where faktura = :'x_cizi' and stav = 'chyba'));
 
 
 \echo ''
