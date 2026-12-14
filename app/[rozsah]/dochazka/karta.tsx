@@ -2,6 +2,8 @@ import { hodinyAMinuty, koruny, nazevMesice } from "@/lib/mzdy";
 import { orientacniMzda, type RozpisMzdy } from "@/lib/mzda-orientacne";
 import type { SazbyJsou } from "@/lib/sazby-mzdy";
 import { pocet } from "@/lib/sklonovani";
+import { popisMesice } from "@/lib/zalohy-mesic";
+import { zbyvaPoZalohach } from "@/lib/zalohy-odpis";
 import { PanelHlava } from "../dnes/prvky";
 
 /**
@@ -55,6 +57,14 @@ export type RadekKarty = {
   /** NULL = firma zálohy zaměstnancům neukazuje (jen u vlastní karty). */
   zalohy_haleru: number | null;
   zobrazeni: "odecitat" | "jen_ukazat" | "neukazovat";
+  /**
+   * Zálohy z dřívějška, které výdělek uzavřených měsíců nepokryl
+   * (public.prevody_zaloh, 20261211100000, otázka 324). Přidává je
+   * stránka zvlášť; chybí = 0. NULL = nejde spočítat (chybí sazba
+   * v měsíci `prevod_nejde_od`).
+   */
+  prevod_haleru?: number | null;
+  prevod_nejde_od?: string | null;
 };
 
 /** Řádek z databáze. Zálohy NULL zůstávají NULL — nula by tvrdila „žádné“. */
@@ -108,6 +118,8 @@ export default function MzdovaKarta({
   // Hodiny jsou, ale žádná nemá sazbu: 0 Kč neznamená „nic“ (snímek 1. 12.).
   const jenBezSazby = castkaHaleru === 0 && bezSazby;
   const zalohy = radek.zalohy_haleru;
+  // Převod z dřívějška: jen tam, kde se ukazují zálohy (volba firmy).
+  const prevod = radek.prevod_haleru === undefined ? 0 : radek.prevod_haleru;
   const r = vypocet.druh === "spocitano" ? vypocet.rozpis : null;
   // Čistá v haléřích: z čisté sazby přesně z databáze, z hrubé dopočtená.
   const cistaHaleru = r ? (zCiste ? castkaHaleru : Math.max(0, r.cista) * 100) : 0;
@@ -189,11 +201,26 @@ export default function MzdovaKarta({
               {zalohy !== null && radek.zobrazeni !== "neukazovat" ? (
                 <Radek nazev="Zálohy za měsíc" hodnota={zalohy > 0 ? `− ${koruny(zalohy)}` : koruny(0)} />
               ) : null}
+              {zalohy !== null && radek.zobrazeni !== "neukazovat" && prevod !== 0 ? (
+                <Radek
+                  nazev="Z dřívějška"
+                  hodnota={prevod === null ? "?" : `− ${koruny(prevod)}`}
+                  pod={
+                    prevod === null
+                      ? `nejde spočítat — chybí sazba za ${radek.prevod_nejde_od ? popisMesice(radek.prevod_nejde_od) : "jeden z minulých měsíců"}`
+                      : "zálohy, které výdělek minulých měsíců nepokryl"
+                  }
+                />
+              ) : null}
               {zalohy !== null && radek.zobrazeni === "odecitat" ? (
                 <Radek
                   nazev="Na výplatu po zálohách"
-                  hodnota={koruny(Math.max(0, cistaHaleru - zalohy))}
-                  pod={cistaHaleru - zalohy < 0 ? `zálohy jsou o ${koruny(zalohy - cistaHaleru)} vyšší než čistá` : undefined}
+                  hodnota={koruny(zbyvaPoZalohach(cistaHaleru, zalohy, prevod))}
+                  pod={
+                    cistaHaleru - zalohy - (prevod ?? 0) < 0
+                      ? `${prevod ? "zálohy s převodem" : "zálohy"} jsou o ${koruny(zalohy + (prevod ?? 0) - cistaHaleru)} vyšší než čistá`
+                      : undefined
+                  }
                 />
               ) : null}
               <Radek

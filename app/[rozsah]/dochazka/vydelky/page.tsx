@@ -9,6 +9,7 @@ import Nadpis from "../../nadpis";
 import DochazkaZalozky from "../zalozky";
 import zalozkyDochazky from "../zalozky-prava";
 import { nactiSazbyJsou } from "../nacti-sazby";
+import { nactiPrevody } from "../nacti-prevody";
 import NakladyPoDnech, { type RadekDne } from "./po-dnech";
 import TabulkaVydelku, { type Obdobi, type RadekVydelku } from "./tabulka-vydelku";
 
@@ -121,7 +122,9 @@ export default async function Vydelky({
   // Po lidech a po dnech: tytéž parametry, táž pravidla práv v databázi.
   // K tomu volba firmy „sazby v čistém / v hrubém“ (20261205100000) — jen
   // nápisy; nenasazený sloupec = výchozí hrubá, jiná chyba padá.
-  const [{ data, error }, { data: dnyData, error: dnyChyba }, sazby] = await Promise.all([
+  // Převod záloh z dřívějška (20261211100000, otázka 324): zvlášť od
+  // vydelky_prehled, ten čtou i Finance. Nenasazená funkce = bez převodu.
+  const [{ data, error }, { data: dnyData, error: dnyChyba }, sazby, prevody] = await Promise.all([
     supabase.rpc("vydelky_prehled", {
       p_tenant: tenantId,
       p_branch: scope.branchId,
@@ -133,6 +136,7 @@ export default async function Vydelky({
       p_mesic: mesic,
     }),
     nactiSazbyJsou(supabase, tenantId),
+    nactiPrevody(supabase, { tenantId, mesic, branchId: scope.branchId }),
   ]);
 
   /*
@@ -163,7 +167,11 @@ export default async function Vydelky({
   }
   const poDnech = dnyChyba ? null : ((dnyData ?? []) as Record<string, unknown>[]).map(naDen);
 
-  const radky = ((data ?? []) as Record<string, unknown>[]).map(naRadek);
+  const radky = ((data ?? []) as Record<string, unknown>[]).map((r) => {
+    const radek = naRadek(r);
+    const prevod = prevody.get(radek.employee_id);
+    return prevod ? { ...radek, prevod_haleru: prevod.prevod_haleru, prevod_nejde_od: prevod.nejde_od } : radek;
+  });
 
   // Do budoucna jen o měsíc: rozpis dál obvykle není a prázdné měsíce
   // by jen vypadaly jako chyba.

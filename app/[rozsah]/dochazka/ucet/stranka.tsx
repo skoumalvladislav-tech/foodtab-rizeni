@@ -15,6 +15,7 @@ import { potvrditMojiZalohu } from "../zalohy/akce";
 import ZalohyKPotvrzeni, { HlaskaPotvrzeniZalohy, type ZalohaKPotvrzeni } from "../zalohy-k-potvrzeni";
 import MzdovaKarta, { naRadekKarty } from "../karta";
 import { nactiSazbyJsou } from "../nacti-sazby";
+import { nactiPrevody } from "../nacti-prevody";
 import UcetZamestnance, { type ObdobiUctu, type RadekUctu, type RezimUctu, type Zobrazeni } from "./ucet";
 
 /**
@@ -247,9 +248,24 @@ export default async function StrankaUctu({
   const radekKarty = kartaVysledek.error
     ? undefined
     : ((kartaVysledek.data ?? []) as Record<string, unknown>[])[0];
-  const karta = radekKarty ? (
+  /*
+    Převod záloh z dřívějška (otázka 324) na vlastní kartu: až podle
+    zaměstnance z karty. Jestli ho člověk uvidí, rozhoduje databáze
+    (volba firmy u záloh), jako u záloh samotných.
+  */
+  const radekMojeKarty = radekKarty ? naRadekKarty(radekKarty) : null;
+  const mujPrevod = radekMojeKarty
+    ? (await nactiPrevody(supabase, { tenantId, mesic, employeeId: radekMojeKarty.employee_id })).get(
+        radekMojeKarty.employee_id,
+      )
+    : undefined;
+  const karta = radekMojeKarty ? (
     <MzdovaKarta
-      radek={naRadekKarty(radekKarty)}
+      radek={
+        mujPrevod
+          ? { ...radekMojeKarty, prevod_haleru: mujPrevod.prevod_haleru, prevod_nejde_od: mujPrevod.nejde_od }
+          : radekMojeKarty
+      }
       mesic={mesic}
       obdobi={obdobi === "minuly" ? "minuly" : "tento"}
       sazby={sazby}

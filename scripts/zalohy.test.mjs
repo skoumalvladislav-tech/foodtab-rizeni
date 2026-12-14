@@ -85,7 +85,11 @@ const KOREN = new URL('..', import.meta.url)
 /** Prázdná serverová akce — do vykresleného HTML z ní nejde nic. */
 const STUB_AKCE =
   'data:text/javascript,' +
-  encodeURIComponent('export async function vyplatitZaloh' + 'u() { return { stav: "nic" } }')
+  encodeURIComponent(
+    'export async function vyplatitZaloh' + 'u() { return { stav: "nic" } }\n' +
+      // Okénko „Z odpracovaných dnů“ (13. 12. 2026) — tady jen náhrada.
+      'export async function nacistOdpis() { return { stav: "nic" } }\n',
+  )
 
 const FormularZalohy = await nactiKomponentu('app/[rozsah]/dochazka/zalohy/formular.tsx', [
   ['./akce', STUB_AKCE],
@@ -431,6 +435,7 @@ const SERVER = js(
 const ZALOZKY_PRAVA = js('export default async function zalozkyDochazky() { return ["dochazka", "zalohy"] }\n')
 const AKCE_ZALOH = js(
   'export async function vyplatitZalohu() { return { stav: "nic" } }\n' +
+    'export async function nacistOdpis() { return { stav: "nic" } }\n' +
     'export async function stornovatZalohu() {}\n' +
     'export async function potvrditZaZamestnance() {}\n' +
     'export async function prepnoutPozastaveni() {}\n' +
@@ -590,6 +595,8 @@ const akce = await nactiModul('app/[rozsah]/dochazka/zalohy/akce.ts', [
   ['@/lib/komunikace/push-hned', PUSH_A],
   ['@/lib/mzdy', new URL('lib/mzdy.ts', KOREN).href],
   ['@/lib/supabase/dotaz', DOTAZ_A],
+  // Okénko „Z odpracovaných dnů“ (13. 12. 2026): čisté pomůcky, skutečný soubor.
+  ['@/lib/zalohy-odpis', new URL('lib/zalohy-odpis.ts', KOREN).href],
   ['@/lib/supabase/server', SERVER_A],
 ])
 

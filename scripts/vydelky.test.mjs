@@ -528,6 +528,8 @@ const Vydelky = await nactiKomponentu('app/[rozsah]/dochazka/vydelky/page.tsx', 
   ['@/lib/supabase/server', SERVER],
   ['../zalozky-prava', PRAVA_ZALOZEK],
   ['../nacti-sazby', NACTI_SAZBY],
+  // Převod záloh (otázka 324) hlídá zalohy-odpis.test.mjs; tady žádný.
+  ['../nacti-prevody', js('export async function nactiPrevody() { return new Map() }\n')],
 ])
 
 const POBOCKA = { level: 'branch', branchId: 'B1', branchName: 'Černá Perla', branchSlug: 'cerna-perla' }
@@ -846,6 +848,8 @@ const akce = await nactiModul('app/[rozsah]/dochazka/zalohy/akce.ts', [
   ['@/lib/supabase/server', SERVER_AKCE],
   // Měsíc zálohy (1. 12. 2026): čisté pomůcky, skutečný soubor.
   ['@/lib/zalohy-mesic', new URL('lib/zalohy-mesic.ts', KOREN).href],
+  // Okénko „Z odpracovaných dnů“ (13. 12. 2026): čisté pomůcky, skutečný soubor.
+  ['@/lib/zalohy-odpis', new URL('lib/zalohy-odpis.ts', KOREN).href],
 ])
 
 async function kamPresmeruje(fn, pole) {

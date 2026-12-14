@@ -1758,6 +1758,25 @@ p.ds-zalohy-hlaska { margin: 0 0 12px; }
 .ds-zal-varovani:focus { outline: none; }
 .ds-zal-varovani:focus-visible { outline: 2px solid var(--mosaz); outline-offset: 3px; border-radius: 4px; }
 
+/* Okénko „Z odpracovaných dnů“ ve formuláři výplaty (13. 12. 2026,
+   zalohy/odpis.tsx). Řádky jako osobní karta (.ds-vy-radek, součet
+   .ds-mk-soucet), varování jako „Pozor“ po vyplacení: rámeček i slovo,
+   ne jen barva. */
+.ds-zal-odpis {
+  display: grid; gap: 8px; padding: 12px 14px;
+  border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--paper);
+  font-size: 14px; color: var(--ink);
+}
+.ds-zal-odpis-hlava {
+  margin: 0; font-size: 12.5px; color: var(--muted); text-transform: uppercase; letter-spacing: .06em;
+}
+.ds-zal-odpis dl { display: grid; gap: 4px; margin: 0; }
+.ds-zal-odpis dt { min-width: 0; }
+.ds-zal-odpis-pozor {
+  margin: 0; padding: 8px 10px; border: 1px solid var(--pozor); border-radius: var(--radius-sm);
+  background: var(--pozor-bg); color: var(--pozor); font-size: 13.5px; line-height: 1.5;
+}
+
 .ds-dh-seznamy { display: grid; gap: 16px; }
 .ds-dh-sekce {
   padding: 14px 16px 6px; background: var(--card); border: 1px solid var(--line);

@@ -10,6 +10,7 @@ import { naHalere } from '@/lib/mzdy'
 import { funkceNeexistuje } from '@/lib/supabase/dotaz'
 import { getServerSupabase } from '@/lib/supabase/server'
 import { mesicZFormulare, popisMesice } from '@/lib/zalohy-mesic'
+import { naOdpis, type OdpisZalohy } from '@/lib/zalohy-odpis'
 
 /**
  * Zálohy — zápisy.
@@ -323,6 +324,56 @@ export async function vyplatitZalohuZKarty(
   // Karta, Výdělky, Zálohy i Můj účet počítají zálohu hned.
   if (vysledek.stav === 'hotovo') revalidatePath('/', 'layout')
   return vysledek
+}
+
+/** Odpověď pro okénko „Z odpracovaných dnů“ ve formuláři výplaty. */
+export type StavOdpisu = { stav: 'ok'; odpis: OdpisZalohy } | { stav: 'nic' }
+
+/**
+ * ZÁLOHA SE ODEPISUJE Z ODPRACOVANÝCH DNŮ (13. 12. 2026, migrace
+ * 20261211100000, otázka 324). Kolik má člověk za měsíc zálohy
+ * odpracováno a vyděláno, kolik už dostal a kolik se převádí z dřívějška
+ * — formulář to ukáže DŘÍV, než se hotovost podá.
+ *
+ * Jen čte. Pobočka výdeje stejně jako u výplaty: v Zálohách z rozsahu
+ * ověřeného na serveru, na kartě vybraná z poboček, které přihlášený
+ * vidí. Kdo co uvidí, rozhoduje databáze (vydávající na té pobočce, nebo
+ * payroll.read); bez práva, s chybou nebo před nasazením migrace se
+ * okénko jen nekreslí — výplatu to nikdy nezastaví.
+ */
+export async function nacistOdpis(vstup: {
+  rozsah: string
+  zamestnanec: string
+  mesic: string
+  pobocka?: string
+}): Promise<StavOdpisu> {
+  const nic: StavOdpisu = { stav: 'nic' }
+  const mesic = mesicZFormulare(vstup.mesic)
+  if (!UUID.test(vstup.zamestnanec) || !mesic) return nic
+
+  const tenantId = await getCurrentTenantId()
+  if (!tenantId) return nic
+
+  let pobocka: string | null
+  if (vstup.pobocka !== undefined) {
+    const ctx = await getContext(tenantId)
+    pobocka = ctx?.branches.some((b) => b.id === vstup.pobocka) ? vstup.pobocka : null
+  } else {
+    const pristup = await zkusPristup(tenantId, 'advances.manage', vstup.rozsah)
+    pobocka = pristup.stav === 'ok' ? pristup.scope.branchId : null
+  }
+  if (!pobocka) return nic
+
+  const supabase = await getServerSupabase()
+  const { data, error } = await supabase.rpc('zaloha_k_vyplaceni', {
+    p_tenant: tenantId,
+    p_employee: vstup.zamestnanec,
+    p_mesic: mesic,
+    p_branch: pobocka,
+  })
+  if (error) return nic
+  const radek = ((data ?? []) as Record<string, unknown>[])[0]
+  return radek ? { stav: 'ok', odpis: naOdpis(radek) } : nic
 }
 
 /**

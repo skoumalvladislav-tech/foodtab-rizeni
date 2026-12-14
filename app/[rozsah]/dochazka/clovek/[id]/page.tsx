@@ -28,6 +28,7 @@ import DochazkaZalozky from "../../zalozky";
 import zalozkyDochazky from "../../zalozky-prava";
 import MzdovaKarta, { naRadekKarty } from "../../karta";
 import { nactiSazbyJsou } from "../../nacti-sazby";
+import { nactiPrevody } from "../../nacti-prevody";
 import SmenyCloveka, { type ObdobiCloveka, type Vysledek } from "../smeny-cloveka";
 import {
   VyplacenoNaZalohach,
@@ -222,7 +223,7 @@ export default async function DochazkaCloveka({
     „sazby v čistém / v hrubém“ (20261205100000) taky jen s penězi —
     bez nich se o mzdě nepíše nic.
   */
-  const [useky, penize, kartaVysledek, sazby, zalohyVysledek, mistaVysledek] = await Promise.all([
+  const [useky, penize, kartaVysledek, sazby, zalohyVysledek, mistaVysledek, prevody] = await Promise.all([
     supabase.rpc("useky_cloveka", { p_tenant: tenantId, p_employee: id, p_mesic: mesic }),
     sPenezi
       ? supabase.rpc("vydelek_cloveka_po_dnech", { p_tenant: tenantId, p_employee: id, p_mesic: mesic })
@@ -243,6 +244,8 @@ export default async function DochazkaCloveka({
     ctx.jeMajitel
       ? supabase.rpc("vyplaceni_na_karte", { p_tenant: tenantId, p_employee: id })
       : Promise.resolve({ data: null, error: null }),
+    // Převod záloh z dřívějška na kartu (otázka 324) — taky jen s penězi.
+    sPenezi ? nactiPrevody(supabase, { tenantId, mesic, employeeId: id }) : Promise.resolve(null),
   ]);
   if (funkceNeexistuje(useky.error)) {
     return (
@@ -276,7 +279,13 @@ export default async function DochazkaCloveka({
     výplatu po zálohách“, takže se nemůžou rozejít. NULL = člověku na
     vlastní kartě se zálohy neukazují (volba firmy): okénko se nekreslí.
   */
-  const kartaCloveka = radekKarty ? naRadekKarty(radekKarty) : null;
+  const prevod = prevody?.get(id);
+  const kartaCloveka = radekKarty
+    ? {
+        ...naRadekKarty(radekKarty),
+        ...(prevod ? { prevod_haleru: prevod.prevod_haleru, prevod_nejde_od: prevod.nejde_od } : {}),
+      }
+    : null;
   const zalohHaleru = kartaCloveka?.zalohy_haleru ?? null;
   const zalohyCloveka = zalohyVysledek.error
     ? []

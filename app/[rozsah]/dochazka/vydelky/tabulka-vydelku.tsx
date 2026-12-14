@@ -5,6 +5,7 @@ import { hodinyAMinuty, koruny, nazevMesice, sazbaZaHodinu } from "@/lib/mzdy";
 import { coJsouCastky, type SazbyJsou } from "@/lib/sazby-mzdy";
 import { soucetNakladuLidi } from "@/lib/naklady-lidi";
 import { pocet } from "@/lib/sklonovani";
+import { preplatekPoZalohach, zbyvaPoZalohach } from "@/lib/zalohy-odpis";
 import { KpiKarta, PanelHlava } from "../../dnes/prvky";
 
 /**
@@ -52,6 +53,13 @@ export type RadekVydelku = {
   plan_smen: number;
   /** Nestornované zálohy v měsíci, všechny pobočky. */
   zalohy_haleru: number;
+  /**
+   * Zálohy z dřívějška, které výdělek uzavřených měsíců nepokryl
+   * (public.prevody_zaloh, 20261211100000, otázka 324). Chybí = 0.
+   * NULL = nejde spočítat: v měsíci `prevod_nejde_od` chybí sazba.
+   */
+  prevod_haleru?: number | null;
+  prevod_nejde_od?: string | null;
   /** vydelano + plán */
   predbezne_haleru: number;
 };
@@ -195,7 +203,14 @@ export default function TabulkaVydelku({
               ton={s.preplacenoLidi > 0 ? "pozor" : "neutral"}
               titulek="Zbývá k výplatě"
               hodnota={s.bezSazby > 0 && s.zbyvaLidi === 0 ? "bez sazby" : koruny(s.zbyva)}
-              popisy={["po lidech: vyděláno minus zálohy, před daněmi a odvody"]}
+              popisy={[
+                s.prevodLidi > 0
+                  ? "po lidech: vyděláno minus zálohy a převod z dřívějška, před daněmi a odvody"
+                  : "po lidech: vyděláno minus zálohy, před daněmi a odvody",
+                ...(s.prevodLidi > 0
+                  ? [`z dřívějška ${koruny(s.prevod)} u ${pocet(s.prevodLidi, "člověka", "lidí", "lidí")}`]
+                  : []),
+              ]}
             >
               <Varovani
                 text={
@@ -206,6 +221,13 @@ export default function TabulkaVydelku({
               />
               <Varovani
                 text={s.bezSazby > 0 ? `${pocet(s.bezSazby, "člověk", "lidé", "lidí")} bez sazby — v součtu chybí` : null}
+              />
+              <Varovani
+                text={
+                  s.prevodNejde > 0
+                    ? `u ${pocet(s.prevodNejde, "člověka", "lidí", "lidí")} převod z dřívějška nejde spočítat — chybí sazba`
+                    : null
+                }
               />
             </KpiKarta>
 
@@ -319,6 +341,13 @@ export default function TabulkaVydelku({
           ostatních to nesnižuje.
         </li>
         <li>
+          „Z dřívějška“: co si kdo v uzavřeném měsíci vybral nad výdělek,
+          převede se a odečte se ve „Zbývá“ dalších měsíců, dokud se to
+          nevyrovná. Měsíc, kdy člověk neměl žádnou docházku, se nepřevádí
+          (výdělek aplikace nezná); u měsíce bez sazby převod nejde
+          spočítat, dokud se sazba nedoplní.
+        </li>
+        <li>
           „Bez sazby“ znamená, že sazba chybí a z hodin se mzda spočítat
           nedá. Doplní ji ten, kdo spravuje mzdy.
         </li>
@@ -427,18 +456,42 @@ function vydelano(r: RadekVydelku): ReactNode {
  */
 function zbyva(r: RadekVydelku): ReactNode {
   if (r.sazba_chybi) return <BezSazby />;
-  if (r.vydelano_haleru === 0 && r.zalohy_haleru === 0) return <Nic />;
-  const navic = preplatek(r);
-  if (navic > 0) {
-    // Slovo, ne jen červená: barva sama nic neřekne tomu, kdo ji nerozezná.
-    return <span className="ds-vy-preplaceno">přeplaceno {koruny(navic)}</span>;
+  if (r.vydelano_haleru === 0 && r.zalohy_haleru === 0 && !r.prevod_haleru && r.prevod_haleru !== null) {
+    return <Nic />;
   }
-  return koruny(zbyvaHaleru(r));
+  const navic = preplatek(r);
+  return (
+    <>
+      {navic > 0 ? (
+        // Slovo, ne jen červená: barva sama nic neřekne tomu, kdo ji nerozezná.
+        <span className="ds-vy-preplaceno">přeplaceno {koruny(navic)}</span>
+      ) : (
+        koruny(zbyvaHaleru(r))
+      )}
+      <PrevodZDrivejska r={r} />
+    </>
+  );
 }
 
-/** Kolik zbývá vyplatit v haléřích; přeplatek je nula, ne zápor. */
+/**
+ * Převod z dřívějška pod částkou „Zbývá“ (otázka 324). Štítek, ne jen
+ * odstín — a se slovem, odkud ta částka je.
+ */
+function PrevodZDrivejska({ r }: { r: RadekVydelku }) {
+  if (r.prevod_haleru === null) {
+    return <span className="ds-vy-znacka ds-vy-pod">převod z dřívějška nejde spočítat</span>;
+  }
+  if (!r.prevod_haleru) return null;
+  return <span className="ds-vy-znacka ds-vy-pod">− {koruny(r.prevod_haleru)} z dřívějška</span>;
+}
+
+/**
+ * Kolik zbývá vyplatit v haléřích: vyděláno minus zálohy minus převod
+ * z dřívějška; přeplatek je nula, ne zápor. Pravidlo z lib/zalohy-odpis.ts,
+ * totéž jako formulář výplaty a osobní karta.
+ */
 function zbyvaHaleru(r: RadekVydelku): number {
-  return Math.max(0, r.vydelano_haleru - r.zalohy_haleru);
+  return zbyvaPoZalohach(r.vydelano_haleru, r.zalohy_haleru, r.prevod_haleru ?? 0);
 }
 
 /**
@@ -453,8 +506,7 @@ function preplatek(r: RadekVydelku): number {
   // Pojistka: oba volající řádky bez sazby vyřadí dřív, takže ji žádný
   // test neshodí (vědomě — viz memory „nadbytečná podmínka“).
   if (r.sazba_chybi) return 0;
-  const haleru = r.zalohy_haleru - r.vydelano_haleru;
-  return Math.round(haleru / 100) > 0 ? haleru : 0;
+  return preplatekPoZalohach(r.vydelano_haleru, r.zalohy_haleru, r.prevod_haleru ?? 0);
 }
 
 /** Vyděláno + zbývající plán. */
@@ -525,6 +577,11 @@ function souhrn(radky: RadekVydelku[]) {
     zbyvaLidi: 0,
     preplaceno: 0,
     preplacenoLidi: 0,
+    /** Převod z dřívějška (otázka 324): známý součet a u kolika lidí. */
+    prevod: 0,
+    prevodLidi: 0,
+    /** U kolika lidí převod spočítat nejde (chybí sazba). */
+    prevodNejde: 0,
   };
   for (const r of radky) {
     s.vydelano += r.vydelano_haleru;
@@ -536,7 +593,12 @@ function souhrn(radky: RadekVydelku[]) {
     if (r.plan_sazba_chybi) s.planBezSazby++;
     s.zalohy += r.zalohy_haleru;
     if (r.zalohy_haleru > 0) s.seZalohou++;
+    if (r.prevod_haleru === null) s.prevodNejde++;
     if (r.sazba_chybi) continue;
+    if (r.prevod_haleru) {
+      s.prevod += r.prevod_haleru;
+      s.prevodLidi++;
+    }
     s.zbyvaLidi++;
     s.zbyva += zbyvaHaleru(r);
     const navic = preplatek(r);

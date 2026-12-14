@@ -556,6 +556,7 @@ const Stranka = await nactiKomponentu('app/[rozsah]/dochazka/ucet/stranka.tsx', 
   ['../zalozky-prava', PRAVA_ZALOZEK],
   ['../zalohy/akce', AKCE_ZALOH],
   ['../nacti-sazby', NACTI_SAZBY],
+  ['../nacti-prevody', js('export async function nactiPrevody() { return new Map() }\n')],
 ])
 
 async function stranka({ rozsah = 'cerna-perla', rezim = 'vydelek', mesic, ...n } = {}) {

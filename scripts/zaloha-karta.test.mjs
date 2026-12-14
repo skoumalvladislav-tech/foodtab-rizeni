@@ -223,7 +223,7 @@ const SERVER = js(
 const DRAWER = js('export default function Drawer() { return null }\n')
 /** `./akce` je v úsecích i ve formuláři záloh — jedna náhrada pro oba. */
 const AKCE = js(
-  'export async function upravitUsek() {}\nexport async function stornovatUsek() {}\nexport async function vyplatitZalohu() {}\n',
+  'export async function upravitUsek() {}\nexport async function stornovatUsek() {}\nexport async function vyplatitZalohu() {}\nexport async function nacistOdpis() { return { stav: "nic" } }\n',
 )
 const AKCE_KARTY = js('export async function vyplatitZalohuZKarty() {}\n')
 const Stranka = await nactiKomponentu('app/[rozsah]/dochazka/clovek/[id]/page.tsx', [
@@ -240,6 +240,7 @@ const Stranka = await nactiKomponentu('app/[rozsah]/dochazka/clovek/[id]/page.ts
   ['@/lib/supabase/server', SERVER],
   ['../../zalozky-prava', js('export default async function z() { return ["dochazka", "lide"] }\n')],
   ['../../nacti-sazby', js('export async function nactiSazbyJsou() { return "cista" }\n')],
+  ['../../nacti-prevody', js('export async function nactiPrevody() { return new Map() }\n')],
 ])
 
 const ID = '11111111-2222-4333-8444-555555555555'

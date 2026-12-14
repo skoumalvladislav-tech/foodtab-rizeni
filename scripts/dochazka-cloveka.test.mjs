@@ -112,7 +112,7 @@ const DRAWER = js(
 )
 // `./akce` importuje i formulář záloh (zalohy/formular.tsx) — jedna náhrada pro oba.
 const AKCE = js(
-  'export async function upravitUsek() {}\nexport async function stornovatUsek() {}\nexport async function vyplatitZalohu() {}\n',
+  'export async function upravitUsek() {}\nexport async function stornovatUsek() {}\nexport async function vyplatitZalohu() {}\nexport async function nacistOdpis() { return { stav: "nic" } }\n',
 )
 const ZAKLAD = [
   ['next/link', ODKAZ],
@@ -598,6 +598,7 @@ const Stranka = await nactiKomponentu('app/[rozsah]/dochazka/clovek/[id]/page.ts
   ['@/lib/supabase/server', SERVER],
   ['../../zalozky-prava', PRAVA_ZALOZEK],
   ['../../nacti-sazby', NACTI_SAZBY],
+  ['../../nacti-prevody', js('export async function nactiPrevody() { return new Map() }\n')],
 ])
 
 const ID = '11111111-2222-4333-8444-555555555555'
