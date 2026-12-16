@@ -85,6 +85,21 @@ dnešních migracích, v tomhle pořadí:
 
 Když do `main` mezitím přibude migrace s razítkem 10. 12. nebo pozdějším,
 Fáze 0 se před sloučením přerazítkuje znovu za ni (pořadí mezi sebou drží).
+
+Pořadí s nesloučenými migracemi Docházky (stav 14. 12.; Supabase CLI páruje
+migrace jen podle čísla, ne podle jména):
+
+- PR #202 nese `20261209100000_zaloha_z_karty.sql`, rozpracovaná větev
+  „záloha z odpracovaných dnů" `20261211100000_zaloha_odpis.sql`. Ani jedna
+  razítko Fáze 0 nesdílí.
+- **Nasazovat v pořadí razítek:** #202 → Fáze 0 → záloha z odpracovaných
+  dnů. Co se nasadí mimo pořadí, `db push` odmítne („inserted before the
+  last migration"). Pak se musí přerazítkovat to, co přichází pozdě. Když
+  #202 přijde do `main` až po Fázi 0, přerazítkuje se #202. Když záloha
+  z odpracovaných dnů přijde před Fází 0, přerazítkuje se Fáze 0 za ni.
+- Nová migrace kdekoli jinde nesmí dostat razítko `20261210100000` až
+  `20261210180000`. Shoda čísla by v `db push` tiše přeskočila jeden
+  z kroků Fáze 0 (vypadal by jako nasazený).
 Každý soubor zvlášť, v jedné transakci (`-1`), a na první chybě konec —
 kopie pak zůstane ve stavu před tím souborem:
 
@@ -169,6 +184,28 @@ select (select count(*) from public.transakce_potvrzeni_banky) as potvrzeni_bank
          where otisk is not null
            and not (import_davka_id is not null and zdroj in ('banka_api', 'csv_banka', 'csv_pokladna'))) as otisk_mimo_import;
 ```
+
+Jen **PŘED** (kontrola oprav 14. 12., otázka 283), čtecí dotaz na stavy
+faktur, které appka nezná. Přehledy (Náklady podle kategorie, Otevřeno
+k úhradě) počítají každý stav, který nevyřazují jménem, jako schválený.
+Fáze 0 zakazuje takový stav nově zapsat, staré řádky ale nemění:
+
+```sql
+-- 3.9 Nestandardní stavy (i uvnitř staré předpony „Duplicitní…") — čeká se prázdný výsledek
+select stav, archivovano, count(*) as faktur
+  from public.faktury
+ where coalesce(stav, '') not in ('Ke schválení', 'Odmítnuto', 'Ke kontrole úhrady', 'Neuhrazeno',
+                                  'Částečně uhrazeno', 'Uhrazeno')
+   and coalesce(stav, '') not like 'Upomínka%'
+   and coalesce(stav, '') not like 'Nutná ruční kontrola%'
+   and coalesce(stav, '') not similar to 'Duplicitní - zkontrolovat \((Ke schválení|Odmítnuto|Ke kontrole úhrady|Neuhrazeno|Částečně uhrazeno|Uhrazeno|Upomínka%|Nutná ruční kontrola%)\)'
+ group by stav, archivovano
+ order by faktur desc;
+```
+
+Když něco vrátí, je to otázka pro majitele: takové faktury se dnes
+počítají jako schválený náklad a obnova z archivu je hlídá jen u
+vyjmenovaných schválených stavů.
 
 Po migracích jde na kopii pustit i suchý běh kroku 9
 (`docs/hlaseni/finance-sucha-uhrada.sql`, BLOK 1 a BLOK 2 — s vybranou

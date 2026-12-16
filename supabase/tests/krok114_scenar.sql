@@ -453,6 +453,13 @@ select pg_temp.faktura(:'firma', 'K114-S6', '11406', 100000, 'CZK', 'Nutná ruč
 select pg_temp.faktura(:'firma', 'K114-S7', '11407', 100000, 'CZK', 'Ke kontrole úhrady') as f_s7 \gset
 select pg_temp.faktura(:'firma', 'K114-S8', '11408', 100000, 'CZK', 'Odmítnuto') as f_s8 \gset
 select pg_temp.faktura(:'firma', 'K114-S9', '11409', 100000, 'CZK', 'Ke schválení') as f_s9 \gset
+-- Po sloučení s krokem 7 (kontrola sloučení 13. 12.): možná duplicita —
+-- stará předpona bez příznaku, příznak u „Ke schválení" — a archiv.
+select pg_temp.faktura(:'firma', 'K114-D1', '11461', 100000, 'CZK', 'Duplicitní - zkontrolovat (Ke schválení)') as f_d1 \gset
+select pg_temp.faktura(:'firma', 'K114-D2', '11462', 100000, 'CZK', 'Ke schválení') as f_d2 \gset
+select pg_temp.faktura(:'firma', 'K114-D3', '11463', 100000, 'CZK', 'Ke schválení') as f_d3 \gset
+update public.faktury set duplicita = true where id = :'f_d2';
+update public.faktury set archivovano = true where id = :'f_d3';
 
 set role authenticated;
 select set_config('test.user_id', :'bara', false);
@@ -484,6 +491,38 @@ select pg_temp.check('Bára: přímý INSERT schválené faktury ne — Ke kontr
   and pg_temp.spadne_hlaskou(format($s$insert into public.faktury (tenant_id, dodavatel, cislo_faktury, castka_haleru)
                                     values (%L, 'Podvrh 114', 'K114-P3', 1000)$s$, :'firma'),
                          '42501', 'nejde založit rovnou'));
+-- Po sloučení s kroky 5–8 (kontrola sloučení 13. 12.): přehledy vyřazují
+-- jen vyjmenované neschválené stavy, takže přihlášený zapíše jen „Ke
+-- schválení", „Odmítnuto" a „Upomínka…" — jinak by „Neuhrazeno "
+-- s mezerou nebo „Schváleno" prošly jako schválený náklad (otázka 283).
+select pg_temp.check('Bára: přímým zápisem Ke schválení → „Neuhrazeno " s mezerou, „Schváleno" ani „Nutná ruční kontrola (…)" ne — 42501, stav zůstane',
+  pg_temp.spadne_hlaskou(format($s$update public.faktury set stav = 'Neuhrazeno ' where id = %L$s$, :'f_s5'),
+                         '42501', 'přihlášený nezapíše')
+  and pg_temp.spadne_hlaskou(format($s$update public.faktury set stav = 'Schváleno' where id = %L$s$, :'f_s5'),
+                             '42501', 'přihlášený nezapíše')
+  and pg_temp.spadne_hlaskou(format($s$update public.faktury set stav = 'Nutná ruční kontrola (podvrh 114)' where id = %L$s$, :'f_s5'),
+                             '42501', 'přihlášený nezapíše')
+  and pg_temp.stav(:'f_s5') = 'Ke schválení');
+select pg_temp.zmeneno(format($s$update public.faktury set stav = 'Nutná ruční kontrola (zavolat dodavateli)' where id = %L$s$, :'f_s6')) as v \gset
+select pg_temp.check('Bára: jednu Nutnou ruční kontrolu přepíše na jinou přímo smí (zůstává ve frontě kontroly, krok118) — naměřeno: '
+    || :'v' || ' / ' || pg_temp.stav(:'f_s6'),
+  :'v' = '1' and pg_temp.stav(:'f_s6') = 'Nutná ruční kontrola (zavolat dodavateli)');
+select pg_temp.check('Bára: z Nutné ruční kontroly přímo do „Neuhrazeno " s mezerou ani „Schváleno" ne — 42501, stav zůstane',
+  pg_temp.spadne_hlaskou(format($s$update public.faktury set stav = 'Neuhrazeno ' where id = %L$s$, :'f_s6'),
+                         '42501', 'přihlášený nezapíše')
+  and pg_temp.spadne_hlaskou(format($s$update public.faktury set stav = 'Schváleno' where id = %L$s$, :'f_s6'),
+                             '42501', 'přihlášený nezapíše')
+  and pg_temp.stav(:'f_s6') = 'Nutná ruční kontrola (zavolat dodavateli)');
+select pg_temp.check('Bára: přímý INSERT s jiným než ručním stavem ne — „Schváleno", „Neuhrazeno " s mezerou, „Nutná ruční kontrola (…)"',
+  pg_temp.spadne_hlaskou(format($s$insert into public.faktury (tenant_id, dodavatel, cislo_faktury, castka_haleru, stav)
+                                    values (%L, 'Podvrh 114', 'K114-P5', 1000, 'Schváleno')$s$, :'firma'),
+                         '42501', 'přihlášený nezapíše')
+  and pg_temp.spadne_hlaskou(format($s$insert into public.faktury (tenant_id, dodavatel, cislo_faktury, castka_haleru, stav)
+                                        values (%L, 'Podvrh 114', 'K114-P6', 1000, 'Neuhrazeno ')$s$, :'firma'),
+                             '42501', 'přihlášený nezapíše')
+  and pg_temp.spadne_hlaskou(format($s$insert into public.faktury (tenant_id, dodavatel, cislo_faktury, castka_haleru, stav)
+                                        values (%L, 'Podvrh 114', 'K114-P7', 1000, 'Nutná ruční kontrola (podvrh 114)')$s$, :'firma'),
+                             '42501', 'přihlášený nezapíše'));
 -- Archivace (Faktury → Archivovat, akce.ts archivovatFakturu) stav nemění —
 -- u schválené faktury přímo projde dál. Obnova schválené z archivu ji
 -- vrací k úhradě — přímým zápisem ne, jen funkcí s právem (oddíl 12).
@@ -533,6 +572,15 @@ select pg_temp.check('Lukáš: ruční založení v limitu schválené, nad limi
   :'v' = 'Ke kontrole úhrady / Ke schválení / Ke schválení');
 select pg_temp.schval(:'firma', :'f_s1') as v \gset
 select pg_temp.check('už schválenou fakturu znovu neschválí — naměřeno: ' || :'v', :'v' like 'chyba 23514:%už je schválená%');
+-- Seznam ručních stavů platí pro každého přihlášeného, i pro schvalovatele
+-- (kontrola oprav 14. 12.): Lukáš by jinak „Neuhrazeno " obešel limit.
+select pg_temp.check('Lukáš (schvalovatel s limitem): ani on přímým zápisem „Neuhrazeno " ani INSERT „Schváleno" ne — 42501, stav zůstane',
+  pg_temp.spadne_hlaskou(format($s$update public.faktury set stav = 'Neuhrazeno ' where id = %L$s$, :'f_s2'),
+                         '42501', 'přihlášený nezapíše')
+  and pg_temp.spadne_hlaskou(format($s$insert into public.faktury (tenant_id, dodavatel, cislo_faktury, castka_haleru, stav)
+                                        values (%L, 'Podvrh 114', 'K114-P8', 1000, 'Schváleno')$s$, :'firma'),
+                             '42501', 'přihlášený nezapíše')
+  and pg_temp.stav(:'f_s2') = 'Ke schválení');
 
 select set_config('test.user_id', :'pavel', false);
 select pg_temp.schval(:'firma', :'f_s5') as v \gset
@@ -545,6 +593,11 @@ select pg_temp.check('majitel cizí firmy: fakturu firmy A neschválí — namě
 select set_config('test.user_id', :'maj', false);
 select pg_temp.schval(:'firma', :'f_s2') || ' / ' || pg_temp.schval(:'firma', :'f_s3') as v \gset
 select pg_temp.check('majitelka: 20 000 Kč i EUR schválí — naměřeno: ' || :'v', :'v' = 'Ke kontrole úhrady / Ke kontrole úhrady');
+select pg_temp.schval(:'firma', :'f_d1') || ' / ' || pg_temp.schval(:'firma', :'f_d2') || ' / ' || pg_temp.schval(:'firma', :'f_d3') as v \gset
+select pg_temp.check('majitelka: možnou duplicitu (stará předpona i příznak) ani archivovanou neschválí, stav zůstane — naměřeno: ' || :'v',
+  :'v' like 'chyba 23514:%možná duplicita% / chyba 23514:%možná duplicita% / chyba 23514:%v archivu%'
+  and pg_temp.stav(:'f_d1') = 'Duplicitní - zkontrolovat (Ke schválení)'
+  and pg_temp.stav(:'f_d2') = 'Ke schválení' and pg_temp.stav(:'f_d3') = 'Ke schválení');
 
 select set_config('test.user_id', :'nina', false);
 select pg_temp.schval(:'firma', :'f_s6') || ' / ' || pg_temp.schval(:'firma', :'f_s8') as v \gset
@@ -1071,11 +1124,13 @@ insert into public.faktury (tenant_id, dodavatel, cislo_faktury, castka_haleru, 
 values (:'firma', 'Živý 114 a', 'K114-Z1', 1000, '', 'Duplicitní - zkontrolovat (Ke kontrole úhrady)') returning id as z1 \gset
 insert into public.faktury (tenant_id, dodavatel, cislo_faktury, castka_haleru, mena, stav)
 values (:'firma', 'Živý 114 b', 'K114-Z2', 1000, '', 'Ke kontrole úhrady') returning id as z2 \gset
+-- „Nutnou ruční kontrolu" zapisuje příjem dokladů (služba); přihlášený ji
+-- po kontrole sloučení 13. 12. nezapíše (oddíl 3, otázka 283).
+insert into public.faktury (tenant_id, dodavatel, cislo_faktury, castka_haleru, mena, stav)
+values (:'firma', 'Živý 114 c', 'K114-Z3', 1000, '', 'Nutná ruční kontrola (chybí VS)');
 set role authenticated;
 select set_config('test.user_id', :'bara', false);
 select pg_temp.projde(format($s$insert into public.faktury (tenant_id, dodavatel, cislo_faktury, castka_haleru, mena, stav)
-                                values (%L, 'Živý 114 c', 'K114-Z3', 1000, '', 'Nutná ruční kontrola (chybí VS)')$s$, :'firma'))
-  and pg_temp.projde(format($s$insert into public.faktury (tenant_id, dodavatel, cislo_faktury, castka_haleru, mena, stav)
                                 values (%L, 'Živý 114 d', 'K114-Z4', 1000, '', 'Upomínka - zkontrolovat')$s$, :'firma')) as v \gset
 reset role;
 select set_config('test.user_id', '', false);
@@ -1350,6 +1405,29 @@ select pg_temp.check('záznam: obnovu schválené faktury Lukášem zapíše jak
             and kdo = :'luk' and podle = 'limit' and castka_haleru = 2000000 and limit_haleru = 3000000)
   and not exists (select 1 from public.schvalovaci_zaznamy where faktura_id = :'f_o2')
   and not exists (select 1 from public.schvalovaci_zaznamy where faktura_id = :'f_o3'));
+
+-- 12d2. I duplicita (příznak) ve schváleném stavu se obnovuje jen
+-- s právem: „Přece jen není duplicita" u dokladu bez předpony stav
+-- nemění, takže obnova + „není" by jinak vrátila schválenou fakturu
+-- k placení. Kontrola sloučení 13. 12. navrhla výjimku pro duplicity;
+-- ověřovatel ukázal tohle obejití a výjimka se nedělá.
+-- Oba tvary: potvrzená duplicita („je", u ní appka nabízí „Přece jen není
+-- duplicita") i možná („mozna", příznak bez rozhodnutí).
+select pg_temp.faktura(:'firma', 'K114-O5', '11445', 2000000) as f_o5 \gset
+select pg_temp.faktura(:'firma', 'K114-O6', '11446', 2000000) as f_o6 \gset
+update public.faktury set archivovano = true, duplicita = true, duplicita_rozhodnuti = 'je' where id = :'f_o5';
+update public.faktury set archivovano = true, duplicita = true, duplicita_rozhodnuti = 'mozna' where id = :'f_o6';
+set role authenticated;
+select set_config('test.user_id', :'bara', false);
+select pg_temp.check('obnova z archivu: ani duplicitu („je" i „mozna") ve schváleném stavu Bára bez práva schvalovat neobnoví — přímo ani funkcí (42501)',
+  pg_temp.spadne_hlaskou(format('update public.faktury set archivovano = false where id = %L', :'f_o5'), '42501', 'obnoví jen tlačítko Obnovit')
+  and pg_temp.spadne_hlaskou(format('update public.faktury set archivovano = false where id = %L', :'f_o6'), '42501', 'obnoví jen tlačítko Obnovit')
+  and pg_temp.hodnota(format('select public.obnovit_fakturu_z_archivu(%L, %L)', :'firma', :'f_o5')) like 'chyba 42501: Nemáte oprávnění obnovit tuto fakturu%'
+  and pg_temp.hodnota(format('select public.obnovit_fakturu_z_archivu(%L, %L)', :'firma', :'f_o6')) like 'chyba 42501: Nemáte oprávnění obnovit tuto fakturu%'
+  and pg_temp.hodnota(format('select count(*)::text from public.faktury where id in (%L, %L) and archivovano', :'f_o5', :'f_o6')) = '2'
+  and (select duplicita_rozhodnuti from public.faktury where id = :'f_o5') = 'je');
+reset role;
+select set_config('test.user_id', '', false);
 
 -- 12e. Jistá shoda pohybu, který banka potvrdila: právo se nevyžaduje
 -- (krok 2) a záznam to musí říct — „z banky“, ne „bez práva“.

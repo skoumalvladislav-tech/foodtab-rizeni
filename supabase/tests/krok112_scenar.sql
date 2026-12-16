@@ -1113,12 +1113,15 @@ select pg_temp.check('zkouška 11 (služba): Duplicitní…, Nutná ruční kont
   (select stav || '|' || mena from public.faktury where id = :'z11a') = 'Duplicitní - zkontrolovat (Ke kontrole úhrady)|'
   and (select stav || '|' || castka_haleru from public.faktury where id = :'z11b') = 'Nutná ruční kontrola (chybí částka)|0'
   and (select stav from public.faktury where id = :'z11c') = 'Upomínka - zkontrolovat');
+-- „Nutnou ruční kontrolu" zapisuje příjem dokladů (služba); přihlášenému
+-- ji od kontroly sloučení 13. 12. spoušť kroku 4 odmítne (krok114,
+-- otázka 283). Upomínku přihlášený zapíše dál.
+insert into public.faktury (tenant_id, dodavatel, cislo_faktury, castka_haleru, mena, stav)
+values (:'firma', 'Živý tvar s.r.o.', 'K112-Z11E', 0, 'CZK', 'Nutná ruční kontrola (chybí VS)');
 set role authenticated;
 select set_config('test.user_id', :'maj', false);
 select pg_temp.projde(format($s$insert into public.faktury (tenant_id, dodavatel, cislo_faktury, castka_haleru, mena, stav)
-                                values (%L, 'Živý tvar s.r.o.', 'K112-Z11D', 1000, '', 'Upomínka - zkontrolovat')$s$, :'firma'))
-  and pg_temp.projde(format($s$insert into public.faktury (tenant_id, dodavatel, cislo_faktury, castka_haleru, mena, stav)
-                                values (%L, 'Živý tvar s.r.o.', 'K112-Z11E', 0, 'CZK', 'Nutná ruční kontrola (chybí VS)')$s$, :'firma')) as v \gset
+                                values (%L, 'Živý tvar s.r.o.', 'K112-Z11D', 1000, '', 'Upomínka - zkontrolovat')$s$, :'firma')) as v \gset
 reset role;
 select set_config('test.user_id', '', false);
 -- Předponu „Duplicitní…" zapisuje jen služba (stará spoušť, převod) —

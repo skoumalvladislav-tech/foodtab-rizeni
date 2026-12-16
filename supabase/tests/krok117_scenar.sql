@@ -631,6 +631,16 @@ select pg_temp.faktura(:'firma', 'K117 Schvalovatel', null, 'S-1', 30000, null,
   'Duplicitní - zkontrolovat (Ke kontrole úhrady)') as p10 \gset
 select pg_temp.faktura(:'firma', 'K117 Schvalovatel', null, 'S-2', 30000, null,
   'Duplicitní - zkontrolovat (Ke kontrole úhrady)') as p11 \gset
+-- Pod limitem (50 Kč): bez něj by p11 prošla i nad kódem, který částku do
+-- app.smi_schvalit vůbec nepředá (kontrola sloučení 13. 12.).
+select pg_temp.faktura(:'firma', 'K117 Schvalovatel', null, 'S-3', 5000, null,
+  'Duplicitní - zkontrolovat (Ke kontrole úhrady)') as p12 \gset
+-- Starý řádek s nestandardním vnitřním stavem (převod, podvrh před krokem
+-- 4): po „není" ne jako schválený náklad (otázka 283, kontrola oprav 14. 12.).
+select pg_temp.faktura(:'firma', 'K117 Divný stav', null, 'D-1', 30000, null,
+  'Duplicitní - zkontrolovat (Schváleno)') as p13 \gset
+select pg_temp.faktura(:'firma', 'K117 Divný stav', null, 'D-2', 30000, null,
+  'Duplicitní - zkontrolovat (neuhrazeno)') as p14 \gset
 reset role;
 
 select count(*) as pocet_a_pred from public.faktury where tenant_id = :'firma' \gset
@@ -746,6 +756,8 @@ select pg_temp.rozhodni(:'firma', :'p5', 'neni', 'Jiná zakázka, ověřeno u do
 select pg_temp.rozhodni(:'firma', :'p6', 'neni', 'Jiná zakázka, ověřeno u dodavatele') as r_p6 \gset
 select pg_temp.rozhodni(:'firma', :'p7', 'neni', 'Jiná zakázka, ověřeno u dodavatele') as r_p7 \gset
 select pg_temp.rozhodni(:'firma', :'p8', 'neni', 'Jiná zakázka, ověřeno u dodavatele') as r_p8 \gset
+select pg_temp.rozhodni(:'firma', :'p13', 'neni', 'Jiná zakázka, ověřeno u dodavatele') as r_p13 \gset
+select pg_temp.rozhodni(:'firma', :'p14', 'neni', 'Jiná zakázka, ověřeno u dodavatele') as r_p14 \gset
 select set_config('test.user_id', :'spr', false);
 select pg_temp.rozhodni(:'firma', :'p2', 'neni', 'Jiná zakázka, ověřeno u dodavatele') as r_p2 \gset
 select pg_temp.rozhodni(:'firma', :'p4', 'neni', 'Jiná zakázka, ověřeno u dodavatele') as r_p4 \gset
@@ -753,6 +765,7 @@ select set_config('test.user_id', :'sch', false);
 select pg_temp.rozhodni(:'firma', :'p10', 'neni', 'Jiná zakázka, ověřeno u dodavatele') as r_p10 \gset
 select set_config('test.user_id', :'schl', false);
 select pg_temp.rozhodni(:'firma', :'p11', 'neni', 'Jiná zakázka, ověřeno u dodavatele') as r_p11 \gset
+select pg_temp.rozhodni(:'firma', :'p12', 'neni', 'Jiná zakázka, ověřeno u dodavatele') as r_p12 \gset
 reset role;
 select set_config('test.user_id', '', false);
 select pg_temp.check('před rozhodnutím: řádek s předponou je mimo náklady a spárovat nejde — naměřeno: ' || :'s_p1_pred',
@@ -770,6 +783,14 @@ select pg_temp.check('schvalovatel bez limitu, který není majitel (finance.app
 select pg_temp.check('schvalovatel s limitem 100 Kč, faktura za 300 Kč: „Ke schválení" (limit se měří na částce faktury) — naměřeno: ' || :'r_p11',
   :'r_p11' = 'ok:Ke schválení' and pg_temp.stav(:'p11') = 'Ke schválení'
   and pg_temp.dup(:'p11') = 'neni|false|-|-');
+select pg_temp.check('nestandardní vnitřní stav („Schváleno", „neuhrazeno" malými) po „není" i u majitelky: „Ke schválení", ne ten text (otázka 283) — naměřeno: '
+    || :'r_p13' || ' / ' || :'r_p14',
+  :'r_p13' = 'ok:Ke schválení' and :'r_p14' = 'ok:Ke schválení'
+  and pg_temp.stav(:'p13') = 'Ke schválení' and pg_temp.stav(:'p14') = 'Ke schválení'
+  and pg_temp.dup(:'p13') = 'neni|false|-|-' and pg_temp.dup(:'p14') = 'neni|false|-|-');
+select pg_temp.check('schvalovatel s limitem 100 Kč, faktura za 50 Kč: „Ke kontrole úhrady" (částka se do limitu opravdu předává) — naměřeno: ' || :'r_p12',
+  :'r_p12' = 'ok:Ke kontrole úhrady' and pg_temp.stav(:'p12') = 'Ke kontrole úhrady'
+  and pg_temp.dup(:'p12') = 'neni|false|-|-');
 select pg_temp.check('„Uhrazeno" pod předponou bez platby: „Ke kontrole úhrady" (otázka 220) — naměřeno: ' || :'r_p3',
   :'r_p3' = 'ok:Ke kontrole úhrady' and pg_temp.stav(:'p3') = 'Ke kontrole úhrady'
   and (select stav_pred_uhradou is null from public.faktury where id = :'p3'));

@@ -991,6 +991,18 @@ end $$;
 -- Upomínka, Ke schválení) smí dál — ne u faktury s platbou. Funkce
 -- (definer, schvalit_fakturu, zalozit_fakturu, párování) a služba sem
 -- nespadají: rozhoduje current_user.
+--
+-- Po sloučení s kroky 5–8 (kontrola sloučení, 13. 12.): přihlášený navíc
+-- zapíše (INSERT i změna stavu) JEN stav ze seznamu v_rucni — „Ke
+-- schválení", „Odmítnuto" a „Upomínka…". Přehledy (app.naklady_oddil,
+-- STAVY_MIMO_OTEVRENE v lib/faktury-types.ts) vyřazují jen vyjmenované
+-- neschválené stavy; cokoli jiného — „Neuhrazeno " s mezerou,
+-- „Schváleno", „Nutná ruční kontrola (…)" — by počítaly jako schválený
+-- náklad nebo jako otevřené k úhradě, aniž to kdo schválil. „Nutnou ruční
+-- kontrolu" zapisuje příjem dokladů (služba); přihlášený ji jen přepíše
+-- na jinou „Nutnou ruční kontrolu (…)" (zůstává ve frontě kontroly,
+-- krok118), odjinud do ní ne. Stav, který se nemění (staré řádky
+-- z převodu), spoušť nehlídá. ROZHODNOUT: otázka 283.
 create or replace function app.faktury_hlida_uhradu()
 returns trigger
 language plpgsql
@@ -999,6 +1011,7 @@ as $$
 declare
   v_placene    constant text[] := array['Uhrazeno', 'Částečně uhrazeno'];
   v_schvalene  constant text[] := array['Ke kontrole úhrady', 'Neuhrazeno', 'Částečně uhrazeno', 'Uhrazeno'];
+  v_rucni      constant text[] := array['Ke schválení', 'Odmítnuto'];
   v_prihlaseny constant boolean := current_user in ('authenticated', 'anon');
   v_byla       boolean;
   v_bude       boolean;
@@ -1011,6 +1024,10 @@ begin
     end if;
     if v_prihlaseny and coalesce(new.stav, '') = any (v_schvalene) then
       raise exception 'Fakturu nejde založit rovnou jako „%". Schválenou ji založí jen ruční zadání v appce tomu, kdo má právo „Schvalovat nákupy a platby" — jinak se uloží jako „Ke schválení".', new.stav
+        using errcode = 'insufficient_privilege';
+    end if;
+    if v_prihlaseny and not (coalesce(new.stav, '') = any (v_rucni) or coalesce(new.stav, '') like 'Upomínka%') then
+      raise exception 'Stav „%" přihlášený nezapíše — ručně jde faktura jen do „Ke schválení", „Odmítnuto" nebo „Upomínka…". Schválenou ji udělá schválení, zaplacenou párování nebo ruční úhrada.', new.stav
         using errcode = 'insufficient_privilege';
     end if;
     return new;
@@ -1031,6 +1048,11 @@ begin
     end if;
     if coalesce(new.stav, '') = any (v_schvalene) then
       raise exception 'Do stavu „%" fakturu posune jen schválení (tlačítko v appce, právo „Schvalovat nákupy a platby").', new.stav
+        using errcode = 'insufficient_privilege';
+    end if;
+    if not (coalesce(new.stav, '') = any (v_rucni) or coalesce(new.stav, '') like 'Upomínka%'
+            or (coalesce(new.stav, '') like 'Nutná ruční kontrola%' and coalesce(old.stav, '') like 'Nutná ruční kontrola%')) then
+      raise exception 'Stav „%" přihlášený nezapíše — ručně jde faktura jen do „Ke schválení", „Odmítnuto" nebo „Upomínka…". Schválenou ji udělá schválení, zaplacenou párování nebo ruční úhrada.', new.stav
         using errcode = 'insufficient_privilege';
     end if;
     if app.faktura_ma_platby(old.tenant_id, old.id) then
@@ -1071,7 +1093,7 @@ begin
 
   perform pg_advisory_xact_lock(hashtextextended(p_faktura::text, 0));
 
-  select f.stav, f.castka_haleru, f.mena into v_f
+  select f.stav, f.castka_haleru, f.mena, f.archivovano, f.duplicita into v_f
     from public.faktury f
    where f.id = p_faktura and f.tenant_id = p_tenant
      for no key update;
@@ -1086,6 +1108,21 @@ begin
   end if;
   if coalesce(v_f.stav, '') = any (v_schvalene) then
     raise exception 'Faktura už je schválená (stav: %).', v_f.stav using errcode = 'check_violation';
+  end if;
+  -- Po sloučení s krokem 7 (kontrola sloučení, 13. 12.): (možná) duplicita
+  -- — příznak duplicita (u „mozna" i „je" ho drží CHECK kroku 7), nebo
+  -- stará předpona stavu — se neschvaluje. Předponu smí odstranit jen
+  -- rozhodnutí „Není duplicita" s důvodem (rozhodnout_duplicitu_faktury),
+  -- které stav po rozhodnutí samo měří právem schvalovat. Uvnitř téhle
+  -- definer funkce by spoušť faktury_duplicita_hlida (security invoker)
+  -- odstranění předpony nezastavila. Archivovaná faktura se taky
+  -- neschvaluje: nejdřív Obnovit.
+  if coalesce(v_f.duplicita, false) or coalesce(v_f.stav, '') ilike 'Duplicitní%' then
+    raise exception 'Faktura je možná duplicita — schválit ji nejde. Rozhodněte o ní v Možných duplicitách (a když duplicita není, zvolte „Není duplicita").'
+      using errcode = 'check_violation';
+  end if;
+  if coalesce(v_f.archivovano, false) then
+    raise exception 'Faktura je v archivu — schválit jde až po obnovení.' using errcode = 'check_violation';
   end if;
   if app.faktura_ma_platby(p_tenant, p_faktura) then
     raise exception 'Faktura má spárovanou platbu nebo ruční úhradu — nejdřív je zrušte.' using errcode = 'check_violation';
@@ -1879,6 +1916,10 @@ as $$
 declare
   v_schvalene constant text[] := array['Ke kontrole úhrady', 'Neuhrazeno', 'Částečně uhrazeno', 'Uhrazeno'];
 begin
+  -- Platí i pro duplicitu (příznak): „Přece jen není duplicita" u dokladu
+  -- bez předpony stav nemění, takže obnova + „není" by bez téhle brány
+  -- vrátila schválenou fakturu k placení (kontrola sloučení 13. 12.,
+  -- krok114 12d2).
   if current_user in ('authenticated', 'anon')
      and coalesce(old.archivovano, false) and not coalesce(new.archivovano, false)
      and coalesce(new.stav, '') = any (v_schvalene) then
@@ -1923,7 +1964,8 @@ begin
     return v_f.stav;
   end if;
 
-  -- Faktura nemá pobočku; částka 0 = nepřečtená (neznámá).
+  -- Faktura nemá pobočku; částka 0 = nepřečtená (neznámá). I u duplicity:
+  -- viz app.faktury_hlida_obnovu_schvalene.
   if coalesce(v_f.stav, '') = any (v_schvalene)
      and not app.smi_schvalit(p_tenant, nullif(v_f.castka_haleru, 0), app.mena_nebo_czk(v_f.mena), null) then
     raise exception 'Nemáte oprávnění obnovit tuto fakturu — je schválená k úhradě (stav „%") a obnovou se k úhradě vrací. Smí to ten, kdo má právo „Schvalovat nákupy a platby" na její částku za celou firmu.', v_f.stav

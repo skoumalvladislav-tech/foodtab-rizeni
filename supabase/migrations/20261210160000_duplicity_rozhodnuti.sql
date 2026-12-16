@@ -693,8 +693,10 @@ create trigger trg_faktury_duplicita_mazani
 --           * 'Uhrazeno' / 'Částečně uhrazeno' bez platby → 'Ke kontrole
 --             úhrady' (zaplacené dělá jen platba, krok 2), totéž pravidlo
 --             schválení;
---           * jinak (Ke schválení, Odmítnuto, Upomínka…, Nutná ruční
---             kontrola…) beze změny.
+--           * Ke schválení, Odmítnuto, Upomínka…, Nutná ruční kontrola…
+--             beze změny;
+--           * jiný text → 'Ke schválení' (s platbou 'Ke kontrole úhrady'),
+--             otázka 283.
 --         Řádek bez předpony (jen příznak) stav nemění.
 create function app.rozhodnout_duplicitu_faktury(p_tenant uuid, p_faktura uuid, p_rozhodnuti text, p_vysvetleni text default null)
 returns text
@@ -850,8 +852,16 @@ begin
             v_stav := 'Ke schválení';
           end if;
         end if;
-      else
+      elsif v_vnitrni in ('Ke schválení', 'Odmítnuto') or v_vnitrni like 'Upomínka%'
+            or v_vnitrni like 'Nutná ruční kontrola%' then
         v_stav := v_vnitrni;
+      else
+        -- Jiný vnitřní text („Schváleno", „neuhrazeno" malými písmeny…) by
+        -- přehledy (app.naklady_oddil, STAVY_MIMO_OTEVRENE) počítaly jako
+        -- schválený náklad — tytéž stavy, které přihlášenému nepustí spoušť
+        -- faktury_hlida_uhradu (otázka 283). S platbou jako u otázky 221,
+        -- jinak zpátky ke schválení, i majitelce (kontrola oprav 14. 12.).
+        v_stav := case when v_ma_platby then 'Ke kontrole úhrady' else 'Ke schválení' end;
       end if;
     end if;
     update public.faktury
