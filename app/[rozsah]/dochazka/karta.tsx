@@ -201,7 +201,9 @@ export default function MzdovaKarta({
               {zalohy !== null && radek.zobrazeni !== "neukazovat" ? (
                 <Radek nazev="Zálohy za měsíc" hodnota={zalohy > 0 ? `− ${koruny(zalohy)}` : koruny(0)} />
               ) : null}
-              {zalohy !== null && radek.zobrazeni !== "neukazovat" && prevod !== 0 ? (
+              {/* Zálohy NULL = firma je člověku neukazuje. „Neukazovat“ bez NULL
+                  databáze nevrací (mzdova_karta), druhá podmínka by nešla ověřit. */}
+              {zalohy !== null && prevod !== 0 ? (
                 <Radek
                   nazev="Z dřívějška"
                   hodnota={prevod === null ? "?" : `− ${koruny(prevod)}`}

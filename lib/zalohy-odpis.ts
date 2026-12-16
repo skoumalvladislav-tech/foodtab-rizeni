@@ -87,9 +87,11 @@ export function zbyvaZOdpracovanych(o: OdpisZalohy): number {
 /**
  * O kolik nová záloha přesáhne, co zbývá z odpracovaných dnů. 0 = vejde
  * se. Neplatná částka (NULL) se nehodnotí — o té rozhodne odeslání.
+ * Nula a záporná částka nepřesáhnou nic samy: „zbývá“ je vždy ≥ 0
+ * (podmínka navíc by nešla schválným rozbitím shodit).
  */
 export function presahZalohy(o: OdpisZalohy, castkaHaleru: number | null): number {
-  if (castkaHaleru === null || castkaHaleru <= 0) return 0
+  if (castkaHaleru === null) return 0
   return Math.max(0, castkaHaleru - zbyvaZOdpracovanych(o))
 }
 

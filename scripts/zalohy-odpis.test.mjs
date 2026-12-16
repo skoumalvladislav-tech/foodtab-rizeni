@@ -400,6 +400,8 @@ ma('převod nad výdělek: „přeplaceno“ i s převodem', zbyvaBunka(vPrevis.
 const NULA = R({ employee_id: 'nula', full_name: 'Nula Bez Výdělku', odpracovano_minut: 0, vydelano_haleru: 0, zalohy_haleru: 0, predbezne_haleru: 0 })
 const vNula = await vydelky({ lide: [NULA], prevody: { data: [{ employee_id: 'nula', prevod_haleru: 40000, nejde_od: null }], error: null } })
 ma('bez výdělku i záloh, s převodem: přeplaceno, ne pomlčka', zbyvaBunka(vNula.html, 'nula'), 'přeplaceno 400 Kč − 400 Kč z dřívějška')
+const vNulaNejde = await vydelky({ lide: [NULA], prevody: { data: [{ employee_id: 'nula', prevod_haleru: null, nejde_od: '2026-07-01' }], error: null } })
+ma('bez výdělku i záloh, převod nejde spočítat: ne pomlčka', zbyvaBunka(vNulaNejde.html, 'nula'), '0 Kč převod z dřívějška nejde spočítat')
 const vNulaBez = await vydelky({ lide: [NULA] })
 ma('… bez převodu pomlčka jako dřív', zbyvaBunka(vNulaBez.html, 'nula'), '— nic')
 
@@ -583,6 +585,9 @@ ma('převod se čte pro zaměstnance Z KARTY (ne z adresy), bez pobočky',
 ma('… a vlastní karta ho ukazuje', orientacne(u1.html)?.['Z dřívějška'], '− 900 Kč')
 const u2 = await ucet({ karty: [] })
 ma('bez karty (není zaměstnanec): na převod se neptá', u2.rpc.some((r) => r[0] === 'prevody_zaloh'), false)
+// Bez podmínky na kartu by stránka spadla dřív, než by se zeptala —
+// samotné „neptá se“ by pád přehlédlo.
+ma('… a stránka se bez karty vykreslí bez chyby', String(u2.chyba), 'null')
 const u3 = await ucet({ prevody: { data: [], error: null } })
 ma('firma převod neukazuje (databáze nic nevrátí): na kartě o něm nic', /dřívějška/.test(text(u3.html)), false)
 
