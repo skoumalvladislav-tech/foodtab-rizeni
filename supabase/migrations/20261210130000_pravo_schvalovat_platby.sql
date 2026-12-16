@@ -1124,6 +1124,8 @@ begin
   if coalesce(v_f.archivovano, false) then
     raise exception 'Faktura je v archivu — schválit jde až po obnovení.' using errcode = 'check_violation';
   end if;
+  -- ROZHODNOUT (otázka 284): „Upomínka…" se schválit dá (appka ji ve frontě
+  -- nemá; zákaz jen tady by obešel přechod Upomínka → Ke schválení).
   if app.faktura_ma_platby(p_tenant, p_faktura) then
     raise exception 'Faktura má spárovanou platbu nebo ruční úhradu — nejdřív je zrušte.' using errcode = 'check_violation';
   end if;
