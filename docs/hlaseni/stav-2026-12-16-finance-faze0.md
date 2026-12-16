@@ -1,0 +1,238 @@
+# Stav k 16. 12. 2026 — Finance Fáze 0: kroky 4–9 hotové, sloučené, zkontrolované a v nesloučeném PR
+
+Navazuje na `stav-2026-11-26-finance-faze0.md`. Kroky 0–3 (včetně dodatku 3d) jsou popsané v hlášeních
+z 23.–26. 11. Tohle hlášení pokrývá kroky 4–9, jejich sloučení, sloučení s `main`, kontrolu sloučeného celku
+a opravy po ní.
+
+## Nejdřív to podstatné
+
+- **Všechny kroky zadání (0–9) jsou hotové a sloučené do větve `finance-faze0`.** Větev je pushnutá a
+  otevřel jsem k ní PR do `main` [skoumalvladislav-tech/foodtab-rizeni#203](https://github.com/skoumalvladislav-tech/foodtab-rizeni/pull/203). **PR jsem nesloučil.** Poprvé v něm poběží CI proti opravdovému
+  PostgreSQL 16.
+- **Nic není nasazené.** `db push` neproběhl ani nasucho. Do ostré databáze jsem od 26. 11. nic
+  nezapsal, jen jsem z ní četl.
+- **Devět migrací Fáze 0 má nová razítka**, `20261210100000` až `20261210180000`. Jsou tedy za posledním
+  razítkem `main` (`20261208100000`) i za PR #202 (`20261209100000`). Kdyby do `main` před nasazením
+  přibyla migrace s razítkem od `20261210…` výš, musí se Finance přerazítkovat znovu. `main` se do 16. 12.
+  nezměnil.
+- **Nezávislá kontrola sloučeného celku našla tři skutečné chyby. Všechny jsou opravené (`b3f7a78`).**
+  Nejzávažnější: přihlášený člověk mohl faktuře zapsat vymyšlený stav (třeba „Schváleno") a přehledy by ji
+  počítaly jako schválený náklad, i když ji nikdo neschválil. Zaplatit ji nešlo. Podrobně v oddílu „Kontrola
+  sloučení".
+- **Kontrola kroku 4 nedošla k nule.** Krok 4 je právo schvalovat a připojení banky. Nezávislí kontroloři
+  prošli sedm kol, pak proběhlo závěrečné kolo a tři kola jsem dodělal sám. Každé kolo našlo méně a menší
+  věci. Na konci zůstaly dvě úzké věci kolem souběhu dvou spojení, které testovací databáze z principu
+  neověří (viz „Na co jsem narazil"). Další kola jsem už nepouštěl.
+- **Před `db push` je potřeba čtyři věci** (podrobně v „Co čeká na Šéfíka"):
+  1. zkouška 11 na kopii databáze;
+  2. čtecí dotaz k otázce 200;
+  3. rozhodnout otázku 148;
+  4. zelené CI na PR.
+- **Počítač se během práce opakovaně vypnul nebo usnul.** Vypnul se 1., 2., 3. a 8. 12., v noci na
+  14. 12. usnul a 16. 12. ráno se restartoval. Rozdělanou práci jsem pokaždé vrátil do čistého stavu a navázal,
+  nic se neztratilo.
+
+## Co je hotové
+
+| Krok | Co to umí | Commity | Čeká na `db push` |
+|---|---|---|---|
+| 4 — schvalování | Nové právo **„Schvalovat nákupy a platby"** a limit na člověka. Faktura zapsaná člověkem začíná „Ke schválení". Schválit ji smí majitel nebo schvalovatel do svého limitu; limit se měří na částce faktury. Spárovat platbu s fakturou a ručně uhradit smí jen schvalovatel; limit se měří na celé platbě. Přesun účtu mezi pobočkami a změny připojení banky smí jen majitel nebo schvalovatel bez limitu za celou firmu. Údaje od banky zapisuje jen server, bankovní účet v připojení vybírá jen ten, kdo připojení zahájil. Obrazovka Schválení, limit v Nastavení. | `2077d22` … `40d333f` (32 commitů) | ano, `20261210130000` |
+| 5 — kategorie nákladů | Vaše vlastní osnova kategorií po skupinách. Dodavatel dostane výchozí kategorii až po potvrzení člověkem, nová faktura dostane jen návrh. Rozpad Nákladů podle kategorie. | `ca53d20` … `e4a8e42` | ano, `20261210140000` |
+| 6 — registr dodavatelů | Dodavatel podle IČO. Stejný dodavatel pod různými názvy jde sloučit a sloučení vrátit. Sporná IČO (jedno IČO, víc názvů) řeší člověk. | `3ad9997` … `7c12ad2` | ano, `20261210150000` (předtím dotaz k otázce 200) |
+| 7 — duplicity faktur | Rozhodnutí „je / není duplicita" se zapíše s odkazem na originál, dřív se kvůli tomu přepisoval stav faktury předponou. Nová obrazovka Možné duplicity. Možné duplicity se nepočítají do hlavních součtů. | `ca9a3e8` … `f7f74d1` | ano, `20261210160000` |
+| 8 — přečíst znovu | Doklad jde přečíst AI znovu. Výsledek je jen návrh, který člověk potvrdí nebo zahodí. Povinné údaje hlídá kód ve třech liniích. Skutečné volání AI jsem nezkoušel (klíč neplatí). | `5f59c95` … `1dcc31a` | ano, `20261210170000` |
+| 9 — úklid starých faktur | Suchý běh ukáže, které staré faktury jsou podle banky jistě zaplacené. Hromadné označení po dávkách nejvýš 200 spouští **jen majitel** (otázka 264). | `eb596b3` … `e1fccaf` (15 commitů) | ano, `20261210180000` |
+| Sloučení | Krok 4: `1c7fc5a`, `3e0fc0c`. Kroky 5–8: `cda2616` (místa označená „PO KROKU 4" přepnuta na nové právo schvalovat). Krok 9: `9aa812f` (zůstal jen majiteli). Sloučení s `main` 24998f8 a nová razítka: `7d796f7`. | — | — |
+| Doladění po sloučení | Scénář `krok115` přestal zapisovat schválenou fakturu napřímo, schvaluje ji majitelka (`95ec89d`). Postup zkoušky 11 (oddíl 4) jmenuje nové sloupce kroků 5–7 (`af342f9`). | `95ec89d`, `af342f9` | — |
+| Opravy po kontrole sloučení | Ruční stavy faktur, schválení duplicity, „Není duplicita" u nestandardní předpony, chybějící případy v kontrolách (oddíl „Kontrola sloučení"). | `b3f7a78` | mění migrace `20261210130000` a `20261210160000` |
+| Otázky | 161–266, 283 a 284 zapsané v `otazky.md` (podrobně níže). | `7daa838` | — |
+
+### Nová razítka migrací
+
+| Dřív | Teď | Migrace |
+|---|---|---|
+| 20261119100000 | 20261210100000 | `banka_neutralni_vrstva` (krok 1) |
+| 20261120100000 | 20261210110000 | `parovani_pravidla` (krok 2) |
+| 20261121100000 | 20261210120000 | `pobocky_ucty` (krok 3) |
+| 20261122100000 | 20261210130000 | `pravo_schvalovat_platby` (krok 4) |
+| 20261123100000 | 20261210140000 | `nakladove_kategorie` (krok 5) |
+| 20261124100000 | 20261210150000 | `registr_dodavatelu` (krok 6) |
+| 20261125100000 | 20261210160000 | `duplicity_rozhodnuti` (krok 7) |
+| 20261126100000 | 20261210170000 | `precteni_znovu` (krok 8) |
+| 20261127100000 | 20261210180000 | `uklid_faktur_suchy_beh` (krok 9) |
+
+Na pořadí mezi nimi záleží a zůstalo stejné: krok 4 předefinuje funkce z kroku 2 a kroky 7 a 8 tutéž funkci
+duplicit. Žádný databázový objekt nedefinuje zároveň `main` a Finance. Ověřil jsem to porovnáním všech
+`create` a `drop` 3. 12. a znovu před sloučením 8. 12.
+
+**Pořadí s Docházkou.** PR #202 nese `20261209100000`, rozpracovaná záloha z odpracovaných dnů
+`20261211100000`. Nasazovat se musí v pořadí razítek: #202 → Fáze 0 → záloha z odpracovaných dnů. Co přijde
+mimo pořadí, `db push` odmítne a musí se přerazítkovat (zkouška 11, oddíl 2).
+
+## Kontrola sloučení
+
+Nezávislá kontrola sloučeného celku hledala ze čtyř úhlů:
+- krok 4 proti všem zápisům faktur;
+- konflikty a seznamy;
+- nová razítka;
+- nové kontroly.
+
+Našla 9 věcí. Každou zvlášť ověřoval protivník: **5 potvrdil, 4 vyvrátil.** Opravy pak prošla druhá kontrola
+(2 úhly, 7 nálezů; 3 potvrzené mezery v kontrolách, 4 možné). Co z toho vzešlo:
+
+- **Vymyšlený stav faktury (střední).** Krok 4 zakázal ručně zapsat schválené stavy, jenže jen čtyři
+  vyjmenované. Přehledy z kroků 5–7 počítají jako schválený každý stav, který nevyřazují jménem.
+  „Neuhrazeno " s mezerou nebo „Schváleno" tak prošly jako schválený náklad. **Oprava:** přihlášený nově
+  zapíše jen „Ke schválení", „Odmítnuto" a „Upomínka…". „Nutnou ruční kontrolu" smí jen přepsat na jinou.
+  Platí pro každého, i pro majitele (otázka 283). Stejnou díru měla volba „Není duplicita" u staré předpony
+  s takovým textem uvnitř. Ta teď vrací fakturu do „Ke schválení".
+- **Schválení obešlo rozhodnutí o duplicitě (nízká).** Funkce schválení přepsala i fakturu se starou
+  předponou „Duplicitní…" a předpona zmizela bez rozhodnutí „Není duplicita" s důvodem. **Oprava:** schválení
+  (možnou) duplicitu ani archivovanou fakturu nepustí.
+- **Kontroly, které neuměly spadnout (nízká až střední).** Kontrola „limit se měří na částce faktury" zkoušela
+  jen fakturu nad limitem, takže by prošla i nad kódem, který částku vůbec nepředá. Přibyl případ pod limitem.
+  Druhá kontrola oprav našla další tři takové mezery a ty jsou doplněné: odchod z „Nutné ruční kontroly",
+  pravidlo i pro schvalovatele s limitem a obnova potvrzené duplicity.
+- **Otázky 161–266 v souboru chyběly** (kód na ně odkazoval). Jsou doplněné.
+- **Vyvrácené:**
+  - Výjimka pro obnovu duplicity z archivu. Navrhl ji kontrolor, já ji napsal a ověřovatel ukázal, že by
+    otevřela obejití schválení: obnova a „Přece jen není duplicita" by bez práva vrátily schválenou fakturu
+    k placení. Vrátil jsem ji a nová kontrola teď hlídá opak.
+  - Silnější podoba schválení duplicity. Řádek, který popisovala, žádný kód nevyrábí.
+  - Shoda razítek se zálohami. Rozpracovaná záloha má `20261211100000`, Finance ho nesdílí.
+  - „Holé" volání ve scénáři `krok115`. Chyba by v CI spadla stejně nahlas.
+- **Necháno, s otázkou:**
+  - Staré řádky s nestandardním stavem zůstávají, jak jsou. Najde je nový čtecí dotaz 3.9 ve zkoušce 11.
+  - Schválit jde i upomínka (otázka 284).
+
+## Čísla — a z čeho jsou
+
+Na commitu oprav `b3f7a78` (16. 12.):
+
+- **Celý řetěz scénářů v PGlite: 6 303 kontrol prošlo**, spadl jen `krok101`. Proti sloučené větvi před opravami
+  (6 294) je to přesně 9 nových kontrol: 7 v `krok114` (190 → 197) a 2 v `krok117` (132 → 134). Scénáře
+  Fáze 0: `krok111` 151, `krok112` 196, `krok113` 103, `krok114` 197, `krok115` 211, `krok116` 186,
+  `krok117` 134, `krok118` 116, `krok119` 74. Navíc `krok99` (banka z dřívějška) 154.
+- Node testy: celý seznam, který pouští CI (`TESTY` a `TESTY_SERVER` z `aplikace.yml`), **135 ze 135 prošlo**,
+  12 797 řádků OK, žádná chyba. První běh 16. 12. zabilo vypnutí počítače, výsledek je z druhého běhu.
+- Typová kontrola (`tsc --noEmit`) bez chyb.
+
+Na sloučené větvi před opravami (`af342f9`, 13. 12.): celý řetěz **6 294 kontrol**, spadl jen `krok101`.
+Node testy 135 ze 135 (12 797 řádků OK). `tsc` bez chyb.
+
+- `krok101` padá vždycky. Je to známá vada testovacího nástroje (neumí `\set` v uvozovkách), s Financemi
+  nesouvisí. `krok64` (Směny), který na větvích kroků padal kvůli kalendáři, po sloučení s `main` prochází.
+- **PGlite neověří RLS ani sloupcové granty a běží jako superuživatel.** Že pobočka nevidí cizí řádky a že
+  přihlášený nezapíše, co nemá, rozhodne až workflow Databáze na PR proti PostgreSQL 16. Co udělá skutečný
+  souběh dvou spojení, neověří ani to.
+
+### Schválná rozbití
+
+- **Krok 4:** 28 rozbití nad zámky a připojením banky, 27 shodilo kontrolu, na kterou mířilo. To poslední
+  (NOWF) v PGlite projít musí, protože PGlite má jen jedno spojení. Dřív jsem rozbil 10 jiných míst. Nejdřív
+  je kontroly chytily 9 z 10; mezeru jsem zavřel kontrolou dobropisu nad limitem (`da43334`), pak 10 z 10.
+- **Krok 9:** 8 vlastních rozbití. Jedno (menší potvrzený počet) nejdřív prošlo. Doplnil jsem kontrolu
+  (`e1fccaf`) a pak spadlo jménem i ono.
+- **Kroky 5–8:** rozbití dělali agenti při každém kole kontroly. Například u kroku 6 to bylo 55
+  databázových a 40 node rozbití a všechna spadla na své kontrole. **Vlastní rozbití kroků 5–8 jsem
+  nedokončil** (viz „Na co jsem narazil").
+- **Kontroly ze sloučení:** 8 rozbití, **všech 8 shodilo kontrolu, na kterou mířilo**, a čistý běh prošel
+  bez pádu. Například:
+  - duplicitu schválí jen majitel → spadla „schvalovatel bez limitu, který není majitel";
+  - kontrola práva pryč → spadly „správce bez práva schvalovat" a „limit 100 Kč, faktura za 300 Kč";
+  - částka v korunách místo haléřů → spadla „limit 100 Kč, faktura za 300 Kč";
+  - suchý běh a hromadné označení i pro schvalovatele → spadly kontroly „jen majitel" v kroku 9.
+- **Opravy po kontrole sloučení:** 15 rozbití, **všech 15 shodilo kontrolu, na kterou mířilo**, a čistý běh
+  prošel bez pádu (370 kontrol). Každou vlastnost jsem rozbil aspoň dvěma způsoby. Například:
+  - seznam ručních stavů pryč (zvlášť u nové faktury a u změny stavu);
+  - „Nutná ruční kontrola" odkudkoli, a naopak z ní kamkoli;
+  - pravidlo jen pro toho, kdo nemá právo schvalovat → spadla kontrola schvalovatele s limitem;
+  - schválení bez kontroly duplicity, jen s příznakem (bez předpony) a bez kontroly archivu;
+  - výjimka pro obnovu duplicity: podle příznaku, ve funkci i podle rozhodnutí „je";
+  - „Není duplicita" vrátí nestandardní text beze změny, nebo jen tomu, kdo smí schvalovat;
+  - částka se do limitu u „Není duplicita" nepředá vůbec.
+
+## Co čeká na Šéfíka
+
+- **Před `db push`:**
+  1. **Zkouška 11 na kopii databáze.** Postup je v `docs/hlaseni/finance-faze0-zkouska-11.md`. Na kopii se
+     nasadí všech 9 migrací, porovná se otisk dat před a po a změří se suchý běh úklidu. Nově je tam i dotaz
+     3.9 na nestandardní stavy faktur. Na ostrých datech se to pouštět nemá.
+  2. **Otázka 200:** krok 6 zavádí jedinečné IČO dodavatele v Kontaktech. Pokud dnes dva kontakty mají
+     stejné IČO, migrace spadne. Čtecí dotaz je v hlavičce migrace `20261210150000`.
+  3. **Otázka 148:** vymyšlený výpis by mohl „zaplatit" fakturu.
+  4. **Zelené CI na PR** (workflow Databáze proti PostgreSQL 16).
+- **Krok 8 potřebuje platný klíč AI.** Bez něj nejde pustit ani vzorek 20 dokladů, který měří kvalitu a cenu
+  čtení. Klíč neplatí od 23. 11. Vzorek spouští majitel tlačítkem a stojí peníze.
+- **542 faktur ve frontě nemá soubor ve Foodtabu**, jen v OneDrive. Krok 8 je proto zatím nemá z čeho
+  přečíst (otázky 101 a 256).
+- Rozhodnout, jestli stačí, co v kroku 4 zůstalo otevřené (viz níže), nebo jestli před nasazením chcete ještě
+  jedno kolo kontroly proti opravdovému PostgreSQL.
+
+## Otázky
+
+Do `otazky.md` přibyly otázky **161–266, 283 a 284**:
+
+- 161–179: krok 4;
+- 180–189: krok 5;
+- 200–211: krok 6;
+- 220–259: kroky 7 a 8;
+- 260–266: krok 9;
+- 283: které stavy faktury smí člověk zapsat ručně;
+- 284: smí se upomínka schválit jako faktura.
+
+Otázka 264 je po sloučení přepsaná: suchý běh i hromadné označení nechávám jen majiteli, i když krok 4 přinesl
+právo schvalovat. Právo schvalovat se totiž měří na jedné částce, ne na dávce 200 faktur.
+
+## Na co jsem narazil a nešlo to
+
+- **Kontrola kroku 4 nekonvergovala.**
+  - Sedm kol široké kontroly našlo pokaždé kolem dvanácti věcí. Závažnost klesala, na konci šlo hlavně
+    o kontroly, které nad správným kódem měřily špatně, ne o chyby v kódu.
+  - Závěrečné kolo uzavřelo 10 z 12 nálezů. Zbylé dva jsem dodělal sám ve třech kolech (`46764bf`, `e0f0125`,
+    `0d565d2`): zámek při zápisu pohybů z banky a výběr účtu jen vlastním souhlasem. Ověřil jsem je mřížkou
+    všech kombinací: 72 + 12 a 420 + 126 případů.
+  - **Otevřené zůstalo:** když jedno spojení nedostane zámek hned a zkusí číst stav bez něj (NOWF), a čtení
+    stavu bez zámku těsně před zápisem. Obojí nastane jen ve chvíli, kdy dvě spojení sahají na totéž připojení
+    banky zároveň. PGlite má jedno spojení, takže to neumí ani zkusit. Otázka 179.
+- **Moje vlastní oprava byla chybná.** Kontrolor sloučení navrhl povolit obnovu duplicity z archivu bez práva
+  schvalovat. Napsal jsem to dřív, než ověřovatel rozhodl, a ten ukázal obejití schválení. Opravu jsem vrátil
+  a z jejího opaku je kontrola. Do budoucna: opravu psát až po verdiktu ověřovatele.
+- **Vlastní rozbití kroků 5–8 jsem nedokončil.** Běh se 8. 12. přerušil vypnutím počítače a znovu jsem ho
+  nepustil, protože na stroji zbývalo pod 0,5 GB paměti. Kroky 5–8 mají jen rozbití agentů z kol kontroly.
+- **Vypnutí a uspání počítače.** Viz „Nejdřív to podstatné". Podle záznamu Windows šlo o řádné vypnutí
+  napájení (baterie), ne o pád. Pokaždé umřely i běhy na pozadí.
+- **Málo paměti (8 GB, volných často pod 0,5 GB).** Proto jsem nespouštěl dev server ani build a **žádnou
+  novou obrazovku Fáze 0 jsem neviděl vykreslenou.** Před nasazením je potřeba snímek obrazovky na desktopu
+  i telefonu:
+  - Schválení a limit v Nastavení;
+  - Kategorie a Náklady podle kategorie;
+  - Dodavatelé;
+  - Možné duplicity;
+  - Přečíst znovu;
+  - Úklid starých faktur;
+  - obrazovky dodatku 3d z 26. 11.
+- **Krok 8: vzorek 20 dokladů neproběhl.** Skutečná kvalita čtení a cena nejsou změřené. Testy běží
+  s falešným voláním AI.
+- **Úklid starých faktur je dnes prázdný.** V ostré databázi je 0 pohybů z banky, takže suchý běh nemá
+  s čím párovat.
+- Dílčí nedodělky kroků (každý má otázku):
+  - faktura nejde rozdělit do víc kategorií (182);
+  - DUZP u uložené faktury nejde doplnit (188);
+  - IČO vaší firmy omylem zapsané u dodavatele nejde v aplikaci opravit (209);
+  - „✕ Není to faktura" ve frontě Ke schválení doklad dál maže (225);
+  - u nového přečtení chybí „Potvrdit s opravou" (258).
+- Staré faktury s předponou „Duplicitní…" ve stavu zůstávají, jak jsou. Převod je napsaný jen jako suchý běh
+  a pustit jde až po nasazení (otázka 222).
+
+## Kde jsem skončil a co zbývá
+
+1. PR [skoumalvladislav-tech/foodtab-rizeni#203](https://github.com/skoumalvladislav-tech/foodtab-rizeni/pull/203) je otevřený, nesloučený. Čeká na CI a na vaše rozhodnutí.
+2. Před nasazením: čtyři body z „Co čeká na Šéfíka". Pak `db push` podle skillu `nasazeni`: ověřit napojený
+   projekt, `migration list` a pořadí razítek.
+3. Po nasazení: snímky obrazovek, suchý běh úklidu, a až bude platný klíč AI, vzorek 20 dokladů.
+
+## Nenasazoval jsem
+
+Žádný `db push` (ani nasucho), žádné sloučení do `main`, žádný zásah do Vercelu. Do ostré databáze jsem od
+26. 11. nic nezapsal. Všech devět migrací Fáze 0 (`20261210100000` … `20261210180000`) čeká.
