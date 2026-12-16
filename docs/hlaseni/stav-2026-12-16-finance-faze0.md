@@ -7,8 +7,9 @@ a opravy po ní.
 ## Nejdřív to podstatné
 
 - **Všechny kroky zadání (0–9) jsou hotové a sloučené do větve `finance-faze0`.** Větev je pushnutá a
-  otevřel jsem k ní PR do `main` [skoumalvladislav-tech/foodtab-rizeni#203](https://github.com/skoumalvladislav-tech/foodtab-rizeni/pull/203). **PR jsem nesloučil.** Poprvé v něm poběží CI proti opravdovému
-  PostgreSQL 16.
+  otevřel jsem k ní PR do `main` [skoumalvladislav-tech/foodtab-rizeni#203](https://github.com/skoumalvladislav-tech/foodtab-rizeni/pull/203). **PR jsem nesloučil.** **CI na něm prošlo
+  celé (5 z 5)**, včetně workflow Databáze proti opravdovému PostgreSQL 16: všechny scénáře od `krok99` do
+  `krok119` doběhly, tedy i kontroly RLS a sloupcových grantů, které PGlite neumí.
 - **Nic není nasazené.** `db push` neproběhl ani nasucho. Do ostré databáze jsem od 26. 11. nic
   nezapsal, jen jsem z ní četl.
 - **Devět migrací Fáze 0 má nová razítka**, `20261210100000` až `20261210180000`. Jsou tedy za posledním
@@ -23,11 +24,12 @@ a opravy po ní.
   prošli sedm kol, pak proběhlo závěrečné kolo a tři kola jsem dodělal sám. Každé kolo našlo méně a menší
   věci. Na konci zůstaly dvě úzké věci kolem souběhu dvou spojení, které testovací databáze z principu
   neověří (viz „Na co jsem narazil"). Další kola jsem už nepouštěl.
-- **Před `db push` je potřeba čtyři věci** (podrobně v „Co čeká na Šéfíka"):
+- **Před `db push` jsou potřeba tři věci** (podrobně v „Co čeká na Šéfíka"):
   1. zkouška 11 na kopii databáze;
   2. čtecí dotaz k otázce 200;
-  3. rozhodnout otázku 148;
-  4. zelené CI na PR.
+  3. rozhodnout otázku 148.
+
+  Čtvrtá, zelené CI na PR, je splněná (16. 12.).
 - **Počítač se během práce opakovaně vypnul nebo usnul.** Vypnul se 1., 2., 3. a 8. 12., v noci na
   14. 12. usnul a 16. 12. ráno se restartoval. Rozdělanou práci jsem pokaždé vrátil do čistého stavu a navázal,
   nic se neztratilo.
@@ -122,9 +124,11 @@ Node testy 135 ze 135 (12 797 řádků OK). `tsc` bez chyb.
 
 - `krok101` padá vždycky. Je to známá vada testovacího nástroje (neumí `\set` v uvozovkách), s Financemi
   nesouvisí. `krok64` (Směny), který na větvích kroků padal kvůli kalendáři, po sloučení s `main` prochází.
-- **PGlite neověří RLS ani sloupcové granty a běží jako superuživatel.** Že pobočka nevidí cizí řádky a že
-  přihlášený nezapíše, co nemá, rozhodne až workflow Databáze na PR proti PostgreSQL 16. Co udělá skutečný
-  souběh dvou spojení, neověří ani to.
+- **PGlite neověří RLS ani sloupcové granty a běží jako superuživatel.** Proto rozhoduje workflow Databáze na
+  PR proti PostgreSQL 16. **Na `6cb4363` prošel celý:** hlášky „KROK … HOTOV" od `krok99` po `krok119` jsou
+  všechny, „Všechny scénáře doběhly". V psql prošel i `krok101`, který v PGlite padá. Co udělá skutečný souběh
+  dvou spojení, neověří ani CI. Stejně tak výchozí granty Supabase: CI je nemá, takže `revoke` na nových
+  tabulkách se ukáže až na Supabase.
 
 ### Schválná rozbití
 
@@ -161,7 +165,7 @@ Node testy 135 ze 135 (12 797 řádků OK). `tsc` bez chyb.
   2. **Otázka 200:** krok 6 zavádí jedinečné IČO dodavatele v Kontaktech. Pokud dnes dva kontakty mají
      stejné IČO, migrace spadne. Čtecí dotaz je v hlavičce migrace `20261210150000`.
   3. **Otázka 148:** vymyšlený výpis by mohl „zaplatit" fakturu.
-  4. **Zelené CI na PR** (workflow Databáze proti PostgreSQL 16).
+  4. ~~Zelené CI na PR~~: splněno 16. 12., na `6cb4363` prošlo všech 5 kontrol včetně workflow Databáze.
 - **Krok 8 potřebuje platný klíč AI.** Bez něj nejde pustit ani vzorek 20 dokladů, který měří kvalitu a cenu
   čtení. Klíč neplatí od 23. 11. Vzorek spouští majitel tlačítkem a stojí peníze.
 - **542 faktur ve frontě nemá soubor ve Foodtabu**, jen v OneDrive. Krok 8 je proto zatím nemá z čeho
@@ -227,8 +231,8 @@ právo schvalovat. Právo schvalovat se totiž měří na jedné částce, ne na
 
 ## Kde jsem skončil a co zbývá
 
-1. PR [skoumalvladislav-tech/foodtab-rizeni#203](https://github.com/skoumalvladislav-tech/foodtab-rizeni/pull/203) je otevřený, nesloučený. Čeká na CI a na vaše rozhodnutí.
-2. Před nasazením: čtyři body z „Co čeká na Šéfíka". Pak `db push` podle skillu `nasazeni`: ověřit napojený
+1. PR [skoumalvladislav-tech/foodtab-rizeni#203](https://github.com/skoumalvladislav-tech/foodtab-rizeni/pull/203) je otevřený, nesloučený. CI prošlo, čeká na vaše rozhodnutí.
+2. Před nasazením: tři zbývající body z „Co čeká na Šéfíka". Pak `db push` podle skillu `nasazeni`: ověřit napojený
    projekt, `migration list` a pořadí razítek.
 3. Po nasazení: snímky obrazovek, suchý běh úklidu, a až bude platný klíč AI, vzorek 20 dokladů.
 
