@@ -281,6 +281,10 @@ as $$
   ) ja
   cross join lateral app.prevod_zaloh(e.id, m.od) p
   where e.tenant_id = p_tenant
+    -- Jen úspora: smazanému převod nespočítá už app.worked_minutes
+    -- (docházka smazaného = 0 → převod 0 → řádek níž vypadne). Kontrola
+    -- nad touhle podmínkou by proto nešla shodit; nedrží správnost, jen
+    -- nepočítá převod lidem, kteří v seznamu stejně nebudou.
     and e.deleted_at is null
     and (p_employee is null or e.id = p_employee)
     and (p_branch is null or e.branch_id = p_branch)
