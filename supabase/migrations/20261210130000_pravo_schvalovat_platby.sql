@@ -1117,7 +1117,7 @@ begin
   -- definer funkce by spoušť faktury_duplicita_hlida (security invoker)
   -- odstranění předpony nezastavila. Archivovaná faktura se taky
   -- neschvaluje: nejdřív Obnovit.
-  if coalesce(v_f.duplicita, false) or coalesce(v_f.stav, '') ilike 'Duplicitní%' then
+  if coalesce(v_f.duplicita, false) or coalesce(v_f.stav, '') ilike 'Duplicitní%' or coalesce(v_f.stav, '') ilike 'Duplicitni%' then
     raise exception 'Faktura je možná duplicita — schválit ji nejde. Rozhodněte o ní v Možných duplicitách (a když duplicita není, zvolte „Není duplicita").'
       using errcode = 'check_violation';
   end if;

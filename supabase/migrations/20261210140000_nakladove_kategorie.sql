@@ -476,6 +476,7 @@ as $$
            when coalesce(p_archivovano, false)
              or coalesce(p_duplicita, false)
              or coalesce(p_stav, '') ilike 'Duplicitní%'
+             or coalesce(p_stav, '') ilike 'Duplicitni%'
              or coalesce(p_stav, '') in ('Ke schválení', 'Odmítnuto') then null
            when coalesce(p_stav, '') ilike 'Upomínka%' then 'upominka'
            when coalesce(p_ke_kontrole, false) or coalesce(p_stav, '') ilike 'Nutná ruční kontrola%' then 'ke_kontrole'

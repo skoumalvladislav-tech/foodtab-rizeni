@@ -102,6 +102,14 @@ export const STAV_ODMITNUTO = 'Odmítnuto'
  * ------------------------------------------------------------------ */
 
 export const PREDPONA_DUPLICITY = 'Duplicitní'
+/**
+ * Stará databáze Faktur (n8n) psala tutéž předponu i BEZ diakritiky:
+ * „Duplicitni - zkontrolovat (…)" (215 živých řádků, dotaz 3.9 zkoušky 11,
+ * 16. 12.). Obě podoby jsou JEDNA předpona — jePredponaDuplicity; SQL
+ * totéž (`ilike 'Duplicitní%' or ilike 'Duplicitni%'`, app.faktura_duplicita).
+ * ROZHODNOUT (otázka 285): data se nepřevádějí, kód čte obě podoby.
+ */
+export const PREDPONA_DUPLICITY_BEZ_DIAKRITIKY = 'Duplicitni'
 export const PREDPONA_UPOMINKY = 'Upomínka'
 
 export type RozhodnutiDuplicity = 'mozna' | 'je' | 'neni'
@@ -128,6 +136,11 @@ function zacina(stav: string | null | undefined, predpona: string): boolean {
   return (stav ?? '').toLocaleLowerCase('cs').startsWith(predpona.toLocaleLowerCase('cs'))
 }
 
+/** Stará předpona duplicity v obou podobách (s diakritikou i bez). */
+export function jePredponaDuplicity(stav: string | null | undefined): boolean {
+  return zacina(stav, PREDPONA_DUPLICITY) || zacina(stav, PREDPONA_DUPLICITY_BEZ_DIAKRITIKY)
+}
+
 /** btrim() z SQL — jen mezery (ne tabulátory a konce řádků jako String.trim). */
 function orezatMezery(s: string): string {
   return s.replace(/^ +| +$/g, '')
@@ -136,11 +149,11 @@ function orezatMezery(s: string): string {
 export function stavDuplicity(f: FakturaDuplicity): Duplicita | null {
   if (f.duplicita_rozhodnuti === 'neni') return null
   if (f.duplicita_rozhodnuti === 'je') return 'je'
-  if (f.duplicita_rozhodnuti === 'mozna' || f.is_duplicate === true || zacina(f.status, PREDPONA_DUPLICITY)) return 'mozna'
+  if (f.duplicita_rozhodnuti === 'mozna' || f.is_duplicate === true || jePredponaDuplicity(f.status)) return 'mozna'
   return null
 }
 
-const VZOR_PREDPONY = /^Duplicitní - zkontrolovat \(([\s\S]*)\)$/
+const VZOR_PREDPONY = /^Duplicitn[ií] - zkontrolovat \(([\s\S]*)\)$/
 
 /**
  * Stav bez staré předpony „Duplicitní - zkontrolovat (…)" (i vnořené).
@@ -151,7 +164,7 @@ const VZOR_PREDPONY = /^Duplicitní - zkontrolovat \(([\s\S]*)\)$/
 export function vnitrniStav(stav: string | null | undefined): string | null {
   let v = orezatMezery(stav ?? '')
   let n = 0
-  while (zacina(v, PREDPONA_DUPLICITY)) {
+  while (jePredponaDuplicity(v)) {
     const m = n >= 5 ? null : VZOR_PREDPONY.exec(v)
     if (!m) return null
     v = orezatMezery(m[1])
@@ -179,7 +192,7 @@ export function slozkaOtevrenych(f: FakturaOtevrena): SlozkaOtevrenych | null {
   if (f.is_archived === true) return null
   const dup = stavDuplicity(f)
   if (dup === 'je') return null
-  const stav = dup === 'mozna' && zacina(f.status, PREDPONA_DUPLICITY) ? vnitrniStav(f.status) : (f.status ?? '')
+  const stav = dup === 'mozna' && jePredponaDuplicity(f.status) ? vnitrniStav(f.status) : (f.status ?? '')
   if (stav !== null && STAVY_MIMO_OTEVRENE.includes(stav)) return null
   if (dup === 'mozna') return 'mozna_duplicita'
   if (zacina(stav, PREDPONA_UPOMINKY)) return 'upominka'
@@ -242,6 +255,7 @@ export function rozpadOtevrenych<T extends FakturaOtevrena & Pick<Faktura, 'cast
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function bezDuplicit(dotaz: any): any {
   return dotaz.eq('duplicita', false).not('stav', 'ilike', `${PREDPONA_DUPLICITY}%`)
+    .not('stav', 'ilike', `${PREDPONA_DUPLICITY_BEZ_DIAKRITIKY}%`)
 }
 
 /** Totéž co jeNezaplacena — jen otevřené k úhradě (bez archivu, duplicit, upomínek, zaplacených, neschválených, odmítnutých). */
@@ -259,7 +273,8 @@ export function doFrontyKeSchvaleni(dotaz: any): any {
 }
 
 /** `.or(...)` pro seznam „Duplicitní": možné i potvrzené duplicity (příznak nebo stará předpona). */
-export const FILTR_DUPLICITY = `duplicita.is.true,stav.ilike."${PREDPONA_DUPLICITY}%"`
+export const FILTR_DUPLICITY =
+  `duplicita.is.true,stav.ilike."${PREDPONA_DUPLICITY}%",stav.ilike."${PREDPONA_DUPLICITY_BEZ_DIAKRITIKY}%"`
 
 /**
  * Pro `.or()`: dokumenty „Ke schválení", které místo fronty čekají
@@ -267,7 +282,8 @@ export const FILTR_DUPLICITY = `duplicita.is.true,stav.ilike."${PREDPONA_DUPLICI
  * stavu Ke schválení (počet pod frontou Ke schválení).
  */
 export const FILTR_KE_SCHVALENI_V_DUPLICITACH =
-  `and(stav.eq."${STAV_KE_SCHVALENI}",duplicita.is.true),stav.ilike."${PREDPONA_DUPLICITY} - zkontrolovat (${STAV_KE_SCHVALENI})"`
+  `and(stav.eq."${STAV_KE_SCHVALENI}",duplicita.is.true),stav.ilike."${PREDPONA_DUPLICITY} - zkontrolovat (${STAV_KE_SCHVALENI})",` +
+  `stav.ilike."${PREDPONA_DUPLICITY_BEZ_DIAKRITIKY} - zkontrolovat (${STAV_KE_SCHVALENI})"`
 
 /**
  * „Nutná ruční kontrola (…)" je PŘEDPONA stavu, kterou píše n8n i nový

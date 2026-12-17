@@ -323,6 +323,9 @@ insert into k117_duplicita (rozhodnuti, duplicita, stav, ocekavano) values
   (null, true, 'Duplicitní - zkontrolovat (Uhrazeno)', 'mozna'),
   (null, false, 'duplicitní - zkontrolovat (Neuhrazeno)', 'mozna'),
   (null, false, 'Duplicitní', 'mozna'),
+  (null, false, 'Duplicitni - zkontrolovat (Ke kontrole úhrady)', 'mozna'),
+  (null, true, 'Duplicitni - zkontrolovat (Ke schválení)', 'mozna'),
+  (null, false, 'duplicitni - zkontrolovat (Neuhrazeno)', 'mozna'),
   ('mozna', true, 'Ke schválení', 'mozna'),
   ('je', true, 'Duplicitní - zkontrolovat (Uhrazeno)', 'je'),
   ('je', true, 'Ke kontrole úhrady', 'je'),
@@ -341,6 +344,9 @@ insert into k117_vnitrni (stav, ocekavano) values
 -- PRIKLADY_VNITRNIHO_STAVU_ZACATEK
   ('Ke kontrole úhrady', 'Ke kontrole úhrady'),
   ('Duplicitní - zkontrolovat (Ke kontrole úhrady)', 'Ke kontrole úhrady'),
+  ('Duplicitni - zkontrolovat (Ke kontrole úhrady)', 'Ke kontrole úhrady'),
+  ('Duplicitni - zkontrolovat (Duplicitní - zkontrolovat (Uhrazeno))', 'Uhrazeno'),
+  ('Duplicitni - zkontrolovat (Upomínka - zkontrolovat)', 'Upomínka - zkontrolovat'),
   ('Duplicitní - zkontrolovat (Nutná ruční kontrola (chybí VS))', 'Nutná ruční kontrola (chybí VS)'),
   ('Duplicitní - zkontrolovat (Duplicitní - zkontrolovat (Uhrazeno))', 'Uhrazeno'),
   ('  Duplicitní - zkontrolovat ( Neuhrazeno )  ', 'Neuhrazeno'),
@@ -350,6 +356,8 @@ insert into k117_vnitrni (stav, ocekavano) values
   ('Duplicitní - zkontrolovat (Ke schválení', null),
   ('Duplicitní - zkontrolovat Ke schválení)', null),
   ('duplicitní - zkontrolovat (Uhrazeno)', null),
+  ('duplicitni - zkontrolovat (Uhrazeno)', null),
+  ('Duplicitni', null),
   ('', null),
   (null, null)
 -- PRIKLADY_VNITRNIHO_STAVU_KONEC
@@ -376,6 +384,12 @@ select pg_temp.check('app.faktura_vnitrni_stav dává u každého příkladu oč
                    from k117_vnitrni
                   where app.faktura_vnitrni_stav(stav) is distinct from ocekavano), 'žádné'),
   not exists (select 1 from k117_vnitrni where app.faktura_vnitrni_stav(stav) is distinct from ocekavano));
+-- Krok 5 (náklady) a krok 4 (schválení) berou předponu bez diakritiky
+-- stejně jako s ní (dotaz 3.9 zkoušky 11, 16. 12.).
+select pg_temp.check('náklady (krok 5): předpona „Duplicitni…" bez příznaku je mimo náklady jako „Duplicitní…", bez předpony náklad',
+  app.naklady_oddil(false, false, 'Duplicitni - zkontrolovat (Ke kontrole úhrady)', false, date '2026-11-02') is null
+  and app.naklady_oddil(false, false, 'Duplicitní - zkontrolovat (Ke kontrole úhrady)', false, date '2026-11-02') is null
+  and app.naklady_oddil(false, false, 'Ke kontrole úhrady', false, date '2026-11-02') = 'naklad');
 select pg_temp.check('číslo faktury pro porovnání: bez mezer, malými; prázdné a jen mezery = NULL',
   app.faktura_cislo_klic(' FV 2026/117 ') = 'fv2026/117'
   and app.faktura_cislo_klic('') is null and app.faktura_cislo_klic('   ') is null and app.faktura_cislo_klic(null) is null);
@@ -641,7 +655,19 @@ select pg_temp.faktura(:'firma', 'K117 Divný stav', null, 'D-1', 30000, null,
   'Duplicitní - zkontrolovat (Schváleno)') as p13 \gset
 select pg_temp.faktura(:'firma', 'K117 Divný stav', null, 'D-2', 30000, null,
   'Duplicitní - zkontrolovat (neuhrazeno)') as p14 \gset
+-- Předpona BEZ diakritiky, jak ji psala stará databáze Faktur (215 živých
+-- řádků s příznakem, dotaz 3.9 zkoušky 11, 16. 12.): tatáž předpona.
+select pg_temp.faktura(:'firma', 'K117 Bez diakritiky', null, 'BD-1', 30000, null,
+  'Duplicitni - zkontrolovat (Ke kontrole úhrady)') as p15 \gset
+select pg_temp.faktura(:'firma', 'K117 Bez diakritiky', null, 'BD-2', 30000, null,
+  'Duplicitni - zkontrolovat (Ke kontrole úhrady)') as p16 \gset
+select pg_temp.faktura(:'firma', 'K117 Bez diakritiky', null, 'BD-3', 30000, null,
+  'Duplicitni - zkontrolovat (Upomínka - zkontrolovat)') as p17 \gset
+select pg_temp.faktura(:'firma', 'K117 Bez diakritiky', null, 'BD-4', 30000, null,
+  'Duplicitni - zkontrolovat (Ke schválení)') as p18 \gset
 reset role;
+-- Živé řádky „Duplicitni…" mají i příznak; p17 jen předponu (oba tvary).
+update public.faktury set duplicita = true where id in (:'p15', :'p16', :'p18');
 
 select count(*) as pocet_a_pred from public.faktury where tenant_id = :'firma' \gset
 
@@ -758,9 +784,12 @@ select pg_temp.rozhodni(:'firma', :'p7', 'neni', 'Jiná zakázka, ověřeno u do
 select pg_temp.rozhodni(:'firma', :'p8', 'neni', 'Jiná zakázka, ověřeno u dodavatele') as r_p8 \gset
 select pg_temp.rozhodni(:'firma', :'p13', 'neni', 'Jiná zakázka, ověřeno u dodavatele') as r_p13 \gset
 select pg_temp.rozhodni(:'firma', :'p14', 'neni', 'Jiná zakázka, ověřeno u dodavatele') as r_p14 \gset
+select pg_temp.rozhodni(:'firma', :'p15', 'neni', 'Jiná zakázka, ověřeno u dodavatele') as r_p15 \gset
+select pg_temp.rozhodni(:'firma', :'p17', 'neni', 'Jiná zakázka, ověřeno u dodavatele') as r_p17 \gset
 select set_config('test.user_id', :'spr', false);
 select pg_temp.rozhodni(:'firma', :'p2', 'neni', 'Jiná zakázka, ověřeno u dodavatele') as r_p2 \gset
 select pg_temp.rozhodni(:'firma', :'p4', 'neni', 'Jiná zakázka, ověřeno u dodavatele') as r_p4 \gset
+select pg_temp.rozhodni(:'firma', :'p16', 'neni', 'Jiná zakázka, ověřeno u dodavatele') as r_p16 \gset
 select set_config('test.user_id', :'sch', false);
 select pg_temp.rozhodni(:'firma', :'p10', 'neni', 'Jiná zakázka, ověřeno u dodavatele') as r_p10 \gset
 select set_config('test.user_id', :'schl', false);
@@ -783,6 +812,11 @@ select pg_temp.check('schvalovatel bez limitu, který není majitel (finance.app
 select pg_temp.check('schvalovatel s limitem 100 Kč, faktura za 300 Kč: „Ke schválení" (limit se měří na částce faktury) — naměřeno: ' || :'r_p11',
   :'r_p11' = 'ok:Ke schválení' and pg_temp.stav(:'p11') = 'Ke schválení'
   and pg_temp.dup(:'p11') = 'neni|false|-|-');
+select pg_temp.check('předpona bez diakritiky („Duplicitni…", stará databáze Faktur): „není" vrátí vnitřní stav — majitelka „Ke kontrole úhrady" i „Upomínka…", správce bez práva schvalovat „Ke schválení" — naměřeno: '
+    || :'r_p15' || ' / ' || :'r_p17' || ' / ' || :'r_p16',
+  :'r_p15' = 'ok:Ke kontrole úhrady' and pg_temp.stav(:'p15') = 'Ke kontrole úhrady' and pg_temp.dup(:'p15') = 'neni|false|-|-'
+  and :'r_p17' = 'ok:Upomínka - zkontrolovat' and pg_temp.stav(:'p17') = 'Upomínka - zkontrolovat'
+  and :'r_p16' = 'ok:Ke schválení' and pg_temp.stav(:'p16') = 'Ke schválení');
 select pg_temp.check('nestandardní vnitřní stav („Schváleno", „neuhrazeno" malými) po „není" i u majitelky: „Ke schválení", ne ten text (otázka 283) — naměřeno: '
     || :'r_p13' || ' / ' || :'r_p14',
   :'r_p13' = 'ok:Ke schválení' and :'r_p14' = 'ok:Ke schválení'
@@ -935,6 +969,23 @@ select pg_temp.check('přihlášený: předponu nevymění za jinou ani s ní fa
   :'z_l1'::boolean and :'z_ins'::boolean
   and pg_temp.stav(:'l1') = 'Duplicitní - zkontrolovat (Ke kontrole úhrady)'
   and not exists (select 1 from public.faktury where tenant_id = :'firma' and cislo_faktury = 'OB-1'));
+
+-- Předpona bez diakritiky („Duplicitni…", stará databáze Faktur): přihlášený
+-- ji nezapíše ani neodstraní, CHECK ji u „neni" nepustí (16. 12.).
+set role authenticated;
+select set_config('test.user_id', :'spr', false);
+select pg_temp.spadne_hlaskou(format($s$update public.faktury set stav = 'Duplicitni - zkontrolovat (Neuhrazeno)' where id = %L$s$, :'ks1'),
+  '42501', 'ručně zapsat nejde') as z_bd_zapis \gset
+select pg_temp.spadne_hlaskou(format($s$update public.faktury set stav = 'Ke schválení' where id = %L$s$, :'p18'),
+  '42501', 'předponu') as z_bd_odebrat \gset
+reset role;
+select set_config('test.user_id', '', false);
+select pg_temp.check('přihlášený: předponu bez diakritiky („Duplicitni…") nezapíše ani neodstraní (42501), stav zůstane',
+  :'z_bd_zapis'::boolean and :'z_bd_odebrat'::boolean
+  and pg_temp.stav(:'ks1') = 'Ke schválení' and pg_temp.stav(:'p18') = 'Duplicitni - zkontrolovat (Ke schválení)');
+select pg_temp.check('CHECK: „neni" s předponou bez diakritiky („Duplicitni…") — 23514',
+  pg_temp.spadne_hlaskou(format($s$update public.faktury set stav = 'Duplicitni - zkontrolovat (Ke kontrole úhrady)' where id = %L$s$, :'e3'),
+    '23514', 'faktury_duplicita_souhlasi'));
 
 -- CHECK drží rozhodnutí v souladu s příznakem a stavem (i pro vlastníka).
 select pg_temp.check('CHECK: „neni" s příznakem, „je" bez příznaku, „neni" bez důvodu, „neni" s předponou — 23514',
@@ -1458,7 +1509,7 @@ select pg_temp.check('po vrácení a novém dokončení převodu přihlášený 
 select pg_temp.check('jeden filtr nad starými sloupci (bez příznaku a bez předpony) = jedna definice u všech faktur firem A, C a D',
   not exists (select 1 from public.faktury f
                where f.tenant_id in (:'firma', :'firma_c', :'firma_d')
-                 and ((not f.duplicita and f.stav not ilike 'Duplicitní%')
+                 and ((not f.duplicita and f.stav not ilike 'Duplicitní%' and f.stav not ilike 'Duplicitni%')
                       is distinct from (app.faktura_duplicita(f.duplicita_rozhodnuti, f.duplicita, f.stav) is null))));
 select pg_temp.check('nové sloupce faktury: šest, nullable, bez výchozí hodnoty',
   (select count(*) from pg_attribute a

@@ -15,7 +15,7 @@ with predpony as (
          app.faktura_otisk_souboru(f.tenant_id, f.priloha_cesta, f.odkaz_pdf) as otisk,
          app.faktura_cislo_klic(f.cislo_faktury) as klic
     from public.faktury f
-   where f.stav ilike 'Duplicitní%'
+   where (f.stav ilike 'Duplicitní%' or f.stav ilike 'Duplicitni%')
 ),
 firmy as (
   select distinct tenant_id from predpony

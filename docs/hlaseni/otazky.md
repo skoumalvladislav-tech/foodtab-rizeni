@@ -5536,6 +5536,23 @@ zkouška návrhu s IČO).
 - **Když to má být jinak:** `app.schvalit_fakturu` odmítne stav „Upomínka…" a spoušť `app.faktury_hlida_uhradu`
   zakáže přechod „Upomínka…" → „Ke schválení". Upomínka by pak šla jen archivovat nebo smazat.
 
+## 285. Předpona „Duplicitni" bez diakritiky: číst ji v kódu, nebo opravit data?
+
+**Vzniklo:** 16. 12. 2026 (Finance Fáze 0, čtecí dotaz 3.9 zkoušky 11 nad ostrou databází).
+
+- **Teď:** 215 faktur převedených ze staré databáze Faktur má stav „Duplicitni - zkontrolovat (…)", tedy bez
+  čárky nad i. Z nich 214 je mimo archiv a dohromady jde o 1,9 mil. Kč. Všechny mají příznak duplicity
+  a žádná nemá platbu. Kód kroků 4–9 přitom hledal jen „Duplicitní". „Není duplicita" by u nich proto nechalo
+  stav s předponou a faktura by se počítala do nákladů i do „Otevřeno k úhradě". Zaplatit ani schválit z fronty
+  by ji ale nešlo.
+- **Volím:** kód bere obě podoby jako jednu předponu. V SQL je to `ilike 'Duplicitní%' or ilike 'Duplicitni%'`,
+  v TS `jePredponaDuplicity` v `lib/faktury-types.ts`, a platí to pro kroky 4, 5, 7 a 9. Data neměním: zkouška 11
+  hlídá, že migrace staré sloupce nemění, a převod starých předpon (otázka 222) je zatím jen suchý běh.
+  Kontroly jsou v `krok117` (společné příklady SQL/TS, „Není duplicita", pojistky přihlášeného, CHECK, náklady),
+  `krok114` (schválení) a v node testech `finance-duplicity` a `faktury-filtry`.
+- **Když to má být jinak:** stav 215 řádků jde převést na „Duplicitní…" jedním zápisem služby se souhlasem
+  majitele, nebo převodem starých předpon (otázka 222). Kód může zůstat, jak je, protože obě podoby umí.
+
 ## 290. Zálohy v nákladech: počítat „to větší z vyděláno a zálohy“?
 
 > **ROZHODNUTÍ ŠÉFÍKA (29. 11.): „pravidlo 290 platí."** Náklad na

@@ -105,8 +105,9 @@ console.log('\npouzitFiltry — dodavatel, hledat, duplicity')
   pouzitFiltry(proxy, { ...zakladniFiltry, duplicity: true })
   // Od kroku 7 (Finance Fáze 0) i stará předpona „Duplicitní…" — jedna
   // definice FILTR_DUPLICITY z lib/faktury-types.ts, ne jen příznak.
-  ma('or(duplicita.is.true, stav.ilike."Duplicitní%")', volani.find((v) => v[0] === 'or' && /duplicita/.test(v[1])),
-    ['or', 'duplicita.is.true,stav.ilike."Duplicitní%"'])
+  // Předpona i bez diakritiky („Duplicitni…", stará databáze Faktur, 16. 12.).
+  ma('or(duplicita.is.true, stav.ilike."Duplicitní%", stav.ilike."Duplicitni%")', volani.find((v) => v[0] === 'or' && /duplicita/.test(v[1])),
+    ['or', 'duplicita.is.true,stav.ilike."Duplicitní%",stav.ilike."Duplicitni%"'])
   ma('žádné eq(duplicita, true) navíc (jen příznak by předponu vynechal)', volani.find((v) => v[0] === 'eq' && v[1] === 'duplicita'), undefined)
 }
 

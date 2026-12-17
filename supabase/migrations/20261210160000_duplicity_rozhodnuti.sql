@@ -135,7 +135,7 @@ alter table public.faktury
   add constraint faktury_duplicita_souhlasi
     check (duplicita_rozhodnuti is null
            or (duplicita_rozhodnuti in ('mozna', 'je') and duplicita)
-           or (duplicita_rozhodnuti = 'neni' and not duplicita and stav not ilike 'Duplicitní%'
+           or (duplicita_rozhodnuti = 'neni' and not duplicita and stav not ilike 'Duplicitní%' and stav not ilike 'Duplicitni%'
                and char_length(btrim(coalesce(duplicita_vysvetleni, ''))) >= 5)) not valid,
   add constraint faktury_duplicita_original_neni_sama
     check (duplicita_original is null or duplicita_original <> id),
@@ -151,7 +151,7 @@ create index faktury_duplicita_original
 comment on column public.faktury.duplicita_rozhodnuti is
   'Finance Fáze 0, krok 7: mozna = označilo pravidlo, je / neni = rozhodl člověk '
   '(app.rozhodnout_duplicitu_faktury). NULL u starých řádků: duplicitu určuje '
-  'příznak duplicita nebo předpona stavu „Duplicitní…" (app.faktura_duplicita).';
+  'příznak duplicita nebo předpona stavu „Duplicitní…" i bez diakritiky „Duplicitni…" (app.faktura_duplicita).';
 comment on column public.faktury.duplicita_original is
   'Krok 7: originál, ke kterému je faktura (možná) duplicitou. Smazání originálu odkaz vynuluje.';
 
@@ -160,6 +160,8 @@ comment on column public.faktury.duplicita_original is
 -- 2. Jedna definice duplicity
 -- ---------------------------------------------------------------------
 
+-- Předpona i bez diakritiky „Duplicitni…" (stará databáze Faktur, 215 živých
+-- řádků, dotaz 3.9 zkoušky 11, 16. 12.) — ROZHODNOUT (otázka 285).
 -- 'je' | 'mozna' | NULL. Rozhodnutí 'neni' vyhrává nad příznakem
 -- i předponou. TATÁŽ definice jako stavDuplicity v lib/faktury-types.ts
 -- (příklady PRIKLADY_DUPLICITY ve scénáři krok117).
@@ -172,7 +174,8 @@ as $$
            when p_rozhodnuti = 'je' then 'je'
            when p_rozhodnuti = 'mozna'
              or coalesce(p_duplicita, false)
-             or coalesce(p_stav, '') ilike 'Duplicitní%' then 'mozna'
+             or coalesce(p_stav, '') ilike 'Duplicitní%'
+             or coalesce(p_stav, '') ilike 'Duplicitni%' then 'mozna'
          end
 $$;
 
@@ -188,11 +191,11 @@ declare
   v text := btrim(coalesce(p_stav, ''));
   n integer := 0;
 begin
-  while v ilike 'Duplicitní%' loop
-    if n >= 5 or v !~ '^Duplicitní - zkontrolovat \(.*\)$' then
+  while v ilike 'Duplicitní%' or v ilike 'Duplicitni%' loop
+    if n >= 5 or v !~ '^Duplicitn[ií] - zkontrolovat \(.*\)$' then
       return null;
     end if;
-    v := btrim(substring(v from '^Duplicitní - zkontrolovat \((.*)\)$'));
+    v := btrim(substring(v from '^Duplicitn[ií] - zkontrolovat \((.*)\)$'));
     n := n + 1;
   end loop;
   return nullif(v, '');
@@ -575,6 +578,7 @@ begin
        and not ((new.duplicita_rozhodnuti in ('mozna', 'je') and coalesce(new.duplicita, false))
                 or (new.duplicita_rozhodnuti = 'neni' and not coalesce(new.duplicita, false)
                     and coalesce(new.stav, '') not ilike 'Duplicitní%'
+                    and coalesce(new.stav, '') not ilike 'Duplicitni%'
                     and char_length(btrim(coalesce(new.duplicita_vysvetleni, ''))) >= 5)) then
       new.duplicita_rozhodnuti := null;
       new.duplicita_original := null;
@@ -592,7 +596,7 @@ begin
     return new;
   end if;
 
-  if coalesce(new.stav, '') ilike 'Duplicitní%'
+  if (coalesce(new.stav, '') ilike 'Duplicitní%' or coalesce(new.stav, '') ilike 'Duplicitni%')
      and (case when tg_op = 'INSERT' then true else new.stav is distinct from old.stav end) then
     raise exception 'Stav „%" ručně zapsat nejde — o duplicitě se rozhoduje tlačítky „Je duplicita" a „Není duplicita" (Faktury → Možné duplicity).', new.stav
       using errcode = 'insufficient_privilege';
@@ -617,7 +621,8 @@ begin
     raise exception 'O duplicitě se rozhoduje jen tlačítky „Je duplicita" a „Není duplicita" (Faktury → Možné duplicity).'
       using errcode = 'insufficient_privilege';
   end if;
-  if coalesce(old.stav, '') ilike 'Duplicitní%' and coalesce(new.stav, '') not ilike 'Duplicitní%' then
+  if (coalesce(old.stav, '') ilike 'Duplicitní%' or coalesce(old.stav, '') ilike 'Duplicitni%')
+     and not (coalesce(new.stav, '') ilike 'Duplicitní%' or coalesce(new.stav, '') ilike 'Duplicitni%') then
     raise exception 'Faktura je označená jako možná duplicita — předponu „Duplicitní…" odstraní jen rozhodnutí „Není duplicita" s důvodem (Faktury → Možné duplicity).'
       using errcode = 'insufficient_privilege';
   end if;
@@ -830,9 +835,9 @@ begin
     v_stav := v_f.stav;
   else
     v_stav := v_f.stav;
-    if coalesce(v_f.stav, '') ilike 'Duplicitní%' then
+    if coalesce(v_f.stav, '') ilike 'Duplicitní%' or coalesce(v_f.stav, '') ilike 'Duplicitni%' then
       v_vnitrni := app.faktura_vnitrni_stav(v_f.stav);
-      if v_vnitrni is null or v_vnitrni ilike 'Duplicitní%' then
+      if v_vnitrni is null or v_vnitrni ilike 'Duplicitní%' or v_vnitrni ilike 'Duplicitni%' then
         v_stav := 'Ke schválení';
       elsif v_vnitrni in ('Ke kontrole úhrady', 'Neuhrazeno', 'Uhrazeno', 'Částečně uhrazeno') then
         if v_ma_platby then

@@ -259,14 +259,16 @@ const STAVY = [
   'Ke kontrole úhrady', 'Neuhrazeno', 'Částečně uhrazeno', 'Uhrazeno', 'Ke schválení', 'Odmítnuto',
   'Upomínka - zkontrolovat', 'UPOMÍNKA k úhradě', 'upomínka', 'Nutná ruční kontrola (chybí VS)',
   'Duplicitní - zkontrolovat (Neuhrazeno)', 'Duplicitní - zkontrolovat (Uhrazeno)', 'Duplicitní - zkontrolovat (Ke schválení)',
-  'duplicitní - zkontrolovat (Neuhrazeno)', 'Duplicitní', 'Duplicitní faktura', 'Neduplicitní stav', ' Duplicitní - zkontrolovat (Neuhrazeno)', '',
+  'duplicitní - zkontrolovat (Neuhrazeno)', 'Duplicitní', 'Duplicitní faktura',
+  // Stará databáze Faktur psala předponu i bez diakritiky (dotaz 3.9 zkoušky 11, 16. 12.).
+  'Duplicitni - zkontrolovat (Neuhrazeno)', 'Duplicitni - zkontrolovat (Ke schválení)', 'duplicitni - zkontrolovat (Uhrazeno)', 'Duplicitni', 'Neduplicitní stav', ' Duplicitní - zkontrolovat (Neuhrazeno)', '',
 ]
 // Všechny kombinace, které CHECK faktury_duplicita_souhlasi dovolí.
 const RADKY = []
 for (const stav of STAVY) {
   for (const duplicita of [false, true]) {
     for (const archivovano of [false, true]) {
-      const predpona = /^duplicitní/i.test(stav)
+      const predpona = /^duplicitn[ií]/i.test(stav)
       const rozhodnuti = [null, ...(duplicita ? ['mozna', 'je'] : []), ...(!duplicita && !predpona ? ['neni'] : [])]
       for (const roz of rozhodnuti) {
         RADKY.push({ id: `r${RADKY.length}`, stav, duplicita, archivovano, duplicita_rozhodnuti: roz })

@@ -231,7 +231,7 @@ fak as (
          lower(regexp_replace(coalesce(f.dodavatel, ''), '[^[:alnum:]]+', '', 'g')) as jmeno_n,
          coalesce(nullif(upper(btrim(coalesce(f.mena, ''))), ''), 'CZK') as mena_k,
          case
-           when f.duplicita or f.stav ilike 'Duplicitní%' then 'duplicita'
+           when f.duplicita or f.stav ilike 'Duplicitní%' or f.stav ilike 'Duplicitni%' then 'duplicita'
            when f.stav ilike 'Upomínka%' then 'upominka'
            when f.stav not in ('Ke kontrole úhrady', 'Neuhrazeno', 'Částečně uhrazeno') then 'mimo_schvalene'
            when f.castka_haleru = 0 then 'castka_0'

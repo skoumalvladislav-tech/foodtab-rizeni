@@ -458,6 +458,8 @@ select pg_temp.faktura(:'firma', 'K114-S9', '11409', 100000, 'CZK', 'Ke schvále
 select pg_temp.faktura(:'firma', 'K114-D1', '11461', 100000, 'CZK', 'Duplicitní - zkontrolovat (Ke schválení)') as f_d1 \gset
 select pg_temp.faktura(:'firma', 'K114-D2', '11462', 100000, 'CZK', 'Ke schválení') as f_d2 \gset
 select pg_temp.faktura(:'firma', 'K114-D3', '11463', 100000, 'CZK', 'Ke schválení') as f_d3 \gset
+-- Předpona bez diakritiky, jak ji psala stará databáze Faktur (16. 12.).
+select pg_temp.faktura(:'firma', 'K114-D4', '11464', 100000, 'CZK', 'Duplicitni - zkontrolovat (Ke schválení)') as f_d4 \gset
 update public.faktury set duplicita = true where id = :'f_d2';
 update public.faktury set archivovano = true where id = :'f_d3';
 
@@ -593,9 +595,11 @@ select pg_temp.check('majitel cizí firmy: fakturu firmy A neschválí — namě
 select set_config('test.user_id', :'maj', false);
 select pg_temp.schval(:'firma', :'f_s2') || ' / ' || pg_temp.schval(:'firma', :'f_s3') as v \gset
 select pg_temp.check('majitelka: 20 000 Kč i EUR schválí — naměřeno: ' || :'v', :'v' = 'Ke kontrole úhrady / Ke kontrole úhrady');
-select pg_temp.schval(:'firma', :'f_d1') || ' / ' || pg_temp.schval(:'firma', :'f_d2') || ' / ' || pg_temp.schval(:'firma', :'f_d3') as v \gset
+select pg_temp.schval(:'firma', :'f_d1') || ' / ' || pg_temp.schval(:'firma', :'f_d2') || ' / ' || pg_temp.schval(:'firma', :'f_d3')
+    || ' / ' || pg_temp.schval(:'firma', :'f_d4') as v \gset
 select pg_temp.check('majitelka: možnou duplicitu (stará předpona i příznak) ani archivovanou neschválí, stav zůstane — naměřeno: ' || :'v',
-  :'v' like 'chyba 23514:%možná duplicita% / chyba 23514:%možná duplicita% / chyba 23514:%v archivu%'
+  :'v' like 'chyba 23514:%možná duplicita% / chyba 23514:%možná duplicita% / chyba 23514:%v archivu% / chyba 23514:%možná duplicita%'
+  and pg_temp.stav(:'f_d4') = 'Duplicitni - zkontrolovat (Ke schválení)'
   and pg_temp.stav(:'f_d1') = 'Duplicitní - zkontrolovat (Ke schválení)'
   and pg_temp.stav(:'f_d2') = 'Ke schválení' and pg_temp.stav(:'f_d3') = 'Ke schválení');
 
