@@ -1772,6 +1772,9 @@ p.ds-zalohy-hlaska { margin: 0 0 12px; }
 }
 .ds-zal-odpis dl { display: grid; gap: 4px; margin: 0; }
 .ds-zal-odpis dt { min-width: 0; }
+/* Částka se nedělí: na telefonu 320 px se jinak „−“ a „900 Kč“ (i „42 h“
+   a „0 min“) rozpadly na dva řádky. Zalomí se popisek vlevo. */
+.ds-zal-odpis dd { white-space: nowrap; }
 .ds-zal-odpis-pozor {
   margin: 0; padding: 8px 10px; border: 1px solid var(--pozor); border-radius: var(--radius-sm);
   background: var(--pozor-bg); color: var(--pozor); font-size: 13.5px; line-height: 1.5;
