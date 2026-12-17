@@ -1,6 +1,6 @@
 # Stav k 17. 12. 2026 — záloha z odpracovaných dnů
 
-Větev `zaloha-odpis` (worktree `foodtab-zaloha-odpis`), otázka 324
+PR #204, větev `zaloha-odpis` (worktree `foodtab-zaloha-odpis`), otázka 324
 v `docs/hlaseni/otazky.md`. Práce začala 13. 12. a skončila 17. 12.
 Mezi 14. a 16. 12. běhy na pozadí přerušily restarty počítače, takže
 rozbití a celý řetěz scénářů doběhly až 17. 12.
@@ -15,8 +15,8 @@ aplikací“.
 
 ## Nejdřív to podstatné
 
-- **Nesloučeno, nenasazeno.** PR čeká na „sluč N“, a to až po PR #202.
-  Migrace `20261211100000_zaloha_odpis.sql` čeká na „db push N“.
+- **Nesloučeno, nenasazeno.** PR čeká na „sluč 204“, a to až po PR #202.
+  Migrace `20261211100000_zaloha_odpis.sql` čeká na „db push 204“.
 - **Pořadí nasazení:** nejdřív #202 (`20261209100000`), pak Finance
   Fáze 0, PR #203 (`20261210100000`–`20261210180000`), a teprve potom
   tahle větev (`20261211100000`). Razítka to pořadí drží sama.
@@ -186,7 +186,7 @@ a zalomí se popisek vlevo.
 ## Co zbývá
 
 - Šéfík: „sluč 202“ a „db push 202“, potom Fáze 0 (#203) a její
-  `db push`, a teprve pak „sluč N“ a „db push N“.
+  `db push`, a teprve pak „sluč 204“ a „db push 204“.
 - **Střety při slučování, všude ponechat obě strany:**
   - `docs/hlaseni/otazky.md` s PR #201 (otázka 323).
   - S Fází 0 (#203) seznam testů v `.github/workflows/aplikace.yml`
