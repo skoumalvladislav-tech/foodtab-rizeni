@@ -1,10 +1,13 @@
 'use client'
 
-import { useActionState, useState } from 'react'
+import { useActionState, useEffect, useRef, useState } from 'react'
 
+import { naHalere } from '@/lib/mzdy'
 import { mesicDne, mesiceKVyberu } from '@/lib/zalohy-mesic'
+import { presahZalohy } from '@/lib/zalohy-odpis'
 
-import { vyplatitZalohu, type StavVyplaceni } from './akce'
+import { nacistOdpis, vyplatitZalohu, type StavOdpisu, type StavVyplaceni } from './akce'
+import OdpisZaloh from './odpis'
 
 /**
  * Když se odpověď ze serveru ztratí, nevíme, jestli se záloha zapsala.
@@ -45,6 +48,7 @@ export async function odeslatZalohu(
           castka: String(formData.get('castka') ?? ''),
           poznamka: String(formData.get('poznamka') ?? ''),
           mesic: String(formData.get('mesic') ?? ''),
+          ...(formData.has('pobocka') ? { pobocka: String(formData.get('pobocka')) } : {}),
         },
       },
       noveCislo: false,
@@ -72,12 +76,34 @@ export async function odeslatZalohu(
  * k určitému měsíci": záloha za listopad vyplacená 2. prosince se počítá
  * v listopadu. Výchozí je měsíc výplaty — kdo nic nevybere, zapíše to
  * samé co dřív. Na výběr je předchozí, tenhle a následující (otázka 298).
+ *
+ * NA KARTĚ ZAMĚSTNANCE (3. 12. 2026) je tentýž formulář s pevným
+ * člověkem (`osoba`), výběrem pobočky výdeje, předvybraným měsícem,
+ * na který se majitel dívá, a vlastní akcí, která pustí jen majitele.
+ *
+ * VÝBĚRY MAJÍ `key` ZE SVÉ HODNOTY. React po odeslání formulář vyresetuje
+ * a nové `defaultValue` u <select> neuplatní: po chybě v částce se měsíc
+ * (i pobočka) tiše vrátil na výchozí a druhý pokus zapsal zálohu jinam.
+ *
+ * Z ODPRACOVANÝCH DNŮ (13. 12. 2026, otázka 324). Jakmile je vybraný
+ * člověk a měsíc (a na kartě pobočka), formulář se zeptá, kolik má za
+ * ten měsíc odpracováno, vyděláno a už vyplaceno, a ukáže, kolik zbývá —
+ * DŘÍV, než se hotovost podá. Částka nad „zbývá“ dostane varování
+ * a tlačítko „Vyplatit i tak“; odmítnutá není. Pole zůstávají
+ * neřízená (kvůli `key` výš) — co je vybrané, se čte z formuláře při
+ * každé změně a po každém odeslání.
  */
 export default function FormularZalohy({
   rozsah,
   lide,
   klic: prvniKlic,
   denVydeje = null,
+  osoba,
+  pobocky,
+  pobocka = null,
+  mesic: predvolenyMesic,
+  akce: zapsat = vyplatitZalohu,
+  odpis: zjistitOdpis = nacistOdpis,
 }: {
   rozsah: string
   lide: { id: string; jmeno: string }[]
@@ -89,6 +115,21 @@ export default function FormularZalohy({
    * výplaty sama.
    */
   denVydeje?: string | null
+  /** Karta zaměstnance: komu se vyplácí, je dané a nevybírá se. */
+  osoba?: { id: string; jmeno: string }
+  /** Karta zaměstnance: pobočky, na kterých mu jde zálohu vydat. */
+  pobocky?: { id: string; nazev: string }[]
+  /** Předvybraná pobočka; bez ní se musí vybrat. */
+  pobocka?: string | null
+  /**
+   * Předvybraný měsíc (YYYY-MM-01). Mimo nabídku (starší měsíc na kartě)
+   * se nepředvybere nic a měsíc se musí vybrat. Nezadaný = měsíc výplaty.
+   */
+  mesic?: string
+  /** Kam se záloha posílá. Karta má vlastní akci jen pro majitele. */
+  akce?: (predchozi: StavVyplaceni, formData: FormData) => Promise<StavVyplaceni>
+  /** Odkud okénko „Z odpracovaných dnů“ bere čísla (test si podstrčí vlastní). */
+  odpis?: typeof nacistOdpis
 }) {
   const [klic, setKlic] = useState(prvniKlic)
   const mesicVychozi = denVydeje ? mesicDne(denVydeje) : null
@@ -96,7 +137,7 @@ export default function FormularZalohy({
 
   const [stav, akce, ceka] = useActionState<StavVyplaceni, FormData>(
     async (predchozi, formData) => {
-      const { stav, noveCislo: nove } = await odeslatZalohu(vyplatitZalohu, predchozi, formData)
+      const { stav, noveCislo: nove } = await odeslatZalohu(zapsat, predchozi, formData)
       if (nove) setKlic(noveCislo())
       return stav
     },
@@ -107,9 +148,79 @@ export default function FormularZalohy({
   // odeslání a nepíše se znovu (a s překlepem jinak).
   const hodnoty = stav.stav === 'chyba' ? stav.hodnoty : undefined
 
+  const vNabidce = (m: string | null | undefined) => !!m && mesice.some((x) => x.hodnota === m)
+  const vybranyMesic = vNabidce(hodnoty?.mesic)
+    ? hodnoty!.mesic
+    : predvolenyMesic === undefined
+      ? (mesicVychozi ?? '')
+      : vNabidce(predvolenyMesic)
+        ? predvolenyMesic
+        : ''
+  const vybranaPobocka = hodnoty?.pobocka ?? pobocka ?? ''
+
+  /*
+    Co je ve formuláři právě vybrané — kvůli okénku „Z odpracovaných
+    dnů“. Čte se z formuláře (pole jsou neřízená), při každé změně a po
+    každém odeslání (React formulář vyresetuje a `key` vrátí hodnoty).
+  */
+  const formular = useRef<HTMLFormElement>(null)
+  const [vyber, setVyber] = useState({ zamestnanec: '', mesic: '', pobocka: '', castka: '' })
+  const precist = () => {
+    const f = formular.current
+    if (!f) return
+    const d = new FormData(f)
+    const dalsi = {
+      zamestnanec: String(d.get('zamestnanec') ?? ''),
+      mesic: String(d.get('mesic') ?? ''),
+      pobocka: String(d.get('pobocka') ?? ''),
+      castka: String(d.get('castka') ?? ''),
+    }
+    setVyber((v) =>
+      v.zamestnanec === dalsi.zamestnanec && v.mesic === dalsi.mesic && v.pobocka === dalsi.pobocka && v.castka === dalsi.castka
+        ? v
+        : dalsi,
+    )
+  }
+  // Po prvním vykreslení a po každém odeslání (jiný `stav`).
+  useEffect(() => precist(), [stav])
+
+  /*
+    Čísla k vybranému člověku a měsíci. Odpověď nese, KE KTERÉMU výběru
+    patří — po rychlém přepnutí se nesmí ukázat čísla předchozího
+    člověka. Po vyplacení (`stav`) se ptá znovu: zálohy přibyly.
+  */
+  const klicVyberu = `${vyber.zamestnanec}|${vyber.mesic}|${pobocky ? vyber.pobocka : ''}`
+  const [odpis, setOdpis] = useState<{ klic: string; vysledek: StavOdpisu } | null>(null)
+  useEffect(() => {
+    if (!vyber.zamestnanec || !vyber.mesic || (pobocky && !vyber.pobocka)) return
+    let platne = true
+    zjistitOdpis({
+      rozsah,
+      zamestnanec: vyber.zamestnanec,
+      mesic: vyber.mesic,
+      ...(pobocky ? { pobocka: vyber.pobocka } : {}),
+    }).then(
+      (vysledek) => {
+        if (platne) setOdpis({ klic: klicVyberu, vysledek })
+      },
+      // Okénko je pomoc, ne podmínka: bez odpovědi se jen nekreslí.
+      () => {
+        if (platne) setOdpis({ klic: klicVyberu, vysledek: { stav: 'nic' } })
+      },
+    )
+    return () => {
+      platne = false
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- klicVyberu = výběr; stav = po vyplacení znovu
+  }, [klicVyberu, stav])
+  const odpisVyberu = odpis?.klic === klicVyberu && odpis.vysledek.stav === 'ok' ? odpis.vysledek.odpis : null
+  const castkaHaleru = naHalere(vyber.castka)
+  const nadZbyva = odpisVyberu ? presahZalohy(odpisVyberu, castkaHaleru) > 0 : false
+
   return (
-    <section style={karta}>
-      <h2 style={nadpis}>Vyplatit zálohu</h2>
+    <section style={osoba ? undefined : karta}>
+      {/* Na kartě nadpis nese tlačítko, které formulář rozbaluje. */}
+      {osoba ? null : <h2 style={nadpis}>Vyplatit zálohu</h2>}
       <p style={popis}>
         Záznam o hotovosti, která přešla z ruky do ruky — peníze aplikace
         nikam neposílá. Zaměstnanec zálohu potvrdí ve svém telefonu (přijde
@@ -118,21 +229,51 @@ export default function FormularZalohy({
         v upozorněních.
       </p>
 
-      <form action={akce} style={mrizka}>
+      <form action={akce} style={mrizka} ref={formular} onChange={precist}>
         <input type="hidden" name="rozsah" value={rozsah} />
         <input type="hidden" name="klic" value={klic} />
 
-        <label style={poleLabel}>
-          <span>Komu</span>
-          <select name="zamestnanec" required style={pole} defaultValue={hodnoty?.zamestnanec ?? ''}>
-            <option value="">— Vyberte —</option>
-            {lide.map((l) => (
-              <option key={l.id} value={l.id}>
-                {l.jmeno}
-              </option>
-            ))}
-          </select>
-        </label>
+        {osoba ? (
+          <input type="hidden" name="zamestnanec" value={osoba.id} />
+        ) : (
+          <label style={poleLabel}>
+            <span>Komu</span>
+            <select
+              key={`komu-${hodnoty?.zamestnanec ?? ''}`}
+              name="zamestnanec"
+              required
+              style={pole}
+              defaultValue={hodnoty?.zamestnanec ?? ''}
+            >
+              <option value="">— Vyberte —</option>
+              {lide.map((l) => (
+                <option key={l.id} value={l.id}>
+                  {l.jmeno}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+
+        {pobocky ? (
+          <label style={poleLabel}>
+            <span>Vydáváte na pobočce</span>
+            <select
+              key={`pobocka-${vybranaPobocka}`}
+              name="pobocka"
+              required
+              style={pole}
+              defaultValue={vybranaPobocka}
+            >
+              {vybranaPobocka ? null : <option value="">— Vyberte —</option>}
+              {pobocky.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.nazev}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : null}
 
         <label style={poleLabel}>
           <span>Částka v Kč</span>
@@ -151,14 +292,13 @@ export default function FormularZalohy({
             <span>Patří k měsíci</span>
             <input type="hidden" name="mesic_vychozi" value={mesicVychozi} />
             <select
+              key={`mesic-${vybranyMesic}`}
               name="mesic"
+              required
               style={{ ...pole, maxWidth: '320px' }}
-              defaultValue={
-                hodnoty?.mesic && mesice.some((m) => m.hodnota === hodnoty.mesic)
-                  ? hodnoty.mesic
-                  : mesicVychozi
-              }
+              defaultValue={vybranyMesic}
             >
+              {vybranyMesic ? null : <option value="">— Vyberte měsíc —</option>}
               {mesice.map((m) => (
                 <option key={m.hodnota} value={m.hodnota}>
                   {m.hodnota === mesicVychozi ? `${m.popis} (měsíc výplaty)` : m.popis}
@@ -183,9 +323,15 @@ export default function FormularZalohy({
           />
         </label>
 
+        {odpisVyberu ? (
+          <div style={{ gridColumn: '1 / -1' }}>
+            <OdpisZaloh odpis={odpisVyberu} mesic={vyber.mesic} castkaHaleru={castkaHaleru} />
+          </div>
+        ) : null}
+
         <div style={{ gridColumn: '1 / -1' }}>
           <button type="submit" className="ft-tl ft-tl-hlavni" disabled={ceka}>
-            {ceka ? 'Zapisuji…' : 'Vyplatit'}
+            {ceka ? 'Zapisuji…' : nadZbyva ? 'Vyplatit i tak' : 'Vyplatit'}
           </button>
         </div>
       </form>

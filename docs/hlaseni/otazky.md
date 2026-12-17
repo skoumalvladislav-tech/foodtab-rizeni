@@ -2641,3 +2641,67 @@ přesunul bych ho do archivu“). Hlášení
 - **e) PIN na kiosku** zůstává uložený a po vrácení platí. Kiosek
   člověka v Archivu nepřijme. Mazat PIN při přesunu by znamenalo
   nastavovat ho po vrácení znovu.
+
+## 322. Zálohy: má „jen majitel“ platit i na obrazovce Zálohy?
+
+**Vzniklo:** 3. 12. 2026, větev `zaloha-na-karte` (zadání „přidej na
+kartu zaměstnance možnost vyplatit zálohu. možnost přidej jen pro
+majitele/ku. dále do tohoto okna stejné okénko vyplaceno na zálohách“).
+Hlášení `docs/hlaseni/stav-2026-12-04-zaloha-na-karte.md`.
+
+- **Stav — zvoleno: obrazovka Zálohy se nemění.** Na kartě zaměstnance
+  vyplatí zálohu jen majitel. V Zálohách ji dál vyplácí každý, kdo má
+  právo „vyplácet zálohy“ na pobočce. Proč: kdyby „jen majitel“ platilo
+  i tam, vedoucí by od nasazení u okénka nikomu nevyplatil.
+- **Otázka:** Má to tak zůstat, nebo má zálohy všude vyplácet jen
+  majitel?
+- **Okénko „Vyplaceno na zálohách“** vidí každý, kdo na téže kartě vidí
+  vyděláno (právo na mzdy) — stejné číslo tam už ukazuje osobní karta
+  v řádku se zálohami. Jen pro majitele je tlačítko, ne okénko.
+  **Otázka:** Je to tak správně?
+
+## 324. Zálohy z odpracovaných dnů: varovat, nebo nepustit? A převádět dluh?
+
+**Vzniklo:** 13. 12. 2026, větev `zaloha-odpis` (zadání „potřebuji
+u zadávání záloh aby se záloha odepisovala z odpracovaných dnů — nastav
+to dle zkušeností z podobných aplikací“). Staví na PR #202. Hlášení
+`docs/hlaseni/stav-2026-12-13-zaloha-odpis.md`. V kódu
+`// ROZHODNOUT: (otázka 324)` v `lib/zalohy-odpis.ts` a v migraci
+`20261211100000_zaloha_odpis.sql`.
+
+Jak to dělají jinde: aplikace na výplatu mzdy na počkání pustí zálohu
+jen z už odpracovaného (strop bývá 50–70 % výdělku) a co se vyplatí,
+strhnou z nejbližší výplaty. České mzdové programy berou zálohu jako
+srážku ze mzdy; co se v měsíci nesrazí, táhne se jako dluh do dalších
+měsíců, dokud se nevyrovná.
+
+- **Stav — zvoleno: ve formuláři je vidět, z čeho se záloha odepisuje.**
+  Po výběru člověka a měsíce okénko „Z odpracovaných dnů“ ukáže
+  odpracované dny a hodiny, vyděláno, zálohy za měsíc, převod
+  z dřívějška a kolik zbývá. Záloha nad „zbývá“ dostane varování
+  a tlačítko „Vyplatit i tak“ — **zastavit se nedá** (o penězích
+  rozhoduje majitel; strop firmy z nastavení záloh platí dál).
+  **Otázka:** Má to zůstat varování, nebo má aplikace víc než „zbývá“
+  nepustit? Jinak jde i strop v procentech z výdělku (50–70 % jako
+  aplikace na počkání).
+- **Stav — zvoleno: co výdělek měsíce nepokryje, převede se dál.**
+  Odečte se ve „Zbývá“ ve Výdělcích, na osobní kartě (řádek „Z dřívějška“)
+  i ve formuláři, dokud se nevyrovná. Do 13. 12. se to nepřevádělo —
+  bylo jen „přeplaceno“ v tom měsíci.
+  **Otázka:** Převádět, nebo nechat jen „přeplaceno“ jako dřív?
+- **Stav — zvoleno: opatrně.** Převádí se jen z uzavřených měsíců.
+  Měsíc, kdy člověk neměl žádnou docházku, se nepřevádí — aplikace jeho
+  výdělek nezná (docházka vedená jinde, zálohy z doby před docházkou).
+  Měsíc bez sazby převod zastaví: ukáže se „nejde spočítat“, dokud se
+  sazba nedoplní. Podle ostrých dat 13. 12. (jen počty) bylo od září
+  6 člověko-měsíců se zálohami nad výdělek a 5 z nich bez jediné
+  docházky v tom měsíci — bez tohoto pravidla by vznikl dluh, který
+  nikdo nedluží.
+  **Otázka:** Je to tak správně, nebo se mají převádět i měsíce bez
+  docházky?
+- **Stav — zvoleno: kdo zálohy vyplácí, vidí ve formuláři výdělek
+  člověka za měsíc** — jinak by „zbývá“ nešlo ukázat. Zaměstnanec vidí
+  svůj převod na kartě jen tehdy, když mu firma zálohy ukazuje
+  (nastavení záloh). Převod se počítá z výdělku podle sazeb jako
+  Výdělky, ne z čisté mzdy po odvodech.
+  **Otázka:** Má vedoucí u výplaty vidět vyděláno, nebo jen „zbývá“?

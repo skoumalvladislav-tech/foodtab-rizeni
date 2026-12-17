@@ -85,7 +85,11 @@ const KOREN = new URL('..', import.meta.url)
 /** Prázdná serverová akce — do vykresleného HTML z ní nejde nic. */
 const STUB_AKCE =
   'data:text/javascript,' +
-  encodeURIComponent('export async function vyplatitZaloh' + 'u() { return { stav: "nic" } }')
+  encodeURIComponent(
+    'export async function vyplatitZaloh' + 'u() { return { stav: "nic" } }\n' +
+      // Okénko „Z odpracovaných dnů“ (13. 12. 2026) — tady jen náhrada.
+      'export async function nacistOdpis() { return { stav: "nic" } }\n',
+  )
 
 const FormularZalohy = await nactiKomponentu('app/[rozsah]/dochazka/zalohy/formular.tsx', [
   ['./akce', STUB_AKCE],
@@ -214,9 +218,16 @@ const lide = fs.readFileSync(new URL('lib/lide-pobocky.ts', KOREN), 'utf8')
 ma('… a ten průzor je lide_pro_zalohy', /rpc\('lide_pro_zalohy'/.test(lide), true)
 ma('… lidé bez pobočky mají v nabídce své označení', /bez pobočky/.test(lide), true)
 const akceZaloh = fs.readFileSync(new URL('app/[rozsah]/dochazka/zalohy/akce.ts', KOREN), 'utf8')
+/*
+  Rozsah zúžený 3. 12. 2026 na výplatu ZE ZÁLOH: karta zaměstnance má
+  vlastní akci (jen majitel), která pobočku z formuláře bere a ověřuje
+  proti pobočkám přihlášeného — hlídá to scripts/zaloha-karta.test.mjs.
+*/
+const vyplataZeZaloh =
+  akceZaloh.replace(/\r\n/g, '\n').match(/export async function vyplatitZalohu\([\s\S]*?\n}\n/)?.[0] ?? ''
 ma('výplata posílá pobočku VÝDEJE z ověřeného rozsahu (ne z formuláře)',
-  /const pobocka = pristup\.scope\.branchId/.test(akceZaloh) && /p_branch: pobocka/.test(akceZaloh) &&
-    !/formData\.get\('pobocka'\)|formData\.get\('branch/.test(akceZaloh), true)
+  /const pobocka = pristup\.scope\.branchId/.test(vyplataZeZaloh) && /p_branch: pobocka/.test(vyplataZeZaloh) &&
+    !/formData\.get\('pobocka'\)|formData\.get\('branch/.test(vyplataZeZaloh), true)
 /*
   Nabídka a výplata musí brát STEJNÉ okno směn — jinak nabídka ukáže
   člověka, kterému výplata odmítne („nepracuje"), a to je přesně ten
@@ -424,6 +435,7 @@ const SERVER = js(
 const ZALOZKY_PRAVA = js('export default async function zalozkyDochazky() { return ["dochazka", "zalohy"] }\n')
 const AKCE_ZALOH = js(
   'export async function vyplatitZalohu() { return { stav: "nic" } }\n' +
+    'export async function nacistOdpis() { return { stav: "nic" } }\n' +
     'export async function stornovatZalohu() {}\n' +
     'export async function potvrditZaZamestnance() {}\n' +
     'export async function prepnoutPozastaveni() {}\n' +
@@ -583,6 +595,8 @@ const akce = await nactiModul('app/[rozsah]/dochazka/zalohy/akce.ts', [
   ['@/lib/komunikace/push-hned', PUSH_A],
   ['@/lib/mzdy', new URL('lib/mzdy.ts', KOREN).href],
   ['@/lib/supabase/dotaz', DOTAZ_A],
+  // Okénko „Z odpracovaných dnů“ (13. 12. 2026): čisté pomůcky, skutečný soubor.
+  ['@/lib/zalohy-odpis', new URL('lib/zalohy-odpis.ts', KOREN).href],
   ['@/lib/supabase/server', SERVER_A],
 ])
 

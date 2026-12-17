@@ -269,7 +269,7 @@ ma('nenasazeno: srozumitelná věta, ne PGRST202',
    ====================================================================== */
 console.log('\n== 4. Formulář výplaty ==')
 
-const STUB_AKCE = js('export async function vyplatitZalohu() { return { stav: "nic" } }\n')
+const STUB_AKCE = js('export async function vyplatitZalohu() { return { stav: "nic" } }\nexport async function nacistOdpis() { return { stav: "nic" } }\n')
 const formular = await nactiModul('app/[rozsah]/dochazka/zalohy/formular.tsx', [['./akce', STUB_AKCE]])
 const htmlForm = renderToStaticMarkup(
   createElement(formular.default, { rozsah: 'cerna-perla', lide: [], klic: KLIC, denVydeje: '2026-12-02' }),
@@ -346,6 +346,7 @@ const SERVER = js(
 const ZALOZKY_PRAVA = js('export default async function zalozkyDochazky() { return ["dochazka", "zalohy"] }\n')
 const AKCE_ZALOH = js(
   'export async function vyplatitZalohu() { return { stav: "nic" } }\n' +
+    'export async function nacistOdpis() { return { stav: "nic" } }\n' +
     'export async function stornovatZalohu() {}\n' +
     'export async function potvrditZaZamestnance() {}\n' +
     'export async function prepnoutPozastaveni() {}\n' +
@@ -504,6 +505,7 @@ const StrankaUctu = await nactiKomponentu('app/[rozsah]/dochazka/ucet/stranka.ts
   ['../zalozky-prava', PRAVA_U],
   ['../zalohy/akce', AKCE_U],
   ['../nacti-sazby', SAZBY_U],
+  ['../nacti-prevody', js('export async function nactiPrevody() { return new Map() }\n')],
 ])
 async function strankaUctu(rezim, mesic) {
   globalThis.__db = { rpc: [] }

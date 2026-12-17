@@ -110,12 +110,16 @@ const DRAWER = js(
     '  return createElement(Fragment, null, "⟦PANEL " + nadpis + "⟧", children, "⟦/PANEL⟧")\n' +
     '}\n',
 )
-const AKCE = js('export async function upravitUsek() {}\nexport async function stornovatUsek() {}\n')
+// `./akce` importuje i formulář záloh (zalohy/formular.tsx) — jedna náhrada pro oba.
+const AKCE = js(
+  'export async function upravitUsek() {}\nexport async function stornovatUsek() {}\nexport async function vyplatitZalohu() {}\nexport async function nacistOdpis() { return { stav: "nic" } }\n',
+)
 const ZAKLAD = [
   ['next/link', ODKAZ],
   ['react-dom', import.meta.resolve('react-dom')],
   ['@/components/ui/Drawer', DRAWER],
   ['./akce', AKCE],
+  ['../zalohy/akce', js('export async function vyplatitZalohuZKarty() {}\n')],
 ]
 
 /* ======================================================================
@@ -594,6 +598,7 @@ const Stranka = await nactiKomponentu('app/[rozsah]/dochazka/clovek/[id]/page.ts
   ['@/lib/supabase/server', SERVER],
   ['../../zalozky-prava', PRAVA_ZALOZEK],
   ['../../nacti-sazby', NACTI_SAZBY],
+  ['../../nacti-prevody', js('export async function nactiPrevody() { return new Map() }\n')],
 ])
 
 const ID = '11111111-2222-4333-8444-555555555555'
@@ -651,6 +656,9 @@ async function stranka({
                 }
               : jmeno === 'mzdova_karta'
                 ? karta
+                : // Záloha na kartě (3. 12. 2026) má vlastní scripts/zaloha-karta.test.mjs.
+                  jmeno === 'zalohy_pobocky' || jmeno === 'vyplaceni_na_karte'
+                ? { data: [], error: null }
                 : { data: null, error: { code: 'X', message: 'neznámá funkce ' + jmeno } }),
   }
   let vystup = ''
