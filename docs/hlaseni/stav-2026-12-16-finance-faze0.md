@@ -24,12 +24,17 @@ a opravy po ní.
   prošli sedm kol, pak proběhlo závěrečné kolo a tři kola jsem dodělal sám. Každé kolo našlo méně a menší
   věci. Na konci zůstaly dvě úzké věci kolem souběhu dvou spojení, které testovací databáze z principu
   neověří (viz „Na co jsem narazil"). Další kola jsem už nepouštěl.
-- **Před `db push` jsou potřeba tři věci** (podrobně v „Co čeká na Šéfíka"):
-  1. zkouška 11 na kopii databáze;
-  2. čtecí dotaz k otázce 200;
-  3. rozhodnout otázku 148.
+- **Čtecí dotazy nad ostrou databází (16. 12. večer) našly v kódu chybu, kterou by testy neodhalily.**
+  215 faktur ze staré databáze Faktur má předponu „Duplicitn**i**" bez čárky nad i. Kód Fáze 0 znal jen
+  „Duplicitní". „Není duplicita" by u nich nechalo stav s předponou a faktura by se počítala do nákladů
+  a „Otevřeno k úhradě", ale nešla by zaplatit ani schválit. Opraveno v `61d31d5` a `6a9f6e7`, kód teď bere obě podoby
+  (otázka 285). Podrobně v oddílu „Čtecí dotazy nad ostrou databází".
+- **Před `db push` jsou potřeba dvě věci** (podrobně v „Co čeká na Šéfíka"):
+  1. zkouška 11 na kopii databáze (na tomhle počítači nejde, chybí Docker i `psql`);
+  2. rozhodnout otázku 148.
 
-  Čtvrtá, zelené CI na PR, je splněná (16. 12.).
+  Zelené CI je splněné (16. 12.). Čtecí dotaz k otázce 200 jsem pustil: Kontakty jsou prázdné, takže migrace
+  kroku 6 projde. Těsně před `db push` ho je potřeba zopakovat, data se mohou změnit.
 - **Počítač se během práce opakovaně vypnul nebo usnul.** Vypnul se 1., 2., 3. a 8. 12., v noci na
   14. 12. usnul a 16. 12. ráno se restartoval. Rozdělanou práci jsem pokaždé vrátil do čistého stavu a navázal,
   nic se neztratilo.
@@ -47,7 +52,8 @@ a opravy po ní.
 | Sloučení | Krok 4: `1c7fc5a`, `3e0fc0c`. Kroky 5–8: `cda2616` (místa označená „PO KROKU 4" přepnuta na nové právo schvalovat). Krok 9: `9aa812f` (zůstal jen majiteli). Sloučení s `main` 24998f8 a nová razítka: `7d796f7`. | — | — |
 | Doladění po sloučení | Scénář `krok115` přestal zapisovat schválenou fakturu napřímo, schvaluje ji majitelka (`95ec89d`). Postup zkoušky 11 (oddíl 4) jmenuje nové sloupce kroků 5–7 (`af342f9`). | `95ec89d`, `af342f9` | — |
 | Opravy po kontrole sloučení | Ruční stavy faktur, schválení duplicity, „Není duplicita" u nestandardní předpony, chybějící případy v kontrolách (oddíl „Kontrola sloučení"). | `b3f7a78` | mění migrace `20261210130000` a `20261210160000` |
-| Otázky | 161–266, 283 a 284 zapsané v `otazky.md` (podrobně níže). | `7daa838` | — |
+| Předpona „Duplicitni" bez diakritiky | 215 živých faktur ze staré databáze; kód kroků 4, 5, 7 a 9 i appka berou obě podoby předpony (oddíl „Čtecí dotazy nad ostrou databází"). | `61d31d5`, `6a9f6e7` | mění migrace `20261210130000`, `140000`, `160000`, `180000` |
+| Otázky | 161–266 a 283–285 zapsané v `otazky.md` (podrobně níže). | `7daa838`, `61d31d5` | — |
 
 ### Nová razítka migrací
 
@@ -107,6 +113,48 @@ Našla 9 věcí. Každou zvlášť ověřoval protivník: **5 potvrdil, 4 vyvrá
   - Staré řádky s nestandardním stavem zůstávají, jak jsou. Najde je nový čtecí dotaz 3.9 ve zkoušce 11.
   - Schválit jde i upomínka (otázka 284).
 
+## Čtecí dotazy nad ostrou databází (16. 12. večer)
+
+Jen `select` přes Supabase CLI (`db query --linked`, projekt `foodtab-test`). Nic jsem nezapsal a výsledky
+nikam neukládám do repozitáře.
+
+- **Otázka 200 (krok 6, jedinečné IČO dodavatele):** v Kontaktech je 0 kontaktů, a tedy ani žádný dodavatel.
+  Migrace kroku 6 na jedinečném IČO nespadne. Dotaz napodobuje normalizaci IČO z kroku 5, která v ostré
+  databázi ještě není. Před `db push` ho zopakovat.
+- **Dotaz 3.9 (nestandardní stavy faktur, otázka 283):** stavy mimo známé a mimo „Upomínka…" a „Nutná ruční
+  kontrola…" nenašel. Našel ale 215 faktur s předponou **„Duplicitni - zkontrolovat (…)" bez čárky nad i**:
+  - 214 mimo archiv a 1 v archivu, dohromady 1,9 mil. Kč;
+  - všechny převedené ze staré databáze Faktur, všechny s příznakem duplicity, žádná s platbou;
+  - uvnitř jsou jen známé stavy: 175× „Ke kontrole úhrady", 25× „Ke schválení" a 14× „Upomínka".
+
+  Dalších 8 faktur má předponu s čárkou („Duplicitní…") a vznikly už v nové databázi.
+- **Co by se stalo bez opravy:** většinu logiky drží příznak duplicity, takže dnes se tyhle faktury správně
+  berou jako možné duplicity. Ale:
+  - „Není duplicita" (krok 7) by stav s předponou nechal. Faktura by pak bez příznaku spadla do nákladů
+    i do „Otevřeno k úhradě", přitom by nešla zaplatit ani schválit z fronty.
+  - Vnitřní stav ani kontrola souladu v databázi předponu bez čárky nepoznaly.
+  - Filtr „Ke schválení v Možných duplicitách" by 25 řádků „Duplicitni … (Ke schválení)" nenašel.
+- **Oprava (`61d31d5`, kontroly doplněné po nezávislé kontrole v `6a9f6e7`):** kód kroků 4, 5, 7 a 9 i appka berou „Duplicitni" a „Duplicitní" jako jednu předponu
+  (otázka 285). Data jsem neměnil. Nové kontroly:
+  - `krok117`: společné příklady SQL/TS, „Není duplicita" u majitelky i správce, pojistky přihlášeného, kontrola
+    souladu (CHECK), náklady;
+  - `krok114`: schválení;
+  - node testy `finance-duplicity` a `faktury-filtry`.
+
+  Čísla:
+  - Celý řetěz na `61d31d5`: **6 307 kontrol**, spadl jen `krok101`. To jsou 4 nové kontroly v `krok117`. Node
+    testy 135 ze 135, `tsc` bez chyb.
+  - Na `6a9f6e7` přibyly v `krok117` další 2 kontroly (140 celkem) a v `finance-duplicity` 3 případy (96 kontrol).
+  - **Schválná rozbití:** 20 běhů, z nich 19 shodilo svou kontrolu hned. Každou část opravy jsem rozbil zvlášť, SQL
+    i TypeScript (vnitřní stav dvěma způsoby).
+  - Jedno rozbití nejdřív prošlo. Rozbilo samotnou kontrolu „jeden filtr = jedna definice" a ve scénáři v tu chvíli
+    nezůstal žádný řádek „Duplicitni…" bez příznaku, na kterém by kontrola mohla spadnout. Po doplnění řádku
+    z převodu (`6a9f6e7`) spadla i ona.
+  - **Nezávislá kontrola opravy:** našla 8 věcí a ověřovatel všechny potvrdil. Šlo o mezery v kontrolách a v dotazu
+    3.9, ne o chybu v kódu. Doplněno v `6a9f6e7`. Zbývají dvě drobnosti, které výsledek nemění: popisek skupiny
+    v suchém běhu kroku 9 („duplicita" místo „mimo schválené" u předpony bez příznaku) a mrtvá pojistka v „Není
+    duplicita".
+
 ## Čísla — a z čeho jsou
 
 Na commitu oprav `b3f7a78` (16. 12.):
@@ -161,9 +209,11 @@ Node testy 135 ze 135 (12 797 řádků OK). `tsc` bez chyb.
 - **Před `db push`:**
   1. **Zkouška 11 na kopii databáze.** Postup je v `docs/hlaseni/finance-faze0-zkouska-11.md`. Na kopii se
      nasadí všech 9 migrací, porovná se otisk dat před a po a změří se suchý běh úklidu. Nově je tam i dotaz
-     3.9 na nestandardní stavy faktur. Na ostrých datech se to pouštět nemá.
-  2. **Otázka 200:** krok 6 zavádí jedinečné IČO dodavatele v Kontaktech. Pokud dnes dva kontakty mají
-     stejné IČO, migrace spadne. Čtecí dotaz je v hlavičce migrace `20261210150000`.
+     3.9 na nestandardní stavy faktur (ten jsem 16. 12. pustil i nad ostrou databází, jen čtení). Na ostrých
+     datech se celá zkouška pouštět nemá. Na tomhle počítači ji udělat nejde, chybí Docker i `psql`.
+  2. **Otázka 200:** krok 6 zavádí jedinečné IČO dodavatele v Kontaktech. Pokud dva kontakty mají stejné IČO,
+     migrace spadne. 16. 12. byly Kontakty prázdné, takže projde. Těsně před `db push` čtecí dotaz z hlavičky
+     migrace `20261210150000` zopakovat.
   3. **Otázka 148:** vymyšlený výpis by mohl „zaplatit" fakturu.
   4. ~~Zelené CI na PR~~: splněno 16. 12., na `6cb4363` prošlo všech 5 kontrol včetně workflow Databáze.
 - **Krok 8 potřebuje platný klíč AI.** Bez něj nejde pustit ani vzorek 20 dokladů, který měří kvalitu a cenu
@@ -175,7 +225,7 @@ Node testy 135 ze 135 (12 797 řádků OK). `tsc` bez chyb.
 
 ## Otázky
 
-Do `otazky.md` přibyly otázky **161–266, 283 a 284**:
+Do `otazky.md` přibyly otázky **161–266 a 283–285**:
 
 - 161–179: krok 4;
 - 180–189: krok 5;
@@ -183,7 +233,8 @@ Do `otazky.md` přibyly otázky **161–266, 283 a 284**:
 - 220–259: kroky 7 a 8;
 - 260–266: krok 9;
 - 283: které stavy faktury smí člověk zapsat ručně;
-- 284: smí se upomínka schválit jako faktura.
+- 284: smí se upomínka schválit jako faktura;
+- 285: předponu „Duplicitni" bez čárky čte kód, data se nepřevádějí.
 
 Otázka 264 je po sloučení přepsaná: suchý běh i hromadné označení nechávám jen majiteli, i když krok 4 přinesl
 právo schvalovat. Právo schvalovat se totiž měří na jedné částce, ne na dávce 200 faktur.
