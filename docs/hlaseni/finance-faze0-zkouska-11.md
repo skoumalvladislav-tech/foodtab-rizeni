@@ -198,14 +198,16 @@ select stav, archivovano, count(*) as faktur
                                   'Částečně uhrazeno', 'Uhrazeno')
    and coalesce(stav, '') not like 'Upomínka%'
    and coalesce(stav, '') not like 'Nutná ruční kontrola%'
-   and coalesce(stav, '') not similar to 'Duplicitní - zkontrolovat \((Ke schválení|Odmítnuto|Ke kontrole úhrady|Neuhrazeno|Částečně uhrazeno|Uhrazeno|Upomínka%|Nutná ruční kontrola%)\)'
+   and coalesce(stav, '') not similar to 'Duplicitn(í|i) - zkontrolovat \((Ke schválení|Odmítnuto|Ke kontrole úhrady|Neuhrazeno|Částečně uhrazeno|Uhrazeno|Upomínka%|Nutná ruční kontrola%)\)'
  group by stav, archivovano
  order by faktur desc;
 ```
 
 Když něco vrátí, je to otázka pro majitele: takové faktury se dnes
 počítají jako schválený náklad a obnova z archivu je hlídá jen u
-vyjmenovaných schválených stavů.
+vyjmenovaných schválených stavů. Předpona bez diakritiky „Duplicitni…"
+(stará databáze Faktur, 215 řádků 16. 12.) je standardní — kód ji bere
+jako „Duplicitní…" (otázka 285), proto ji dotaz nevrací.
 
 Po migracích jde na kopii pustit i suchý běh kroku 9
 (`docs/hlaseni/finance-sucha-uhrada.sql`, BLOK 1 a BLOK 2 — s vybranou

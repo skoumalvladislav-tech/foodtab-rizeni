@@ -113,6 +113,10 @@ const f = (o) => ({
     ['předpona malými', f({ stav: 'duplicitní - zkontrolovat (Neuhrazeno)' }), 'mozna_duplicita'],
     ['předpona kolem Uhrazeno', f({ stav: 'Duplicitní - zkontrolovat (Uhrazeno)' }), null],
     ['předpona kolem Ke schválení', f({ stav: 'Duplicitní - zkontrolovat (Ke schválení)' }), null],
+    // Předpona bez diakritiky (stará databáze Faktur, dotaz 3.9 zkoušky 11, 16. 12.).
+    ['předpona bez diakritiky', f({ stav: 'Duplicitni - zkontrolovat (Neuhrazeno)' }), 'mozna_duplicita'],
+    ['předpona bez diakritiky kolem Ke schválení (s příznakem, jako živé řádky)', f({ dup: true, stav: 'Duplicitni - zkontrolovat (Ke schválení)' }), null],
+    ['předpona bez diakritiky kolem Uhrazeno', f({ stav: 'Duplicitni - zkontrolovat (Uhrazeno)' }), null],
     ['rozhodnuto „je"', f({ dup: true, roz: 'je' }), null],
     ['rozhodnuto „je" s předponou', f({ dup: true, roz: 'je', stav: 'Duplicitní - zkontrolovat (Neuhrazeno)' }), null],
     ['rozhodnuto „možná"', f({ dup: true, roz: 'mozna' }), 'mozna_duplicita'],
@@ -459,7 +463,7 @@ const ZDE = (k) => `${S[k]}`
   projit('lib')
   const vyjimky = (c) => c === 'lib/faktury-types.ts' || /^lib\/faktury-(prijem|prevod)/.test(c) || c.startsWith('app/api/uloha/faktury-z-emailu')
   const VLASTNI = [
-    /['"`]Duplicitní%/, /ilike\.\\?"?Duplicitn/, /startsWith\(\s*['"]duplicitn/i, /\.eq\(\s*['"]duplicita['"]\s*,\s*false/,
+    /['"`]Duplicitní%/, /['"`]Duplicitni%/, /ilike\.\\?"?Duplicitn/, /startsWith\(\s*['"]duplicitn/i, /\.eq\(\s*['"]duplicita['"]\s*,\s*false/,
     /\.filter\(\(\w+\) => !?\w+\.is_duplicate\)/, /&& !\w+\.is_duplicate\b/, /\.is_duplicate \? /,
   ]
   const vlastni = soubory.filter((c) => !vyjimky(c)).flatMap((c) => {

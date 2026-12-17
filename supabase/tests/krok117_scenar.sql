@@ -978,11 +978,14 @@ select pg_temp.spadne_hlaskou(format($s$update public.faktury set stav = 'Duplic
   '42501', 'ručně zapsat nejde') as z_bd_zapis \gset
 select pg_temp.spadne_hlaskou(format($s$update public.faktury set stav = 'Ke schválení' where id = %L$s$, :'p18'),
   '42501', 'předponu') as z_bd_odebrat \gset
+select pg_temp.zmeneno(format($s$update public.faktury set poznamka_kontroly = 'ověřit u dodavatele' where id = %L$s$, :'p18')) as z_bd_jine \gset
 reset role;
 select set_config('test.user_id', '', false);
 select pg_temp.check('přihlášený: předponu bez diakritiky („Duplicitni…") nezapíše ani neodstraní (42501), stav zůstane',
   :'z_bd_zapis'::boolean and :'z_bd_odebrat'::boolean
   and pg_temp.stav(:'ks1') = 'Ke schválení' and pg_temp.stav(:'p18') = 'Duplicitni - zkontrolovat (Ke schválení)');
+select pg_temp.check('zkouška 11: řádek s předponou bez diakritiky jde přihlášenému upravit, když se stav nemění (archiv, poznámka) — změněno: ' || :'z_bd_jine',
+  :'z_bd_jine' = '1' and pg_temp.stav(:'p18') = 'Duplicitni - zkontrolovat (Ke schválení)');
 select pg_temp.check('CHECK: „neni" s předponou bez diakritiky („Duplicitni…") — 23514',
   pg_temp.spadne_hlaskou(format($s$update public.faktury set stav = 'Duplicitni - zkontrolovat (Ke kontrole úhrady)' where id = %L$s$, :'e3'),
     '23514', 'faktury_duplicita_souhlasi'));
@@ -1409,6 +1412,9 @@ select pg_temp.faktura(:'firma_d', 'K117 Převod Pekárna', null, 'PD-1', 12000)
 select pg_temp.faktura(:'firma_d', 'K117 Převod Pekárna', null, 'PD-1', 12000) as d_k \gset
 select pg_temp.faktura(:'firma_d', 'K117 Převod Mlýn', null, 'PN-1', 13000) as d_n1 \gset
 select pg_temp.faktura(:'firma_d', 'K117 Převod Mlýn', null, 'PN-1', 13000) as d_n \gset
+-- „Není", kterému převod vrátí předponu BEZ diakritiky a bez příznaku (16. 12.).
+select pg_temp.faktura(:'firma_d', 'K117 Převod Mlýn B', null, 'PM-1', 13100) as d_m1 \gset
+select pg_temp.faktura(:'firma_d', 'K117 Převod Mlýn B', null, 'PM-1', 13100) as d_m \gset
 select pg_temp.faktura(:'firma_d', 'K117 Převod Sklad', null, 'PJ-1', 14000) as d_j1 \gset
 select pg_temp.faktura(:'firma_d', 'K117 Převod Sklad', null, 'PJ-1', 14000) as d_j \gset
 -- Starý řádek s předponou (před krokem 7 bez odkazu) a jeho originál.
@@ -1419,6 +1425,7 @@ update public.faktury set duplicita_rozhodnuti = null, duplicita_original = null
 set role authenticated;
 select set_config('test.user_id', :'cmaj', false);
 select pg_temp.rozhodni(:'firma_d', :'d_n', 'neni', 'Jiná dodávka, ověřeno') as r_dn \gset
+select pg_temp.rozhodni(:'firma_d', :'d_m', 'neni', 'Jiná dodávka, ověřeno') as r_dm \gset
 select pg_temp.rozhodni(:'firma_d', :'d_j', 'je', 'Tentýž doklad dvakrát') as r_dj \gset
 select pg_temp.rozhodni(:'firma_d', :'d_s', 'je', 'Tentýž soubor dvakrát') as r_ds \gset
 select pg_temp.rozhodni(:'firma_d', :'d_t', 'je', 'Dvakrát poslaný doklad') as r_dt \gset
@@ -1450,6 +1457,8 @@ select pg_temp.zmeneno(format($s$update public.faktury set duplicita = false, pr
 select pg_temp.zmeneno(format($s$update public.faktury set stav = 'Duplicitní - zkontrolovat (Ke kontrole úhrady)', duplicita = true,
                                   prevedeno_kdy = clock_timestamp() where id = %L$s$, :'d_n')) as pr_n \gset
 select pg_temp.zmeneno(format($s$update public.faktury set poznamka_kontroly = 'ze staré databáze', prevedeno_kdy = clock_timestamp() where id = %L$s$, :'d_j')) as pr_j \gset
+select pg_temp.zmeneno(format($s$update public.faktury set stav = 'Duplicitni - zkontrolovat (Ke kontrole úhrady)', duplicita = false,
+                                  prevedeno_kdy = clock_timestamp() where id = %L$s$, :'d_m')) as pr_m \gset
 select pg_temp.dup(:'d_j') as d_j_pred \gset
 select pg_temp.zmeneno(format('delete from public.faktury where id = %L', :'d_j1')) as pr_smaz \gset
 select pg_temp.dup(:'d_t') as d_t_pred \gset
@@ -1470,6 +1479,10 @@ select pg_temp.check('převod: „není", kterému stará databáze vrátila př
   :'pr_n' = '1' and pg_temp.dup(:'d_n') = '-|true|-|-'
   and (select duplicita_vysvetleni is null and app.faktura_duplicita(duplicita_rozhodnuti, duplicita, stav) = 'mozna'
          from public.faktury where id = :'d_n'));
+select pg_temp.check('převod: „není", kterému stará databáze vrátila předponu BEZ diakritiky a bez příznaku — zápis projde, rozhodnutí se zapomene (jinak CHECK 23514) — naměřeno: '
+    || :'r_dm' || ' / ' || :'pr_m' || ' / ' || pg_temp.dup(:'d_m'),
+  :'r_dm' = 'ok:Ke kontrole úhrady' and :'pr_m' = '1' and pg_temp.dup(:'d_m') = '-|false|-|-'
+  and (select app.faktura_duplicita(duplicita_rozhodnuti, duplicita, stav) = 'mozna' from public.faktury where id = :'d_m'));
 select pg_temp.check('převod: souhlasné „je" zůstane i s odkazem — naměřeno: ' || :'pr_j' || ' / ' || :'d_j_pred',
   :'pr_j' = '1' and :'d_j_pred' = 'je|true|' || :'d_j1' || '|udaje');
 select pg_temp.check('převod smaže originál potvrzené duplicity (probiha, brána pustí vynulování odkazu u kopie) — smazáno: ' || :'pr_smaz',
