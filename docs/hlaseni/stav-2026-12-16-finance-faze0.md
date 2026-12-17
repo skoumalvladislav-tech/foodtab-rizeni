@@ -29,12 +29,17 @@ a opravy po ní.
   „Duplicitní". „Není duplicita" by u nich nechalo stav s předponou a faktura by se počítala do nákladů
   a „Otevřeno k úhradě", ale nešla by zaplatit ani schválit. Opraveno v `61d31d5` a `6a9f6e7`, kód teď bere obě podoby
   (otázka 285). Podrobně v oddílu „Čtecí dotazy nad ostrou databází".
+- **Předpověď `db push` nad ostrou databází (17. 12.): všech 45 podmínek splněno.** Žádná z 9 migrací by
+  nespadla a stará data se nezmění. Přibude jen 22 výchozích kategorií nákladů a nové právo „Schvalovat nákupy
+  a platby". Podrobně v oddílu „Předpověď `db push`".
 - **Před `db push` jsou potřeba dvě věci** (podrobně v „Co čeká na Šéfíka"):
-  1. zkouška 11 na kopii databáze (na tomhle počítači nejde, chybí Docker i `psql`);
-  2. rozhodnout otázku 148.
+  1. rozhodnout otázku 148;
+  2. těsně před nasazením znovu pustit předpověď `docs/hlaseni/finance-faze0-predpoved-db-push.sql`, aspoň dotazy
+     #37 (jedinečné IČO dodavatelů) a #44 (zámky a dlouhé transakce).
 
-  Zelené CI je splněné (16. 12.). Čtecí dotaz k otázce 200 jsem pustil: Kontakty jsou prázdné, takže migrace
-  kroku 6 projde. Těsně před `db push` ho je potřeba zopakovat, data se mohou změnit.
+  Zelené CI je splněné (16. 12.). Zkouška 11 na kopii databáze se na tomhle počítači udělat nedá (chybí Docker
+  i `psql`). Její hlavní otázku, jestli `db push` neselže a nezmění stará data, zodpověděla předpověď. Kopie by
+  navíc změřila rychlost úklidu starých faktur.
 - **Počítač se během práce opakovaně vypnul nebo usnul.** Vypnul se 1., 2., 3. a 8. 12., v noci na
   14. 12. usnul a 16. 12. ráno se restartoval. Rozdělanou práci jsem pokaždé vrátil do čistého stavu a navázal,
   nic se neztratilo.
@@ -112,6 +117,33 @@ Našla 9 věcí. Každou zvlášť ověřoval protivník: **5 potvrdil, 4 vyvrá
 - **Necháno, s otázkou:**
   - Staré řádky s nestandardním stavem zůstávají, jak jsou. Najde je nový čtecí dotaz 3.9 ve zkoušce 11.
   - Schválit jde i upomínka (otázka 284).
+
+## Předpověď `db push` (17. 12.)
+
+Zkouška 11 potřebuje kopii databáze, a tu na tomhle počítači vyrobit nejde. Na hlavní otázku, jestli nasazení
+na dnešních datech projde a co změní, jsem proto odpověděl čtecími dotazy nad ostrou databází:
+
+- **Jak vznikly:** jeden agent prošel všech 9 migrací a sepsal každý příkaz, který sahá na existující data nebo je
+  ověřuje. Ke každému napsal čtecí dotaz s podmínkou úspěchu. Šlo o unikátní indexy, kontroly a cizí klíče bez
+  NOT VALID, NOT NULL, změny dat, DO bloky a závislosti na objektech a právech. Druhý agent soupis nezávisle
+  prověřil: doplnil 3 chybějící rizika (vlastník objektů a práva role postgres, mazání indexu bez CASCADE,
+  zámky a dlouhé transakce) a 8 dotazů opravil. Opravené dotazy ověřil schválnými rozbitími v PGlite.
+- **Výsledek:** 45 dotazů, jen `select`, **všech 45 podmínek splněno**:
+  - historie migrací sedí: 204 verzí, poslední `20261208100000`, žádné razítko Fáze 0 v databázi;
+  - žádná ze 198 nových funkcí ani nová tabulka, sloupec, omezení či spoušť ještě neexistuje;
+  - unikátní indexy (pobočky, zaměstnanci, zařazení, dodavatelé) ani kontroly nenajdou konflikt;
+  - vlastník objektů a práva sedí, nic nedrží zámek;
+  - PostgreSQL 17, UTF8.
+- **Co se změní:**
+  - 22 výchozích kategorií nákladů pro jedinou firmu, s 22 řádky auditu;
+  - nové právo `finance.approve` v katalogu, které majitel má automaticky;
+  - převod zdroje pohybů z banky se týká 0 řádků, banka nemá pohyby.
+
+  Faktury, párování a kontakty se nezmění: dostanou jen nové prázdné sloupce. Všech 223 faktur s předponou
+  má příznak duplicity, takže nová kontrola souladu nic neporuší.
+- **Pozor:** role postgres má `statement_timeout` 2 minuty. Žádná migrace by se k tomu ani nepřiblížila
+  (faktur je 3 176), ale kdyby `db push` spadl na časový limit, je to tohle.
+- Dotazy jsou v `docs/hlaseni/finance-faze0-predpoved-db-push.sql`. Výsledky v repozitáři nejsou, je veřejný.
 
 ## Čtecí dotazy nad ostrou databází (16. 12. večer)
 
@@ -207,15 +239,14 @@ Node testy 135 ze 135 (12 797 řádků OK). `tsc` bez chyb.
 ## Co čeká na Šéfíka
 
 - **Před `db push`:**
-  1. **Zkouška 11 na kopii databáze.** Postup je v `docs/hlaseni/finance-faze0-zkouska-11.md`. Na kopii se
-     nasadí všech 9 migrací, porovná se otisk dat před a po a změří se suchý běh úklidu. Nově je tam i dotaz
-     3.9 na nestandardní stavy faktur (ten jsem 16. 12. pustil i nad ostrou databází, jen čtení). Na ostrých
-     datech se celá zkouška pouštět nemá. Na tomhle počítači ji udělat nejde, chybí Docker i `psql`.
-  2. **Otázka 200:** krok 6 zavádí jedinečné IČO dodavatele v Kontaktech. Pokud dva kontakty mají stejné IČO,
-     migrace spadne. 16. 12. byly Kontakty prázdné, takže projde. Těsně před `db push` čtecí dotaz z hlavičky
-     migrace `20261210150000` zopakovat.
-  3. **Otázka 148:** vymyšlený výpis by mohl „zaplatit" fakturu.
-  4. ~~Zelené CI na PR~~: splněno 16. 12., na `6cb4363` prošlo všech 5 kontrol včetně workflow Databáze.
+  1. **Otázka 148:** vymyšlený výpis by mohl „zaplatit" fakturu.
+  2. **Předpověď znovu těsně před nasazením:** `docs/hlaseni/finance-faze0-predpoved-db-push.sql` (jen čtení),
+     aspoň #37 (jedinečné IČO dodavatelů, otázka 200) a #44 (zámky a dlouhé transakce). 17. 12. bylo splněno
+     všech 45 podmínek.
+  3. **Zkouška 11 na kopii databáze** (`docs/hlaseni/finance-faze0-zkouska-11.md`) je dál doporučená. Na tomhle
+     počítači ji udělat nejde, chybí Docker i `psql`. Hlavní otázku (spadne `db push`, změní stará data?)
+     zodpověděla předpověď. Kopie by navíc změřila rychlost úklidu starých faktur.
+  4. ~~Zelené CI na PR~~: splněno, naposledy na `68f7ecf` (všech 5 kontrol včetně workflow Databáze).
 - **Krok 8 potřebuje platný klíč AI.** Bez něj nejde pustit ani vzorek 20 dokladů, který měří kvalitu a cenu
   čtení. Klíč neplatí od 23. 11. Vzorek spouští majitel tlačítkem a stojí peníze.
 - **542 faktur ve frontě nemá soubor ve Foodtabu**, jen v OneDrive. Krok 8 je proto zatím nemá z čeho
@@ -283,7 +314,7 @@ právo schvalovat. Právo schvalovat se totiž měří na jedné částce, ne na
 ## Kde jsem skončil a co zbývá
 
 1. PR [skoumalvladislav-tech/foodtab-rizeni#203](https://github.com/skoumalvladislav-tech/foodtab-rizeni/pull/203) je otevřený, nesloučený. CI prošlo, čeká na vaše rozhodnutí.
-2. Před nasazením: tři zbývající body z „Co čeká na Šéfíka". Pak `db push` podle skillu `nasazeni`: ověřit napojený
+2. Před nasazením: body z „Co čeká na Šéfíka" (otázka 148, předpověď znovu těsně před nasazením). Pak `db push` podle skillu `nasazeni`: ověřit napojený
    projekt, `migration list` a pořadí razítek.
 3. Po nasazení: snímky obrazovek, suchý běh úklidu, a až bude platný klíč AI, vzorek 20 dokladů.
 

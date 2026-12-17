@@ -65,6 +65,12 @@ proto doporučuju A.
 
 ## 2. Pořadí migrací Fáze 0
 
+> **Bez kopie:** čtecí předpověď `db push` nad ostrou databází je
+> v [`finance-faze0-predpoved-db-push.sql`](finance-faze0-predpoved-db-push.sql)
+> (45 dotazů, jen `select`; 17. 12. 2026 všech 45 podmínek splněno). Zodpoví,
+> jestli migrace na dnešních datech projdou a co změní; otisk PŘED = PO ani
+> rychlost úklidu nenahrazuje.
+
 Ostrá databáze má (k 8. 12. 2026) všechny migrace z `main` až po
 `20261208100000_lide_archiv.sql`. Otevřená PR #202 čeká
 s `20261209100000_zaloha_z_karty.sql`. Migrace Fáze 0 se proto 8. 12. při
