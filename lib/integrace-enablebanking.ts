@@ -42,9 +42,16 @@
  *
  * Czech VS/KS/SS appka NEOČEKÁVÁ jako samostatná pole na příchozí
  * transakci — PSD2 feed je typicky jen volný text
- * (`remittance_information`). Appka ho uloží do poznámky, NEZKOUŠÍ
- * ho regexem rozpadnout na VS/KS/SS (nejistý rozpad by byl horší než
- * žádný — zadání: „appka nesmí domýšlet").
+ * (`remittance_information`). Appka ho uloží do poznámky a vytáhne
+ * z něj jen jednoznačný VS (`vsZTextu`, lib/banka/vs-z-textu.ts —
+ * Finance Fáze 0, krok 2, bod 10): číslo hned za značkou „VS", dva různé
+ * symboly = žádný. KS/SS nerozpadá (párování je nepotřebuje).
+ *
+ * VS vstupuje do otisku pohybu (app.otisk_pohybu) — pohyb stažený
+ * před touhle změnou a znovu po ní by dostal jiný otisk. Dnes to nevadí:
+ * Enable Banking zatím připojené není a pohyb od něj v databázi není
+ * žádný (audit Fáze 0); a pohyb s id od banky (entry_reference) se proti
+ * dvojímu zápisu hlídá podle id, ne podle otisku.
  */
 
 import 'server-only'
@@ -52,6 +59,7 @@ import 'server-only'
 import { createPrivateKey, createSign } from 'node:crypto'
 
 import type { BankDataProvider, VysledekOvereni, VysledekZustatku, VysledekTransakci } from './bank-provider-contract.ts'
+import { vsZTextu } from './banka/vs-z-textu.ts'
 
 const ZAKLAD = 'https://api.enablebanking.com'
 
@@ -171,7 +179,10 @@ async function nactiTransakce(ucetId: string, token: string, od: string, doData:
         castkaHaleru: Math.round(Math.abs(castka) * 100),
         mena: t.transaction_amount.currency,
         protistrana: t.creditor?.name || t.debtor?.name || '',
-        vs: '', // PSD2 feed nedává VS jako vlastní pole — appka ho nezkouší regexem vytáhnout.
+        // Účet protistrany appka z téhle odpovědi zatím nečte — nedomýšlí se.
+        protiucet: '',
+        // PSD2 feed nedává VS jako vlastní pole — jen jednoznačný VS z textu platby.
+        vs: vsZTextu((t.remittance_information ?? []).join(' ')),
         poznamka: (t.remittance_information ?? []).join(' '),
         externiId: t.entry_reference,
       }
@@ -217,11 +228,12 @@ export async function nactiBanky(): Promise<{ stav: 'ok'; banky: NabizenaBanka[]
 type EbAuthOdpoved = { url: string }
 
 /**
- * Zahájení souhlasu (PSD2 redirect). `navratovaAdresa` si appka
- * SAMA opatří o `?pripojeni=<id>` — Enable Banking k ní jen přidá
- * `code`/`state`/`error` (ověřeno živě: „additional parameters added
- * in its query string"), appka tedy svoje id z adresy dostane zpátky
- * beze ztráty i bez spoléhání na `state`.
+ * Zahájení souhlasu (PSD2 redirect). Enable Banking k `navratovaAdresa`
+ * přidá `code`/`state`/`error` (ověřeno živě: „additional parameters
+ * added in its query string"). Id připojení a pokus nese PODEPSANÝ
+ * `state` (lib/kb-adaa-stav.ts, fáze `enablebanking`) — z nepodepsané
+ * adresy je dřív šlo podvrhnout (kontrola 2. 12., kolo 4). Bez `state`
+ * se pošle návratová adresa jako dřív.
  *
  * Platnost souhlasu appka žádá na 90 dní — rozumný strop, NE
  * domyšlené maximum konkrétní banky (to appka čte z `nactiBanky()`
@@ -230,6 +242,7 @@ type EbAuthOdpoved = { url: string }
 async function zahajitPripojeni(
   navratovaAdresa: string,
   aspspNazev: string,
+  state?: string,
 ): Promise<{ stav: 'ok'; presmerovatNa: string } | { stav: 'chyba'; duvod: string }> {
   if (!jeNakonfigurovano()) return { stav: 'chyba', duvod: NENAKONFIGUROVANO }
   let token: string
@@ -248,7 +261,7 @@ async function zahajitPripojeni(
       aspsp: { name: aspspNazev, country: 'CZ' },
       access: { valid_until: platnostDo },
       redirect_url: navratovaAdresa,
-      state: navratovaAdresa,
+      state: state ?? navratovaAdresa,
       psu_type: 'business',
     }),
   })
@@ -331,7 +344,7 @@ export const enableBankingProvider: BankDataProvider = {
     soukromeUcty: true,
     dostupneZustatky: ['knihovni', 'disponibilni'],
     historieDnu: null, // závisí na bance (`maximum_consent_validity` z GET /aspsps), appka si nevymýšlí číslo
-    vsReference: false, // PSD2 feed = volný text, appka ho nerozpadává
+    vsReference: false, // PSD2 feed = volný text; VS jen jednoznačný z textu (vsZTextu), KS/SS ne
     pendingTransakce: true,
     inkrementalniSync: false,
   },

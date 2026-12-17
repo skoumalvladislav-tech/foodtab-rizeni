@@ -1,4 +1,4 @@
-import { FILTR_KE_KONTROLE, STAV_ODMITNUTO } from './faktury-types.ts'
+import { FILTR_DUPLICITY, FILTR_KE_KONTROLE, STAV_ODMITNUTO } from './faktury-types.ts'
 
 /**
  * Sdílené filtry nad tabulkou `public.faktury` (česká jména sloupců; do
@@ -13,8 +13,21 @@ export type FakturyFiltry = {
   kontrola: boolean
   mesic?: string
   dodavatel?: string
+  /** Dodavatel z registru (faktury.dodavatel_id, krok 6) — jen platné UUID (dodavatelIdZAdresy). */
+  dodavatelId?: string
   hledat: string
   duplicity: boolean
+}
+
+const VZOR_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+/**
+ * `?dodavatel_id=` z adresy: jen tvar UUID, jinak `undefined` (filtr se
+ * nepoužije). Neplatná hodnota by v PostgREST skončila chybou typu
+ * a prázdným seznamem.
+ */
+export function dodavatelIdZAdresy(hodnota: string | null | undefined): string | undefined {
+  return typeof hodnota === 'string' && VZOR_UUID.test(hodnota) ? hodnota.toLowerCase() : undefined
 }
 
 /** Escapuje % a _ (speciální znaky v Postgres ILIKE) i uvozovky, ať jde uživatelský
@@ -42,11 +55,14 @@ export function pouzitFiltry(dotaz: any, f: FakturyFiltry): any {
     dotaz = dotaz.gte('duzp', od).lt('duzp', do_)
   }
   if (f.dodavatel) dotaz = dotaz.eq('dodavatel', f.dodavatel)
+  if (f.dodavatelId) dotaz = dotaz.eq('dodavatel_id', f.dodavatelId)
   if (f.hledat) {
     const vzor = `%${escapovatHledani(f.hledat)}%`
     dotaz = dotaz.or(`dodavatel.ilike."${vzor}",cislo_faktury.ilike."${vzor}",variabilni_symbol.ilike."${vzor}",email_predmet.ilike."${vzor}"`)
   }
-  if (f.duplicity) dotaz = dotaz.eq('duplicita', true)
+  // Možné i potvrzené duplicity — příznak i stará předpona „Duplicitní…"
+  // (jedna definice, lib/faktury-types.ts; krok 7).
+  if (f.duplicity) dotaz = dotaz.or(FILTR_DUPLICITY)
 
   return dotaz
 }

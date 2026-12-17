@@ -7,7 +7,8 @@ import { odkazNaPrihlaseni } from '@/lib/prihlaseni-adresa'
 import Sdeleni from '@/app/sdeleni'
 import Nadpis from '../../../nadpis'
 import { zalozitFakturu } from '../akce'
-import { MENY_RUCNIHO_ZADANI, STAVY_RUCNIHO_ZADANI } from '@/lib/faktury-types'
+import { MENY_RUCNIHO_ZADANI } from '@/lib/faktury-types'
+import { NAZEV_PRAVA_SCHVALOVAT } from '@/lib/schvalovani'
 
 export const dynamic = 'force-dynamic'
 
@@ -125,12 +126,6 @@ export default async function FakturyNova({
               </select>
             </label>
             <label>
-              <span style={popisek}>Stav úhrady</span>
-              <select name="status" defaultValue="Ke kontrole úhrady" style={pole}>
-                {STAVY_RUCNIHO_ZADANI.map((s) => <option key={s} value={s}>{s}</option>)}
-              </select>
-            </label>
-            <label>
               <span style={popisek}>Datum vystavení</span>
               <input type="date" name="issue_date" style={pole} />
             </label>
@@ -148,6 +143,13 @@ export default async function FakturyNova({
             <span style={popisek}>Odkaz na PDF (OneDrive, volitelné)</span>
             <input type="url" name="onedrive_url" placeholder="https://..." style={pole} />
           </label>
+
+          {/* Krok 4: stav určí databáze (zalozit_fakturu), ne formulář. */}
+          <p style={{ margin: 0, fontSize: '12.5px', color: 'var(--muted)' }}>
+            Kdo má právo „{NAZEV_PRAVA_SCHVALOVAT}“ a částka se vejde do jeho limitu, uloží fakturu rovnou
+            schválenou (Ke kontrole úhrady). Jinak počká ve frontě ke schválení. IČO, číslo faktury
+            i variabilní symbol jsou nepovinné — doklad bez IČO se uloží stejně.
+          </p>
 
           <div style={{ display: 'flex', gap: '10px', borderTop: '1px solid var(--line)', paddingTop: '14px' }}>
             <button type="submit" className="ft-tl ft-tl-hlavni">Uložit fakturu</button>

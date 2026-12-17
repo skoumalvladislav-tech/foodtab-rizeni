@@ -7,11 +7,9 @@ import { getCurrentTenantId, zkusPristup } from '@/lib/firma'
 import { fakturyFirmy, pristupKFakturam, type PristupKFakturam } from '@/lib/faktury-pristup'
 import { halereZFormulare } from '@/lib/faktury-sloupce'
 import { typPrilohy, MAX_VELIKOST_PRILOHY } from '@/lib/faktury-prevod'
-import { MENY_RUCNIHO_ZADANI, STAV_KE_SCHVALENI, STAV_UHRAZENO, STAVY_RUCNIHO_ZADANI } from '@/lib/faktury-types'
-import { klientUlohy } from '@/lib/supabase/uloha'
-import { STAVY_PRO_RUCNI_UHRAZENI, stavPoVraceni } from '@/lib/finance-parovani'
+import { MENY_RUCNIHO_ZADANI, STAV_KE_SCHVALENI, STAV_ODMITNUTO, stavDuplicity } from '@/lib/faktury-types'
 import { TENANT_SCOPE_SEGMENT } from '@/lib/authz'
-import { getServerSupabase } from '@/lib/supabase/server'
+import { PROC_NESMI_RUCNE, smiSchvalit } from '@/lib/schvalovani'
 
 /**
  * Server akce modulu Faktury.
@@ -61,8 +59,37 @@ function nepovinnePole(formData: FormData, nazev: string): string | null {
   return hodnota ? hodnota : null
 }
 
-/** Faktura má párování plateb (i zrušené) — databáze ji smazat nedovolí (cizí klíč). */
-const MA_PAROVANI = 'Faktura má v Platbách párování s platbou (i zrušené), proto ji nejde smazat — historie plateb musí zůstat dohledatelná. Archivujte ji.'
+/**
+ * Faktura má párování s platbou nebo ruční úhradu (i zrušené) — databáze
+ * ji smazat nedovolí (cizí klíč). Automatický návrh, který nikdo
+ * nepotvrdil, smazání nebrání: smaže ho spolu s fakturou databáze
+ * (spoušť trg_faktury_smazat_navrhy, Finance Fáze 0, krok 2).
+ */
+const MA_PAROVANI = 'Faktura má v Platbách párování s platbou nebo ruční úhradu (i zrušené), proto ji nejde smazat — historie plateb musí zůstat dohledatelná. Archivujte ji.'
+
+const VZOR_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+/**
+ * Duplicity se nemažou (Finance Fáze 0, krok 7): o (možné) duplicitě se
+ * rozhoduje v Možných duplicitách — „Je duplicita" ji vyřadí ze součtů,
+ * „Není duplicita" s důvodem ji vrátí. Databáze smazání odmítne sama
+ * (spoušť trg_faktury_duplicita_mazani, i pro REST); tahle kontrola jen
+ * řekne větu dřív, i před nasazením migrace.
+ */
+const JE_DUPLICITA = 'Faktura je označená jako duplicita nebo možná duplicita — nemaže se ani neodmítá. Rozhodněte o ní ve Fakturách → Možné duplicity (z archivu ji nejdřív obnovte).'
+
+/** Je faktura (možná) duplicita? Podle jedné definice (lib/faktury-types.ts). Chyba čtení = nevíme → null. */
+async function duplicitaFaktury(p: OtevreneFaktury, id: string): Promise<boolean | null> {
+  const { data, error } = await fakturyFirmy(p, 'status:stav, is_duplicate:duplicita').eq('id', id).maybeSingle()
+  if (error || !data) return null
+  return stavDuplicity(data as unknown as { status: string; is_duplicate: boolean }) !== null
+}
+
+/** Hláška chyby smazání pro člověka: párování (cizí klíč), duplicita (spoušť), jinak obecná. */
+function hlaskaSmazani(error: { code?: string; message: string }, zalozni: string): string {
+  if (error.code === '23503') return MA_PAROVANI
+  return hlaskaProLidi(error, zalozni)
+}
 
 /** Ruční zadání faktury (papírový doklad, platba na místě) — viz `faktury/nova`. */
 export async function zalozitFakturu(formData: FormData): Promise<void> {
@@ -76,12 +103,13 @@ export async function zalozitFakturu(formData: FormData): Promise<void> {
   if (!dodavatel || castkaHaleru === null) {
     chyba('Vyplňte dodavatele a částku (nejvýš dvě desetinná místa).')
   }
-  // Stav a měna jen z nabídky formuláře — podvržený formulář by jinak
-  // založil fakturu rovnou „Uhrazeno" s libovolnou měnou.
-  const stav = nepovinnePole(formData, 'status') || 'Ke kontrole úhrady'
+  // Měna jen z nabídky formuláře. Stav formulář NEURČUJE (Finance Fáze 0,
+  // krok 4): rozhodne databáze (zalozit_fakturu) — kdo má právo
+  // „Schvalovat nákupy a platby" a vejde se do limitu, založí fakturu
+  // schválenou („Ke kontrole úhrady"), ostatní „Ke schválení".
   const mena = nepovinnePole(formData, 'currency') || 'CZK'
-  if (!STAVY_RUCNIHO_ZADANI.includes(stav) || !MENY_RUCNIHO_ZADANI.includes(mena)) {
-    chyba('Neplatný stav nebo měna faktury.')
+  if (!MENY_RUCNIHO_ZADANI.includes(mena)) {
+    chyba('Neplatná měna faktury.')
   }
 
   // Fotka/PDF do SOUKROMÉHO kbelíku (dřív veřejný faktury-pdf ve staré
@@ -104,32 +132,34 @@ export async function zalozitFakturu(formData: FormData): Promise<void> {
     prilohaCesta = cesta
   }
 
-  const { error } = await p.supabase.from('faktury').insert({
-    tenant_id: p.tenantId,
-    prijato_kdy: new Date().toISOString(),
-    email_odesilatel: null,
-    email_predmet: 'Ručně zadáno v appce',
-    dodavatel,
-    dodavatel_ico: nepovinnePole(formData, 'supplier_ico'),
-    cislo_faktury: nepovinnePole(formData, 'invoice_number'),
-    variabilni_symbol: nepovinnePole(formData, 'variable_symbol'),
-    castka_haleru: castkaHaleru,
-    mena,
-    datum_vystaveni: nepovinnePole(formData, 'issue_date'),
-    duzp: nepovinnePole(formData, 'duzp'),
-    splatnost: nepovinnePole(formData, 'due_date'),
-    ucet_dodavatele: nepovinnePole(formData, 'supplier_account'),
-    stav,
-    ke_kontrole: false,
-    odkaz_onedrive: nepovinnePole(formData, 'onedrive_url'),
-    priloha_cesta: prilohaCesta,
-    archivovano: false,
+  // Jen funkcí: přímý INSERT do schváleného stavu databáze přihlášenému
+  // odmítne (spoušť trg_faktury_hlida_uhradu). IČO, VS i číslo faktury
+  // jsou nepovinné — doklad bez IČO se uloží stejně.
+  const { data, error } = await p.supabase.rpc('zalozit_fakturu', {
+    p_tenant: p.tenantId,
+    p_dodavatel: dodavatel,
+    p_dodavatel_ico: nepovinnePole(formData, 'supplier_ico'),
+    p_cislo_faktury: nepovinnePole(formData, 'invoice_number'),
+    p_variabilni_symbol: nepovinnePole(formData, 'variable_symbol'),
+    p_castka_haleru: castkaHaleru,
+    p_mena: mena,
+    p_datum_vystaveni: nepovinnePole(formData, 'issue_date'),
+    p_duzp: nepovinnePole(formData, 'duzp'),
+    p_splatnost: nepovinnePole(formData, 'due_date'),
+    p_ucet_dodavatele: nepovinnePole(formData, 'supplier_account'),
+    p_odkaz_onedrive: nepovinnePole(formData, 'onedrive_url'),
+    p_priloha_cesta: prilohaCesta,
   })
 
-  if (error) chyba(error.message)
+  if (error) chyba(hlaskaProLidi(error, 'Fakturu se nepodařilo uložit — zkuste to znovu.'))
 
   revalidatePath(`/${rozsah}/finance/faktury`)
-  redirect(`/${rozsah}/finance/faktury/seznam`)
+  // Bez práva schvalovat (nebo nad limit) skončí ve frontě ke schválení —
+  // tam ji člověk uvidí i s vysvětlením.
+  const stav = (Array.isArray(data) ? data[0] : data) as { stav_faktury?: string } | null
+  redirect(stav?.stav_faktury === STAV_KE_SCHVALENI
+    ? `/${rozsah}/finance/faktury/schvaleni?zalozeno=ke-schvaleni`
+    : `/${rozsah}/finance/faktury/seznam`)
 }
 
 /** Upomínky — poznamená, že se dodavateli ozvalo (telefonem/mailem mimo appku).
@@ -156,107 +186,164 @@ export async function archivovatFakturu(formData: FormData): Promise<void> {
   redirect(`/${rozsah}/finance/faktury/seznam`)
 }
 
+/**
+ * Obnovit z archivu. Archiv vyřazuje fakturu z placení; obnovit fakturu
+ * ve schváleném stavu ji vrací k úhradě, takže to databáze pouští jen
+ * funkcí `obnovit_fakturu_z_archivu` s právem „Schvalovat nákupy
+ * a platby" na její částku (Finance Fáze 0, krok 4) — přímý zápis
+ * `archivovano: false` u schválené faktury odmítne spoušť.
+ */
 export async function obnovitFakturu(formData: FormData): Promise<void> {
   const rozsah = String(formData.get('rozsah') ?? '')
   const id = String(formData.get('id') ?? '')
   const p = await pripravit(rozsah, 'faktury.manage')
 
-  await p.supabase.from('faktury').update({ archivovano: false }).eq('tenant_id', p.tenantId).eq('id', id)
+  if (!VZOR_UUID.test(id)) redirect(`/${rozsah}/finance/faktury/seznam?chyba=${encodeURIComponent('Faktura se nenašla.')}`)
+  const { error } = await p.supabase.rpc('obnovit_fakturu_z_archivu', { p_tenant: p.tenantId, p_faktura: id })
   revalidatePath(`/${rozsah}/finance/faktury/seznam`)
+  if (error) {
+    redirect(`/${rozsah}/finance/faktury/seznam?chyba=${encodeURIComponent(hlaskaProLidi(error, 'Fakturu se nepodařilo obnovit — zkuste to znovu.'))}`)
+  }
   redirect(`/${rozsah}/finance/faktury/seznam`)
+}
+
+/** Hláška databáze pro člověka (česky, bez id), jinak obecná věta. */
+function hlaskaProLidi(error: { code?: string; message: string }, zalozni: string): string {
+  const vlastni = (error.code === '23514' || error.code === '42501' || error.code === 'P0001')
+    && !/violates|relation|constraint|function|column/i.test(error.message)
+  return vlastni ? error.message : zalozni
+}
+
+/**
+ * Ruční úhradu, započtení dobropisu, jejich zrušení a „Vrátit mezi
+ * neuhrazené" pouští databáze (app.smi_rucne_uhradit, Finance Fáze 0,
+ * krok 4) jen správci Faktur, který zároveň schvaluje bez limitu a za
+ * celou firmu. Její hláška jmenuje jen správu Faktur — tomu, kdo ji má
+ * a chybí mu právo schvalovat, by nedávala smysl.
+ */
+async function hlaskaRucnichUhrad(p: OtevreneFaktury, error: { code?: string; message: string }, zalozni: string): Promise<string> {
+  if (error.code === '42501' && !(await smiSchvalit(p.supabase, p.tenantId, { castkaHaleru: null, mena: null, pobockaId: null }))) {
+    return PROC_NESMI_RUCNE
+  }
+  return hlaskaProLidi(error, zalozni)
 }
 
 /**
  * Ručně „Uhrazeno" — zaplaceno mimo výpis (hotově, kartou, z jiného účtu).
- * Šéfík 8. 10. 2026: „…a nebo přesunout ručně". Jen ze SCHVÁLENÝCH stavů
- * (Ke kontrole úhrady, Neuhrazeno, Částečně uhrazeno): neschválený doklad,
- * upomínka nebo nečitelný dokument by se jinak přes „Uhrazeno" a „Vrátit
- * mezi neuhrazené" dostal mezi schválené faktury bez kontroly.
+ * Šéfík 8. 10. 2026: „…a nebo přesunout ručně". Finance Fáze 0, krok 2:
+ * „Ruční zaplaceno zůstává, ale s důvodem a autorem" — zapisuje se
+ * ruční úhrada (`rucne_uhradit_fakturu`: částka v měně faktury, důvod
+ * aspoň 5 znaků, autor = přihlášený) a stav přepočítá databáze ze všech
+ * plateb. Jen schválená faktura (Ke kontrole úhrady, Neuhrazeno,
+ * Částečně uhrazeno) — rozhoduje databáze, ne formulář.
  */
 export async function oznacitUhrazenou(formData: FormData): Promise<void> {
   const rozsah = String(formData.get('rozsah') ?? '')
   const id = String(formData.get('id') ?? '')
   // Faktury patří celé firmě — stav úhrady mění jen správce za celou firmu.
   const p = await pripravit(TENANT_SCOPE_SEGMENT, 'faktury.manage')
+  const chyba = (text: string): never => redirect(`/${rozsah}/finance/faktury/seznam?chyba=${encodeURIComponent(text)}`)
 
-  const { data } = await p.supabase.from('faktury').update({ stav: STAV_UHRAZENO })
-    .eq('tenant_id', p.tenantId).eq('id', id)
-    .in('stav', [...STAVY_PRO_RUCNI_UHRAZENI]).select('id')
+  const castkaHaleru = halereZFormulare(String(formData.get('castka') ?? ''))
+  const duvod = String(formData.get('duvod') ?? '').trim().slice(0, 300)
+  if (castkaHaleru === null || castkaHaleru <= 0) chyba('Vyplňte uhrazenou částku v měně faktury (kladnou, nejvýš dvě desetinná místa).')
+  if (duvod.length < 5) chyba('Napište, proč je faktura zaplacená mimo výpis (aspoň 5 znaků) — např. „hotově z pokladny 12. 11.".')
+
+  const { error } = await p.supabase.rpc('rucne_uhradit_fakturu', {
+    p_tenant: p.tenantId, p_faktura: id, p_castka_haleru: castkaHaleru, p_duvod: duvod,
+  })
   revalidatePath(`/${rozsah}/finance/faktury`)
-  if ((data ?? []).length === 0) {
-    redirect(`/${rozsah}/finance/faktury/seznam?chyba=${encodeURIComponent('Fakturu nejde označit jako uhrazenou — není schválená k úhradě (nejdřív ji schvalte).')}`)
+  if (error) chyba(await hlaskaRucnichUhrad(p, error, 'Úhradu se nepodařilo zapsat — zkuste to znovu.'))
+  redirect(`/${rozsah}/finance/faktury/seznam`)
+}
+
+/**
+ * Zpět mezi neuhrazené. Člověk tím říká, že faktura zaplacená NENÍ.
+ * Celé v JEDNÉ databázové transakci (`vratit_fakturu_mezi_neuhrazene`,
+ * Finance Fáze 0 krok 2): zruší ruční úhrady a automatická párování
+ * faktury a stav přepočítá z toho, co zbyde. Jde z „Uhrazeno" i ze
+ * „Částečně uhrazeno" (tlačítko je u obou). Ručně potvrzená párování
+ * zůstanou (ruší je ten, kdo má právo na Platby). Když kryjí celou
+ * fakturu, nebo ji zčásti platí jen ona a nebylo co zrušit, nezmění se
+ * nic a člověk jde do Plateb. Když ji zčásti platí ona a zbytek byla
+ * ruční úhrada, úhrada se zruší a faktura zůstane „Částečně uhrazeno".
+ * Návrh platby v jiné měně, ze kterého zrušená úhrada vznikla,
+ * se vrátí do Návrhů párování. Dřív to appka skládala ze tří kroků službou
+ * a po chybě uprostřed zůstala párování zrušená a stav nezměněný.
+ */
+export async function vratitNeuhrazenou(formData: FormData): Promise<void> {
+  const rozsah = String(formData.get('rozsah') ?? '')
+  const id = String(formData.get('id') ?? '')
+  const p = await pripravit(TENANT_SCOPE_SEGMENT, 'faktury.manage')
+  const duvod = String(formData.get('duvod') ?? '').trim().slice(0, 300)
+
+  const { error } = await p.supabase.rpc('vratit_fakturu_mezi_neuhrazene', {
+    p_tenant: p.tenantId, p_faktura: id, p_duvod: duvod || null,
+  })
+  revalidatePath(`/${rozsah}/finance/faktury`)
+  if (error) {
+    const zprava = await hlaskaRucnichUhrad(p, error, 'Fakturu se nepodařilo vrátit mezi neuhrazené — zkuste to znovu.')
+    // Zaplacená celá nebo zčásti jen ručně potvrzenou platbou → do Plateb
+    // (kdo je vidí). Obě hlášky píše vratit_fakturu_mezi_neuhrazene.
+    const vidiPlatby = /zaplacená celá|zčásti zaplacená/.test(zprava) &&(await zkusPristup(p.tenantId, 'finance.read', TENANT_SCOPE_SEGMENT)).stav === 'ok'
+    redirect(vidiPlatby
+      ? `/${rozsah}/finance/platby?faktura=${encodeURIComponent(id)}&chyba=${encodeURIComponent(zprava)}`
+      : `/${rozsah}/finance/faktury/seznam?chyba=${encodeURIComponent(zprava)}`)
   }
   redirect(`/${rozsah}/finance/faktury/seznam`)
 }
 
 /**
- * Zpět mezi neuhrazené. Člověk tím říká, že faktura zaplacená NENÍ:
- * AUTOMATICKÁ párování k ní se proto zruší (zamítnutá — automatika je
- * znovu nezaloží). Z ručních párování pak: bez nich → „Ke kontrole úhrady",
- * část → „Částečně uhrazeno", celá → nejde (ruční párování ruší ten, kdo
- * má právo na Platby — jinak by stav neodpovídal penězům). Rozhodnutí je
- * stavPoVraceni v lib/finance-parovani.ts. Párování se čtou a ruší
- * službou (výjimka zapsaná v lib/supabase/uloha.ts): kdo nemá právo na
- * Platby, by je jinak neviděl.
+ * Zrušit jednu ruční úhradu (i započtení dobropisu — databáze zruší oba
+ * jeho řádky) s důvodem. Stav faktury přepočítá databáze ze všeho, co
+ * zbyde (`zrusit_rucni_uhradu`: správce Faktur za celou firmu, důvod
+ * aspoň 5 znaků, úhrada jen téhle firmy). Z formuláře jen id úhrady
+ * a důvod.
  */
-export async function vratitNeuhrazenou(formData: FormData): Promise<void> {
+export async function zrusitRucniUhradu(formData: FormData): Promise<void> {
   const rozsah = String(formData.get('rozsah') ?? '')
-  const id = String(formData.get('id') ?? '')
-  // Ruší i párování plateb (službou) — jen správce Faktur za CELOU firmu.
+  const uhradaId = String(formData.get('uhrada_id') ?? '')
   const p = await pripravit(TENANT_SCOPE_SEGMENT, 'faktury.manage')
-  const tenantId = p.tenantId
+  const chyba = (text: string): never => redirect(`/${rozsah}/finance/faktury/seznam?chyba=${encodeURIComponent(text)}`)
 
-  // Když se párování nedají zjistit, radši nic — jinak by se stav
-  // přepínal tam a zpátky s každou synchronizací banky.
-  const nelze: () => never = () => redirect(`/${rozsah}/finance/faktury/seznam?chyba=${encodeURIComponent('Nepodařilo se ověřit platby k faktuře — zkuste to znovu.')}`)
-  const sluzba = klientUlohy()
-  if (!sluzba) nelze()
-  const { data: faktura } = await fakturyFirmy(p, 'castka_haleru, stav, mena').eq('id', id).maybeSingle()
-  const platby = await sluzba.from('platby_faktury').select('id, castka_haleru, zpusob')
-    .eq('tenant_id', tenantId).eq('faktura', id).eq('stav', 'potvrzeno')
-  if (platby.error || !platby.data || !faktura) nelze()
-  const f = faktura as unknown as { castka_haleru: number; stav: string; mena: string | null }
-  // Stav se ověří PŘED rušením párování (zrušené párování je natrvalo
-  // zamítnuté — nesmí zůstat zamítnuté, když se vrácení stejně neprovede).
-  if (f.stav !== STAV_UHRAZENO) {
-    redirect(`/${rozsah}/finance/faktury/seznam?chyba=${encodeURIComponent('Faktura není ve stavu Uhrazeno — nic se nezměnilo.')}`)
-  }
-  const radky = platby.data as { id: string; castka_haleru: number; zpusob: string }[]
-  const rucne = radky.filter((r) => r.zpusob !== 'automaticky').reduce((s, r) => s + r.castka_haleru, 0)
-  // Párování se vede v haléřích (Kč); u faktury v cizí měně se částky
-  // porovnat nedají — ruční párování pak rozhodne člověk v Platbách.
-  const vKc = (f.mena ?? 'CZK').trim().toUpperCase() === 'CZK'
-  if (!vKc && rucne > 0) {
-    redirect(`/${rozsah}/finance/faktury/seznam?chyba=${encodeURIComponent('Faktura je v cizí měně a má ručně potvrzenou platbu — párování zkontrolujte ve Financích → Platby.')}`)
-  }
-  // Rozhodnout NEJDŘÍV (podle ručních párování) — automatická se ruší, až
-  // když je jisté, že vrácení projde; jinak by zůstala zbytečně zamítnutá.
-  const cil = stavPoVraceni(rucne, f.castka_haleru)
-  if (cil === null) {
-    const vidiPlatby = (await zkusPristup(tenantId, 'finance.read', rozsah)).stav === 'ok'
-    const zprava = 'Faktura je podle ručně potvrzené platby z výpisu zaplacená celá. Když platba k faktuře nepatří, musí párování zrušit někdo s právem na Finance → Platby.'
-    redirect(vidiPlatby
-      ? `/${rozsah}/finance/platby?faktura=${encodeURIComponent(id)}&chyba=${encodeURIComponent(zprava)}`
-      : `/${rozsah}/finance/faktury/seznam?chyba=${encodeURIComponent(zprava)}`)
-  }
+  const duvod = String(formData.get('duvod') ?? '').trim().slice(0, 300)
+  if (!VZOR_UUID.test(uhradaId)) chyba('Ruční úhrada se nenašla.')
+  if (duvod.length < 5) chyba('Napište, proč ruční úhradu rušíte (aspoň 5 znaků).')
 
-  const { data: prihlaseny } = await (await getServerSupabase()).auth.getUser()
-  for (const r of radky) {
-    if (r.zpusob !== 'automaticky') continue
-    const { error } = await sluzba.rpc('zrusit_automaticke_parovani_faktury', {
-      p_tenant: tenantId, p_alokace: r.id,
-      p_duvod: `Ve Fakturách vráceno mezi neuhrazené (uživatel ${prihlaseny.user?.id ?? 'neznámý'}).`,
-    })
-    if (error) nelze()
-  }
-
-  const { data: zmeneno, error: chybaZmeny } = await p.supabase.from('faktury').update({ stav: cil })
-    .eq('tenant_id', tenantId).eq('id', id).eq('stav', STAV_UHRAZENO).select('id')
+  const { error } = await p.supabase.rpc('zrusit_rucni_uhradu', {
+    p_tenant: p.tenantId, p_uhrada: uhradaId, p_duvod: duvod,
+  })
   revalidatePath(`/${rozsah}/finance/faktury`)
-  if (chybaZmeny || (zmeneno ?? []).length === 0) {
-    // Automatická párování už jsou zrušená; další klik to dokončí.
-    redirect(`/${rozsah}/finance/faktury/seznam?chyba=${encodeURIComponent('Stav faktury se nepodařilo změnit (mezitím ho mohl změnit někdo jiný) — zkuste to znovu.')}`)
-  }
+  if (error) chyba(await hlaskaRucnichUhrad(p, error, 'Ruční úhradu se nepodařilo zrušit — zkuste to znovu.'))
+  redirect(`/${rozsah}/finance/faktury/seznam`)
+}
+
+/**
+ * Započíst dobropis proti otevřené faktuře téhož dodavatele (stejné IČO,
+ * nebo stejné jméno, když IČO chybí). Databáze (`zapocitat_dobropis`)
+ * ověří znovu všechno: že jde o dobropis a kladnou fakturu, stejnou měnu,
+ * stejného dodavatele (IČO vlastní firmy ani sporné IČO nepustí), že
+ * částka nepřesáhne zbytek dobropisu ani faktury — a zapíše dvě ruční
+ * úhrady s jedním označením započtení (zrušit jde jen obě najednou).
+ */
+export async function zapocitatDobropis(formData: FormData): Promise<void> {
+  const rozsah = String(formData.get('rozsah') ?? '')
+  const dobropisId = String(formData.get('id') ?? '')
+  const fakturaId = String(formData.get('faktura') ?? '')
+  const p = await pripravit(TENANT_SCOPE_SEGMENT, 'faktury.manage')
+  const chyba = (text: string): never => redirect(`/${rozsah}/finance/faktury/seznam?chyba=${encodeURIComponent(text)}`)
+
+  const castkaHaleru = halereZFormulare(String(formData.get('castka') ?? ''))
+  const duvod = String(formData.get('duvod') ?? '').trim().slice(0, 300)
+  if (!VZOR_UUID.test(dobropisId) || !VZOR_UUID.test(fakturaId)) chyba('Vyberte fakturu, proti které se dobropis započte.')
+  if (castkaHaleru === null || castkaHaleru <= 0) chyba('Vyplňte částku započtení (kladnou, nejvýš dvě desetinná místa).')
+  if (duvod.length < 5) chyba('Napište důvod započtení (aspoň 5 znaků) — např. „dobropis za vrácené zboží".')
+
+  const { error } = await p.supabase.rpc('zapocitat_dobropis', {
+    p_tenant: p.tenantId, p_dobropis: dobropisId, p_faktura: fakturaId, p_castka_haleru: castkaHaleru, p_duvod: duvod,
+  })
+  revalidatePath(`/${rozsah}/finance/faktury`)
+  if (error) chyba(await hlaskaRucnichUhrad(p, error, 'Dobropis se nepodařilo započíst — zkuste to znovu.'))
   redirect(`/${rozsah}/finance/faktury/seznam`)
 }
 
@@ -268,40 +355,53 @@ export async function smazatFakturu(formData: FormData): Promise<void> {
   const id = String(formData.get('id') ?? '')
   const p = await pripravit(rozsah, 'faktury.manage')
 
+  if ((await duplicitaFaktury(p, id)) === true) {
+    redirect(`/${rozsah}/finance/faktury/seznam?chyba=${encodeURIComponent(JE_DUPLICITA)}`)
+  }
   const { error } = await p.supabase.from('faktury').delete().eq('tenant_id', p.tenantId).eq('id', id)
   revalidatePath(`/${rozsah}/finance/faktury/seznam`)
   if (error) {
-    redirect(`/${rozsah}/finance/faktury/seznam?chyba=${encodeURIComponent(error.code === '23503' ? MA_PAROVANI : 'Fakturu se nepodařilo smazat — zkuste to znovu.')}`)
+    redirect(`/${rozsah}/finance/faktury/seznam?chyba=${encodeURIComponent(hlaskaSmazani(error, 'Fakturu se nepodařilo smazat — zkuste to znovu.'))}`)
   }
   redirect(`/${rozsah}/finance/faktury/seznam`)
 }
 
-/** Potvrzení dokumentu čekajícího na schválení (AI klasifikace si nebyla jistá, člověk
- * potvrdil, že jde o fakturu) — přeřadí do běžného stavu „Ke kontrole úhrady". */
+/** Schválení dokumentu čekajícího ve frontě (AI klasifikace si nebyla jistá, ruční
+ * zadání bez práva nebo nad limit) — přeřadí do běžného stavu „Ke kontrole úhrady".
+ *
+ * Finance Fáze 0, krok 4: jen funkcí `schvalit_fakturu`. Právo „Schvalovat
+ * nákupy a platby", limit, měnu i to, že faktura ještě schválená není a nemá
+ * platbu, ověří databáze; cílový stav určuje ona, ne formulář. Přímý zápis
+ * stavu přihlášenému databáze odmítne. */
 export async function potvrditFakturu(formData: FormData): Promise<void> {
   const rozsah = String(formData.get('rozsah') ?? '')
   const id = String(formData.get('id') ?? '')
   const p = await pripravit(rozsah, 'faktury.manage')
 
-  // Jen dokument z fronty ke schválení — podvržený formulář by jinak vrátil
-  // do „Ke kontrole úhrady" i fakturu uhrazenou párováním plateb.
-  await p.supabase.from('faktury').update({ stav: 'Ke kontrole úhrady', poznamka_kontroly: null })
-    .eq('tenant_id', p.tenantId).eq('id', id).eq('stav', STAV_KE_SCHVALENI)
+  if (!VZOR_UUID.test(id)) redirect(`/${rozsah}/finance/faktury/schvaleni?chyba=${encodeURIComponent('Faktura se nenašla.')}`)
+  const { error } = await p.supabase.rpc('schvalit_fakturu', { p_tenant: p.tenantId, p_faktura: id })
   revalidatePath(`/${rozsah}/finance/faktury`)
+  if (error) {
+    redirect(`/${rozsah}/finance/faktury/schvaleni?chyba=${encodeURIComponent(hlaskaProLidi(error, 'Fakturu se nepodařilo schválit — zkuste to znovu.'))}`)
+  }
   redirect(`/${rozsah}/finance/faktury/schvaleni`)
 }
 
 /** Odmítnutí dokumentu ve frontě ke schválení BEZ zapamatování (jen smazání) —
- * zjednodušené tlačítko „Není to faktura" vedle podrobnějšího `odmitnoutAZapamatovat`. */
+ * zjednodušené tlačítko „Není to faktura" vedle podrobnějšího `odmitnoutAZapamatovat`.
+ * (Možnou) duplicitu ani fakturu s párováním nesmaže (krok 7, krok 2). */
 export async function odmitnoutFakturu(formData: FormData): Promise<void> {
   const rozsah = String(formData.get('rozsah') ?? '')
   const id = String(formData.get('id') ?? '')
   const p = await pripravit(rozsah, 'faktury.manage')
 
+  if ((await duplicitaFaktury(p, id)) === true) {
+    redirect(`/${rozsah}/finance/faktury/schvaleni?chyba=${encodeURIComponent(JE_DUPLICITA)}`)
+  }
   const { error } = await p.supabase.from('faktury').delete().eq('tenant_id', p.tenantId).eq('id', id)
   revalidatePath(`/${rozsah}/finance/faktury`)
   if (error) {
-    redirect(`/${rozsah}/finance/faktury/schvaleni?chyba=${encodeURIComponent(error.code === '23503' ? MA_PAROVANI : 'Dokument se nepodařilo odmítnout — zkuste to znovu.')}`)
+    redirect(`/${rozsah}/finance/faktury/schvaleni?chyba=${encodeURIComponent(hlaskaSmazani(error, 'Dokument se nepodařilo odmítnout — zkuste to znovu.'))}`)
   }
   redirect(`/${rozsah}/finance/faktury/schvaleni`)
 }
@@ -320,9 +420,12 @@ export async function oznacitJakoUpominku(formData: FormData): Promise<void> {
   const { data } = await fakturyFirmy(p, 'dodavatel, email_odesilatel').eq('id', id).maybeSingle()
   const faktura = data as unknown as { dodavatel: string | null; email_odesilatel: string | null } | null
 
+  // Jen dokument z fronty ke schválení (jako potvrditFakturu) — podvržený
+  // formulář by jinak udělal upomínku i ze zaplacené faktury (databáze
+  // změnu stavu faktury s platbou odmítne, spoušť trg_faktury_hlida_uhradu).
   await p.supabase.from('faktury')
     .update({ stav: 'Upomínka - zkontrolovat', poznamka_kontroly: null, archivovano: false })
-    .eq('tenant_id', p.tenantId).eq('id', id)
+    .eq('tenant_id', p.tenantId).eq('id', id).eq('stav', STAV_KE_SCHVALENI)
 
   const vyrazeno = await najitSouvisejiciFaktury(p, id, faktura?.dodavatel, faktura?.email_odesilatel, STAV_KE_SCHVALENI)
   if (vyrazeno.size > 0) {
@@ -352,7 +455,8 @@ function escapovatIlike(hodnota: string): string {
 
 /**
  * Najde ID jiných existujících řádků, které patří ke stejnému dokumentu jako ten,
- * co člověk právě zpracoval — sdílená logika pro vyřazení i přeřazení na upomínku.
+ * co člověk právě zpracoval — přeřazení na upomínku (hromadné vyřazení při
+ * „Není faktura“ od kroku 7 není: odmítá se jen vybraný doklad).
  * Nikdy nevyhodí výjimku ven, při chybě dotazu vrátí, co se do té doby našlo.
  *
  * Dvě nezávislé strategie (výsledky se sečtou, bez duplicit): (1) shoda podle
@@ -405,83 +509,94 @@ async function najitSouvisejiciFaktury(
   return nalezene
 }
 
-/** Vyřadí jiné existující faktury od stejného dodavatele/odesílatele po kliknutí
- * „Není faktura — odmítnout a zapamatovat". Nikdy nevyhodí výjimku — volající na
- * tomhle kroku nesmí nikdy selhat. Vrací počet vyřazených řádků. */
-async function vyradSouvisejiciFaktury(
-  p: OtevreneFaktury,
-  fakturaId: string,
-  dodavatel: string | null | undefined,
-  odesilatel: string | null | undefined,
-  druh: DruhOdmitnuti,
-): Promise<number> {
-  const jmenoDodavatele = dodavatel?.trim()
-  const jmenoOdesilatele = odesilatel?.trim()
-  if (!jmenoDodavatele && !jmenoOdesilatele) return 0
-
-  try {
-    const nalezene = await najitSouvisejiciFaktury(p, fakturaId, jmenoDodavatele, jmenoOdesilatele)
-    if (nalezene.size === 0) return 0
-    const ids = Array.from(nalezene)
-
-    const poznamka = druh === 'not_supplier'
-      ? `Automaticky vyřazeno – dodavatel „${jmenoDodavatele}“ byl právě označen jako neplatný dodavatel.`
-      : jmenoDodavatele
-        ? `Automaticky vyřazeno – jiný dokument od dodavatele „${jmenoDodavatele}“ byl právě označen, že to není faktura.`
-        : `Automaticky vyřazeno – jiný dokument od stejného odesílatele (${jmenoOdesilatele}) byl právě označen, že to není faktura.`
-
-    const { error } = await p.supabase.from('faktury')
-      .update({ stav: 'Odmítnuto', poznamka_kontroly: poznamka, archivovano: true })
-      .eq('tenant_id', p.tenantId).in('id', ids)
-
-    return error ? 0 : ids.length
-  } catch {
-    return 0
-  }
-}
-
 /**
- * Odmítnutí dokumentu ve frontě ke schválení se zapamatováním příkladu pro AI.
- * Smaže primární řádek a uloží úryvek textu do `faktury_vzory_odmitnuti`, aby AI
- * příště podobný dokument (podle OBSAHU, ne podle odesílatele — viz zadání, „AI
- * musí rozhodovat podle obsahu přílohy a textu v mailu a ne podle odesílatele")
- * rozpoznala sama. Zápis příkladu je jen „nice to have" — selhání nikdy neblokuje
- * odmítnutí.
+ * „Není faktura — odmítnout a zapamatovat" (Seznam, nabídka řádku).
  *
- * Do 18. 10. 2026 šly příklady do `rejection_examples` ve staré databázi bez
- * firmy; úryvek je ale text dokladu konkrétní firmy, takže teď s `tenant_id`.
+ * Od kroku 7 (Finance Fáze 0) odmítne JEN vybraný doklad: stav
+ * „Odmítnuto" + archiv, s poznámkou — NIC SE NEMAŽE a ostatní faktury
+ * téhož dodavatele zůstávají (dřív se doklad smazal a hromadně se
+ * vyřadily i skutečné faktury od stejného dodavatele nebo odesílatele).
+ * Úryvek textu se dál zapamatuje do `faktury_vzory_odmitnuti`, aby AI
+ * příště podobný dokument (podle OBSAHU, ne podle odesílatele — „AI musí
+ * rozhodovat podle obsahu přílohy a textu v mailu a ne podle odesílatele")
+ * rozpoznala sama. Zápis příkladu je jen „nice to have" — selhání nikdy
+ * neblokuje odmítnutí.
+ *
+ * Nikdy: (možná) duplicita (o ní se rozhoduje v Možných duplicitách) ani
+ * faktura se spárovanou platbou nebo ruční úhradou — změnu stavu takové
+ * faktury databáze odmítne (spoušť trg_faktury_hlida_uhradu, krok 2)
+ * a appka řekne její větu.
  */
 export async function odmitnoutAZapamatovat(formData: FormData): Promise<void> {
   const rozsah = String(formData.get('rozsah') ?? '')
   const id = String(formData.get('id') ?? '')
-  const druh = String(formData.get('druh') ?? 'not_invoice') as DruhOdmitnuti
+  const druh: DruhOdmitnuti = String(formData.get('druh') ?? '') === 'not_supplier' ? 'not_supplier' : 'not_invoice'
   const p = await pripravit(rozsah, 'faktury.manage')
-
-  const { data } = await fakturyFirmy(p, 'vytah_textu, dodavatel, email_predmet, email_odesilatel').eq('id', id).maybeSingle()
-  const faktura = data as unknown as { vytah_textu: string | null; dodavatel: string | null; email_predmet: string | null; email_odesilatel: string | null } | null
-
-  // Nejdřív smazat, až potom vyřadit ostatní od stejného dodavatele: faktura
-  // s párováním plateb smazat nejde (cizí klíč) — a pak se nesmí vyřadit
-  // nic jiného, jinak by zůstala jen ona a ostatní by zmizely z přehledů.
-  const { error } = await p.supabase.from('faktury').delete().eq('tenant_id', p.tenantId).eq('id', id)
-  if (error) {
+  const chyba = (text: string): never => {
     revalidatePath(`/${rozsah}/finance/faktury`)
-    redirect(`/${rozsah}/finance/faktury/seznam?chyba=${encodeURIComponent(error.code === '23503' ? MA_PAROVANI : 'Dokument se nepodařilo odmítnout — zkuste to znovu.')}`)
+    redirect(`/${rozsah}/finance/faktury/seznam?chyba=${encodeURIComponent(text)}`)
   }
 
-  const vyrazeno = await vyradSouvisejiciFaktury(p, id, faktura?.dodavatel, faktura?.email_odesilatel, druh)
+  const { data } = await fakturyFirmy(p, 'vytah_textu, dodavatel, email_predmet, status:stav, is_duplicate:duplicita').eq('id', id).maybeSingle()
+  const faktura = data as unknown as {
+    vytah_textu: string | null; dodavatel: string | null; email_predmet: string | null; status: string; is_duplicate: boolean
+  } | null
+  if (!faktura) chyba('Faktura se nenašla.')
+  if (stavDuplicity(faktura!) !== null) chyba(JE_DUPLICITA)
 
-  const vytah = faktura?.vytah_textu?.trim()
+  const poznamka = druh === 'not_supplier'
+    ? 'Odmítnuto ručně — neplatný dodavatel.'
+    : 'Odmítnuto ručně — není to faktura.'
+  const { data: zmeneno, error } = await p.supabase.from('faktury')
+    .update({ stav: STAV_ODMITNUTO, poznamka_kontroly: poznamka, archivovano: true })
+    .eq('tenant_id', p.tenantId).eq('id', id)
+    .select('id')
+  if (error) chyba(hlaskaProLidi(error, 'Dokument se nepodařilo odmítnout — zkuste to znovu.'))
+  if (!zmeneno || zmeneno.length === 0) chyba('Dokument se nepodařilo odmítnout — zkuste to znovu.')
+
+  const vytah = faktura!.vytah_textu?.trim()
   if (vytah) {
     await p.supabase.from('faktury_vzory_odmitnuti').insert({
       tenant_id: p.tenantId,
       druh,
       vytah,
-      dodavatel_odhad: faktura?.dodavatel || null,
-      email_predmet: faktura?.email_predmet || null,
+      dodavatel_odhad: faktura!.dodavatel || null,
+      email_predmet: faktura!.email_predmet || null,
     })
   }
 
   revalidatePath(`/${rozsah}/finance/faktury`)
-  redirect(`/${rozsah}/finance/faktury/seznam${vyrazeno > 0 ? `?vyrazeno=${vyrazeno}` : ''}`)
+  redirect(`/${rozsah}/finance/faktury/seznam?odmitnuto=1`)
+}
+
+/**
+ * Rozhodnutí o možné duplicitě (Faktury → Možné duplicity, Finance Fáze 0,
+ * krok 7): „Je duplicita" (faktura zmizí ze součtů, párování a upomínek;
+ * zůstává v evidenci) nebo „Není duplicita" s důvodem (aspoň 5 znaků —
+ * faktura se vrátí do součtů a jde spárovat). Všechno ověří databáze
+ * znovu (`rozhodnout_duplicitu_faktury`: právo za celou firmu, faktura
+ * téhle firmy, důvod, platby; audit). Nic se nemaže.
+ */
+export async function rozhodnoutDuplicitu(formData: FormData): Promise<void> {
+  const rozsah = String(formData.get('rozsah') ?? '')
+  const id = String(formData.get('id') ?? '')
+  const rozhodnuti = String(formData.get('rozhodnuti') ?? '')
+  const vysvetleni = String(formData.get('vysvetleni') ?? '').trim().slice(0, 500)
+  const p = await pripravit(TENANT_SCOPE_SEGMENT, 'faktury.manage')
+  const zpet = `/${rozsah}/finance/faktury/duplicity`
+  const chyba = (text: string): never => redirect(`${zpet}?chyba=${encodeURIComponent(text)}`)
+
+  if (!VZOR_UUID.test(id)) chyba('Faktura se nenašla.')
+  if (rozhodnuti !== 'je' && rozhodnuti !== 'neni') chyba('Vyberte „Je duplicita", nebo „Není duplicita".')
+  if (rozhodnuti === 'neni' && vysvetleni.length < 5) {
+    chyba('Napište, proč faktura duplicitou není (aspoň 5 znaků) — např. „jiná dodávka, stejné číslo od dodavatele".')
+  }
+
+  const { data, error } = await p.supabase.rpc('rozhodnout_duplicitu_faktury', {
+    p_tenant: p.tenantId, p_faktura: id, p_rozhodnuti: rozhodnuti, p_vysvetleni: vysvetleni || null,
+  })
+  revalidatePath(`/${rozsah}/finance/faktury`)
+  if (error) chyba(hlaskaProLidi(error, 'Rozhodnutí se nepodařilo uložit — zkuste to znovu.'))
+  const stav = typeof data === 'string' ? data : ''
+  redirect(`${zpet}?rozhodnuto=${rozhodnuti}${stav ? `&stav=${encodeURIComponent(stav)}` : ''}`)
 }

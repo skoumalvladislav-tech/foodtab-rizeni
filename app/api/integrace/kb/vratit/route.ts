@@ -1,11 +1,14 @@
 import { NextResponse, type NextRequest } from 'next/server'
 
 import { getServerSupabase } from '@/lib/supabase/server'
-import { rozsifrovat, zasifrovat } from '@/lib/integrace-klice'
+import { zasifrovat } from '@/lib/integrace-klice'
+import { precistTajemstviBanky } from '@/lib/banka/tajemstvi'
 import { konfiguraceKb, platnostSouhlasu, nactiUcty, vymenitKod, ziskatAccessToken, type ExterniUcetKb, type TajemstviKb } from '@/lib/kb-adaa'
-import { precistStavKb } from '@/lib/kb-adaa-stav'
+import { adresaNavratu, precistStavKb } from '@/lib/kb-adaa-stav'
 import { synchronizovatKbPripojeni } from '@/lib/kb-adaa-sync'
 import { ucetKbJinde } from '@/lib/kb-adaa-ucty'
+import { klientUlohy } from '@/lib/supabase/uloha'
+import { dokoncitNavratZBanky, navratPatriZahajiteli, type KlientSluzby } from '@/lib/banka/strana-pripojeni'
 
 /**
  * Návrat ze souhlasu u Komerční banky (`redirect_uri`): `?code=…&state=…`.
@@ -19,8 +22,17 @@ import { ucetKbJinde } from '@/lib/kb-adaa-ucty'
  *     ke které má přihlašující uživatel KB přístup.
  *
  * Stejné pojistky jako `../registrace`: podepsaný a neprošlý `state`,
- * připojení pod přihlášeným uživatelem (RLS), tajemství přes RPC, které
- * samo ověří `integrace.manage`.
+ * připojení pod přihlášeným uživatelem (RLS). Návrat přijme jen od
+ * toho, kdo pokus zahájil (`zahajil` zapsal server), a jen s posledním
+ * pokusem (`state.k` = `pokus`) — kdo jiný by se z banky vrátil, nezapíše
+ * nic a kód z banky se ani nevymění (kontrola 2. 12., kolo 4, nález 2).
+ *
+ * Údaje ze souhlasu (seznam účtů, platnost, kdo souhlas v bance dal)
+ * i nový přístup k bance (refresh token) přihlášený nezapíše (spoušť
+ * 14d, tajemství 14f, migrace 20261210130000) — ukládá je server jako
+ * služba (`dokoncitNavratZBanky` → `zapsatSouhlasBanky`, vybraný účet
+ * tím nemění) a jediný bankovní účet pak vybere funkce
+ * `vybrat_bankovni_ucet` pod přihlášeným (14e). Kontrola 2. 12., nález 2.
  */
 
 export const dynamic = 'force-dynamic'
@@ -31,9 +43,8 @@ export async function GET(request: NextRequest) {
   const stav = precistStavKb(searchParams.get('state'))
   if (!stav || stav.f !== 'souhlas') return NextResponse.redirect(new URL('/', request.url))
 
-  // Prázdný rozsah by z adresy udělal `//finance/…` (jiný server) — pak raději na úvod.
-  const cil = (parametry: Record<string, string>) =>
-    NextResponse.redirect(new URL(stav.r ? `/${stav.r}/finance/integrace/banka?${new URLSearchParams(parametry)}` : '/', request.url))
+  // Jen vnitřní cesta appky — prázdný nebo podvržený rozsah (`//cizi.test`, `..`) vede na úvod (adresaNavratu).
+  const cil = (parametry: Record<string, string>) => NextResponse.redirect(adresaNavratu(stav.r, parametry, request.url))
 
   const konf = konfiguraceKb()
   if (!konf) return cil({ chyba: 'Napojení na Komerční banku není na serveru nastavené.' })
@@ -48,19 +59,24 @@ export async function GET(request: NextRequest) {
     .is('odpojeno_kdy', null)
     .maybeSingle()
   if (!pripojeni) return cil({ chyba: 'Připojení neexistuje, nebo nepatří vašemu účtu.' })
+  // Kdo se z banky vrátil = kdo souhlas v bance dal (souhlas_dal).
+  const { data: prihlaseni } = await supabase.auth.getUser()
+  if (!prihlaseni.user) return cil({ chyba: 'Přihlaste se znovu a připojení dokončete.' })
 
   const ucet = (pripojeni.externi_ucet ?? {}) as ExterniUcetKb
-  if (stav.k && ucet.pokus && stav.k !== ucet.pokus) {
-    return cil({ chyba: 'Tohle byl návrat ze staršího pokusu o připojení Komerční banky — dokončete ten poslední, nebo začněte znovu.' })
+  // Návrat patří jen zahajiteli a poslednímu pokusu — dřív, než se kód
+  // z banky vymění a cokoli zapíše (i stav „chyba"). ROZHODNOUT: (otázka 176)
+  if (!navratPatriZahajiteli(ucet, prihlaseni.user.id, stav.k)) {
+    return cil({ chyba: 'Tohle není návrat z posledního pokusu o připojení Komerční banky, který jste sami zahájili — dokončete ten poslední, nebo začněte znovu.' })
   }
   const obnova = Boolean(ucet.account_id)
   // Nový pokus padá na „chyba"; nepovedená obnova u fungujícího připojení
   // nic nezapisuje (připojení dál běží na starém souhlasu), jinak jen hlásí.
   const nahlasit = async (duvod: string) => {
     if (pripojeni.stav === 'pripojuje_se') {
-      await supabase.from('integrace_pripojeni').update({ stav: 'chyba', posledni_chyba: duvod }).eq('id', pripojeni.id)
+      await supabase.from('integrace_pripojeni').update({ stav: 'chyba', posledni_chyba: duvod }).eq('id', pripojeni.id).is('odpojeno_kdy', null)
     } else if (pripojeni.stav !== 'pripojeno') {
-      await supabase.from('integrace_pripojeni').update({ posledni_chyba: duvod }).eq('id', pripojeni.id)
+      await supabase.from('integrace_pripojeni').update({ posledni_chyba: duvod }).eq('id', pripojeni.id).is('odpojeno_kdy', null)
     }
     return cil({ chyba: duvod })
   }
@@ -68,13 +84,8 @@ export async function GET(request: NextRequest) {
   const kod = searchParams.get('code') ?? ''
   if (!kod) return nahlasit(`Komerční banka souhlas nevydala${searchParams.get('error') ? ` (${searchParams.get('error')})` : ''}.`)
 
-  const { data: sifra } = await supabase.rpc('integrace_precti_tajemstvi', { p_pripojeni: pripojeni.id })
-  let udaje: TajemstviKb = {}
-  try {
-    udaje = typeof sifra === 'string' ? (rozsifrovat(sifra) as TajemstviKb) : {}
-  } catch {
-    udaje = {}
-  }
+  // Jen server, po ověření práva v databázi (lib/banka/tajemstvi.ts).
+  const udaje: TajemstviKb = (await precistTajemstviBanky<TajemstviKb>(supabase, pripojeni.id as string)) ?? {}
   if (!udaje.client_id || !udaje.client_secret || !ucet.navrat_uri) return nahlasit('Registrace u KB chybí — začněte připojení znovu.')
 
   const vymena = await vymenitKod(konf, { kod, clientId: udaje.client_id, clientSecret: udaje.client_secret, navratUri: ucet.navrat_uri })
@@ -98,35 +109,44 @@ export async function GET(request: NextRequest) {
   }
   const jediny = !obnova && ucty.length === 1 ? ucty[0] : null
   const obsazeny = jediny ? await ucetKbJinde(supabase, pripojeni.tenant_id as string, pripojeni.id as string, jediny) : null
-  const vybrany = dosavadni ?? (obsazeny ? null : jediny)
   const souhlasDo = platnostSouhlasu(vymena.refreshToken)
 
-  // Souhlas se ukládá až teď — po ověření účtu (viz hlavička).
+  // Souhlas se ukládá až teď — po ověření účtu (viz hlavička), spolu
+  // se zápisem souhlasu jako služba.
   const nove: TajemstviKb = { client_id: udaje.client_id, client_secret: udaje.client_secret, refresh_token: vymena.refreshToken }
   const { sifra: novaSifra, otisk } = zasifrovat(nove)
-  const { error: chybaUlozeni } = await supabase.rpc('integrace_uloz_tajemstvi', { p_pripojeni: pripojeni.id, p_sifra: novaSifra, p_otisk: otisk })
-  if (chybaUlozeni) return nahlasit('Souhlas se nepodařilo uložit — zkuste to znovu.')
 
+  // Vybraný bankovní účet se tu nemění: u obnovy zůstává týž, nové
+  // připojení ho dostane až výběrem (níž, nebo na stránce Banka).
   const novyUcet: ExterniUcetKb = {
     ...ucet,
     client_id: udaje.client_id,
     ucty,
     souhlas_do: souhlasDo,
-    ...(vybrany ? { account_id: vybrany.account_id, iban: vybrany.iban, mena: vybrany.mena, nazev_uctu: vybrany.nazev } : { account_id: undefined }),
+    ...(dosavadni ? { account_id: dosavadni.account_id, iban: dosavadni.iban, mena: dosavadni.mena, nazev_uctu: dosavadni.nazev } : { account_id: undefined }),
     // Postup stahování patří k účtu — u obnovy (tentýž účet) zůstává, nové připojení začíná od `historie_od`.
     stazeno_do: dosavadni ? ucet.stazeno_do : undefined,
   }
-  const ted = new Date().toISOString()
-  await supabase.from('integrace_pripojeni').update({
-    stav: vybrany ? 'pripojeno' : 'vyzaduje_pozornost',
-    externi_ucet: novyUcet,
-    posledni_test_kdy: ted,
-    posledni_test_ok: true,
-    posledni_chyba: vybrany ? null : obsazeny ?? 'Vyberte, který účet z Komerční banky patří k platebnímu účtu.',
-  }).eq('id', pripojeni.id)
+  // Zápis se čte: bez uloženého souhlasu by appka hlásila „připojeno"
+  // u připojení, které nemá z čeho vybrat. Jediný účet ze souhlasu
+  // vybere hned funkce za toho, kdo se z banky vrátil (= zahajitel).
+  // Odmítnutí (kdo schvaluje jen na pobočkách, účet čte jiné připojení,
+  // dvojice z doby před migrací) se řekne větou databáze dřív, než appka
+  // ohlásí připojeno. Odmítnutý výběr nechá připojení „Vyžaduje
+  // pozornost" (účet vybere majitel), neuložený souhlas jde přes nahlasit.
+  const navrat = await dokoncitNavratZBanky(supabase, klientUlohy() as unknown as KlientSluzby | null, pripojeni.id as string, prihlaseni.user.id, stav.k, {
+    externiUcet: novyUcet as Record<string, unknown>,
+    stav: dosavadni ? 'pripojeno' : 'vyzaduje_pozornost',
+    posledniChyba: dosavadni ? null : obsazeny ?? 'Vyberte, který účet z Komerční banky patří k platebnímu účtu.',
+    posledniTestKdy: new Date().toISOString(),
+    tajemstvi: { sifra: novaSifra, otisk },
+  }, jediny && !obsazeny ? jediny.account_id : null)
+  if (navrat.stav === 'chyba') return navrat.krok === 'vyber' ? cil({ chyba: navrat.duvod }) : nahlasit(navrat.duvod)
 
   if (obsazeny) return cil({ chyba: `${obsazeny} Obnovte souhlas a v KB vyberte účet, který patří k tomuto platebnímu účtu.` })
-  if (!vybrany) return cil({ kb: `Komerční banka je připojená (${ucty.length} účtů). Vyberte, který účet appka má sledovat.` })
+  if (!jediny && !dosavadni) {
+    return cil({ kb: `Komerční banka je připojená (${ucty.length} účtů). Vyberte, který účet appka má sledovat.` })
+  }
 
   const prvni = await synchronizovatKbPripojeni(pripojeni.id as string)
   return cil(prvni.stav === 'ok'

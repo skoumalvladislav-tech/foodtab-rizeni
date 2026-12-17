@@ -1,5 +1,6 @@
 import Link from 'next/link'
 
+import type { VolbaUctu } from '@/lib/finance-ucty-pobocek'
 import type { ExterniUcetKb, ProstrediKb } from '@/lib/kb-adaa'
 import { obnovitSouhlasKb, vybratUcetKb, zahajitPripojeniKb } from './akce'
 
@@ -40,7 +41,8 @@ export function KartaKb({
   /** `null` = napojení na KB není na serveru nastavené. */
   prostredi: ProstrediKb | null
   smiPsat: boolean
-  volneUcty: { id: string; nazev: string }[]
+  /** Volné platební účty i s pobočkou (volbaUctu). */
+  volneUcty: VolbaUctu[]
   dnesIso: string
 }) {
   return (
@@ -66,7 +68,7 @@ export function KartaKb({
                   <span style={popisek}>Platební účet *</span>
                   <select name="platebni_ucet_id" required style={pole}>
                     {volneUcty.map((u) => (
-                      <option key={u.id} value={u.id}>{u.nazev}</option>
+                      <option key={u.hodnota} value={u.hodnota}>{u.popis}</option>
                     ))}
                   </select>
                 </label>
@@ -98,6 +100,7 @@ export function DetailKb({
   rozsah,
   pripojeni,
   nazevPlatebnihoUctu,
+  volbaPlatebnihoUctu,
   smiPsat,
   prostrediServeru,
   dnesIso,
@@ -105,7 +108,10 @@ export function DetailKb({
 }: {
   rozsah: string
   pripojeni: { id: string; stav: string; platebni_ucet_id: string | null; externi_ucet: ExterniUcetKb | null }
+  /** Název platebního účtu i s pobočkou. */
   nazevPlatebnihoUctu: string
+  /** Hodnota volby účtu připojení; `null` = účet není v seznamu (vypnutý). */
+  volbaPlatebnihoUctu: string | null
   smiPsat: boolean
   /** `null` = napojení na KB není na serveru nastavené. */
   prostrediServeru: ProstrediKb | null
@@ -115,7 +121,10 @@ export function DetailKb({
   const ucet = pripojeni.externi_ucet ?? {}
   const souhlasDo = ucet.souhlas_do
   const brzy = Boolean(souhlasDo && souhlasDo <= zaMesicIso)
-  const vyberUctu = !ucet.account_id && (ucet.ucty?.length ?? 0) > 1
+  // I jediný účet se nabídne: když ho appka po návratu z KB nevybrala sama
+  // (schvaluje jen na pobočkách, účet četlo jiné připojení), vybere ho majitel.
+  const uctuKb = ucet.ucty?.length ?? 0
+  const vyberUctu = !ucet.account_id && uctuKb > 0
   // Registrace v KB nedoběhla (člověk se nevrátil, nebo selhala) — bez
   // tohohle by zbylo jen „Odpojit“ a založit znovu.
   const nedokonceno = !ucet.client_id && (pripojeni.stav === 'pripojuje_se' || pripojeni.stav === 'chyba')
@@ -148,7 +157,11 @@ export function DetailKb({
         <form action={vybratUcetKb} style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
           <input type="hidden" name="rozsah" value={rozsah} />
           <input type="hidden" name="id" value={pripojeni.id} />
-          <span style={{ fontSize: '12.5px' }}>V KB jste vybrali víc účtů — který patří k účtu „{nazevPlatebnihoUctu}“?</span>
+          <span style={{ fontSize: '12.5px' }}>
+            {uctuKb > 1
+              ? `V KB bylo vybráno víc účtů — který patří k účtu „${nazevPlatebnihoUctu}“?`
+              : `V KB byl vybrán jeden účet — potvrďte, že patří k účtu „${nazevPlatebnihoUctu}“.`}
+          </span>
           {/* Dlouhý IBAN v názvu volby nesmí roztáhnout stránku na mobilu. */}
           <select name="account_id" required style={{ ...pole, flex: '1 1 220px', width: '100%', minWidth: 0, minHeight: '36px' }}>
             {(ucet.ucty ?? []).map((u) => (
@@ -158,10 +171,10 @@ export function DetailKb({
           <button type="submit" className="ft-tl ft-tl-hlavni">Vybrat účet</button>
         </form>
       ) : null}
-      {smiPsat && nedokonceno && lzeVKb && pripojeni.platebni_ucet_id ? (
+      {smiPsat && nedokonceno && lzeVKb && volbaPlatebnihoUctu ? (
         <form action={zahajitPripojeniKb}>
           <input type="hidden" name="rozsah" value={rozsah} />
-          <input type="hidden" name="platebni_ucet_id" value={pripojeni.platebni_ucet_id} />
+          <input type="hidden" name="platebni_ucet_id" value={volbaPlatebnihoUctu} />
           {ucet.historie_od ? <input type="hidden" name="historie_od" value={ucet.historie_od} /> : null}
           <button type="submit" className="ft-tl ft-tl-hlavni">Dokončit připojení v KB</button>
         </form>

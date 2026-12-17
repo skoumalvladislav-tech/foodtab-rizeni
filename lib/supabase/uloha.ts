@@ -42,9 +42,22 @@ import { funkceNeexistuje } from '@/lib/supabase/dotaz'
  *     `zapsatNavrhyAkce` → `lib/faktury-prijem-sync.ts`) — příjem faktur
  *     hned / zápis návrhů, až po `integrace.manage` + `faktury.manage`
  *     a dohledání schránky uživatelským klientem s `tenant_id` firmy.
- *   * `app/[rozsah]/finance/faktury/akce.ts` (`vratitNeuhrazenou`) — jen
- *     součet párování JEDNÉ faktury vlastní firmy, po `faktury.manage`
- *     (uživatelský klient by bez práva na Platby viděl nulu).
+ *   * `app/[rozsah]/finance/platby/import/akce.ts` → `lib/finance-navrhy-parovani.ts`
+ *     (`najitNavrhyParovani`) — návrhy párování po importu výpisu, až po
+ *     `finance.manage` za celou firmu a zápisu dávky pod přihlášeným;
+ *     firma jen z přihlášení, do Faktur přes pristupKFakturamUlohy, zápis
+ *     jen funkcí `zapsat_navrhy_parovani` (návrh nic neplatí). Dřív tu byl
+ *     `vratitNeuhrazenou` — od Finance Fáze 0, kroku 2 vrací fakturu
+ *     databázová funkce pod přihlášeným, bez služby. Automatické párování
+ *     po importu (`lib/finance-automaticke-parovani.ts`) odtud zmizelo
+ *     taky: jisté shody z nahrané dávky páruje `sparovat_jiste_z_davky`
+ *     pod přihlášeným a databáze sama ověří autora dávky a právo.
+ *   * `app/[rozsah]/finance/platby/akce.ts` (`najitNavrhyTed`) →
+ *     `lib/finance-navrhy-parovani.ts` — tlačítko „Najít návrhy" ve
+ *     frontě návrhů, až po `finance.manage` za celou firmu a po
+ *     `smi_potvrdit_parovani` pod přihlášeným (kdo smí návrh potvrdit,
+ *     smí ho i hledat); firma jen z přihlášení, stejné hledání jako po
+ *     importu výpisu.
  *   * `app/api/prevod-faktur` (`lib/faktury-prevod-sync.ts`) — převod
  *     faktur ze staré databáze do hlavní; za CRON_SECRET, krok vždy
  *     výslovně a zapisující s potvrzením, firma VÝHRADNĚ z
@@ -65,12 +78,44 @@ import { funkceNeexistuje } from '@/lib/supabase/dotaz'
  *   * `lib/kb-adaa-sync.ts` z `app/[rozsah]/finance/integrace/banka/akce.ts`
  *     („Synchronizovat teď", výběr účtu) a `app/api/integrace/kb/vratit`
  *     (první stažení po souhlasu v KB) — až po dohledání připojení
- *     uživatelským klientem (RLS) a uložení tajemství přes RPC, které
- *     samo ověří `integrace.manage`.
- *   * `app/[rozsah]/finance/platby/import/akce.ts` (`potvrditImport` →
- *     `lib/finance-automaticke-parovani.ts`) — automatické párování po
- *     importu výpisu, jen když importující má `finance.manage`
- *     i `faktury.manage`, jen vlastní firma a z CSV jen právě nahraná dávka.
+ *     uživatelským klientem (RLS) a uložení souhlasu službou po ověření
+ *     `integrace.manage` (`zapsatSouhlasBanky`, níž).
+ *   * `lib/banka/tajemstvi.ts` (`precistTajemstviBanky`) z
+ *     `app/[rozsah]/finance/integrace/banka/akce.ts` (obnova souhlasu)
+ *     a `app/api/integrace/kb/{registrace,vratit}` — šifra přístupových
+ *     údajů k bance JEDNOHO připojení, až když databáze pod účtem
+ *     přihlášeného potvrdí `integrace.manage` (`integrace_overit_spravu`),
+ *     a jen řádek firmy, kterou vrátila databáze. Dřív RPC
+ *     `integrace_precti_tajemstvi`, které šifru vydalo i do prohlížeče
+ *     (migrace 20261210100000).
+ *   * `lib/banka/strana-pripojeni.ts` (`zapsatSouhlasBanky`) z
+ *     `app/api/integrace/kb/vratit` a `app/api/integrace/enablebanking/vratit`
+ *     — co vrátila banka (seznam účtů ze souhlasu, platnost) a kdo souhlas
+ *     v bance dal (`souhlas_dal` = přihlášený, který se z banky vrátil).
+ *     Přihlášený bez práva udělovat schvalování údaje ze souhlasu
+ *     nezapíše (spoušť 14d, migrace 20261210130000). Až když databáze pod
+ *     účtem přihlášeného potvrdí `integrace.manage`
+ *     (`integrace_overit_spravu`), jen řádek firmy, kterou vrátila,
+ *     a NIKDY se tím nemění vybraný bankovní účet ani spojení — ty
+ *     zůstanou, jak jsou, jinak se neuloží nic. Účet pak vybere
+ *     `vybrat_bankovni_ucet` pod přihlášeným (14e). Návrat přijme jen od
+ *     toho, kdo pokus zahájil, s posledním pokusem; nový přístup k bance
+ *     (refresh token KB) uloží `banka_uloz_tajemstvi` (14f, jen service_role).
+ *   * `lib/banka/strana-pripojeni.ts` (`zahajitPokusBanky`,
+ *     `ulozitTajemstviPokusu`, `dokoncitPripojeniFio`) z
+ *     `app/[rozsah]/finance/integrace/banka/akce.ts` (zahájení KB, Enable
+ *     Banking, obnova souhlasu KB, Fio) a `app/api/integrace/kb/registrace`
+ *     — kdo pokus zahájil (`zahajil`), klíč pokusu, přístup k bance
+ *     (`banka_uloz_tajemstvi`) a u Fio číslo účtu s tokenem
+ *     (`banka_dokoncit_fio`). Přihlášenému přístup k bance databáze
+ *     neuloží vůbec (14f, kontrola 2. 12., kolo 4). Vždy až když databáze
+ *     pod účtem přihlášeného potvrdí `integrace.manage`
+ *     (`integrace_overit_spravu`), jen řádek firmy, kterou vrátila.
+ *   * `app/api/integrace/saltedge/webhook` → `zpracovatCallbackSaltEdge`
+ *     (`lib/banka/strana-pripojeni.ts`) — podepsaný callback bez
+ *     přihlášeného; jen obnoví stav připojení, které spojení už zná
+ *     (právě jedno, živé, Salt Edge). Čekajícímu připojení spojení
+ *     nepřiděluje (kontrola 2. 12., otázka 169).
  *   * Jiné platby — `app/[rozsah]/finance/trzby/jine-platby/akce-pos.ts`
  *     a `akce-ai.ts` (a přes ně `lib/pokladna-relace.ts`): otevření relace
  *     pokladny (rozšifrování tokenu), výsledek dohledání v pokladně
@@ -102,6 +147,18 @@ import { funkceNeexistuje } from '@/lib/supabase/dotaz'
  *     „rezervace z Choice“ sám. Vždy až po přihlášení, právu na pobočce
  *     připojení (`integrace.manage`, u „Načíst teď“ i `rezervace.manage`)
  *     a dohledání připojení uživatelským klientem; jen s id toho připojení.
+ *   * Nové přečtení faktur (Finance Fáze 0, krok 8) —
+ *     `lib/faktury-precteni-sync.ts` z akce `pokracovatVCteni`
+ *     v `app/[rozsah]/finance/faktury/precteni/akce.ts`. Až po ověření,
+ *     že přihlášený je MAJITEL firmy (`getContext`), a po načtení běhu
+ *     uživatelským klientem (RLS) s `tenant_id` firmy ze serveru; jen
+ *     s id toho běhu. Zabrání faktury (`precteni_zabrat`), rezervace
+ *     ceny (`precteni_rezervovat`), zápis výsledku (`precteni_zapsat`)
+ *     a zastavení po chybě účtu (`precteni_zastavit`) jsou v databázi
+ *     jen pro service_role schválně: „přečetla AI" a útrata se nesmí dát
+ *     zapsat z prohlížeče. Soubor faktury se stahuje jen ze složky firmy
+ *     (cestu vrací databáze z řádku faktury). Faktura se tím nemění —
+ *     vznikne jen návrh; potvrzuje ho člověk pod svým účtem.
  *
  * ---------------------------------------------------------------------
  * KDYŽ KLÍČ CHYBÍ

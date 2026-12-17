@@ -97,6 +97,7 @@ jobs:
           TESTY=(
             adresa cas ceka-na-opravneni css-prepinani dochazka-cloveka dochazka-dnes dochazka-lide dochazka-stav faktury-filtry
             faktury-navigace faktury-prevod faktury-sloupce faktury-prijem faktury-prijem-ai faktury-prijem-fronta faktury-prijem-jadro faktury-tenant-izolace integrace-mail-imap-moznosti finance-csv-import finance-plan finance-parovani finance-rolling-vyhled finance-pobocky finance-platby-pobocka finance-evidence-pobocka banka-synchronizace kb-adaa pokladna-csv-import pokladna-dotykacka pokladna-napojeni pokladna-trzby trzby-srovnani finance-obdobi finance-telefon jine-platby jine-platby-pos-operace jine-platby-ai jine-platby-ai-parovani jine-platby-obrazovka jine-platby-detail jine-platby-kiosek pokladna-dotykacka-sklad ucetni-export firma-prepnuti fronta-push kiosek komunikace komunikace-akce lide-archiv manifest
+            finance-bez-faktury finance-ucty-pobocek finance-kategorie banka-ucet banka-csv banka-konektor banka-tajemstvi banka-jadro-bez-jmen banka-vs-z-textu finance-schvalovani finance-banka-strana finance-banka-cesty
             marketing marketing-audit marketing-granty marketing-kalendar
             marketing-kampane marketing-kanaly marketing-media
             marketing-media-pouziti marketing-menu marketing-menu-tabulka
@@ -108,13 +109,23 @@ jobs:
             qr ranni-prehled rezervace rezervace-choice rezervace-misto-konani rezervace-pobocky rezervace-tisk rezervace-zmena rozpis-desktop rozpis-export rozpis-mobil
             sazby-mzdy scenare sklonovani smeny-formular smeny-hoste smeny-potvrzeni smeny-ruseni spodni-lista svatky tabulka ucet ui-okna upozorneni vydelky
             web-push xlsx zalohy zalohy-mesic ziva-aktualizace
+            finance-dodavatele finance-duplicity finance-precteni finance-sucha-uhrada finance-uklid-faktur
+          )
+
+          # SERVEROVÉ. Testují moduly s `import 'server-only'`, který bez
+          # podmínky react-server schválně spadne — pouštějí se proto s ní,
+          # stejně jako je bere Next na serveru. Přesunuto z VYNECHANE
+          # 20. 11. 2026 (Finance Fáze 0, krok 1): synchronizace bank na
+          # neutrální vrstvě by jinak v CI neměla žádnou zkoušku.
+          TESTY_SERVER=(
+            integrace-enablebanking integrace-fio integrace-fio-sync integrace-klice integrace-saltedge
           )
 
           # VYNECHANÉ. Na main padají už dnes, většinou na podstrčených
           # importech v testu (Drawer.tsx: react-dom, server-only), ne na
           # aplikaci. Kdo některý spraví, přesune ho do seznamu výš.
           VYNECHANE=(
-            barvy-lidi email faktury-prijem-imap finance-ai-analytik integrace-enablebanking integrace-fio integrace-fio-sync integrace-klice integrace-mail-imap integrace-saltedge marketing-ai marketing-fronta marketing-klice
+            barvy-lidi email faktury-prijem-imap finance-ai-analytik integrace-mail-imap marketing-ai marketing-fronta marketing-klice
             marketing-menu-ai marketing-n8n marketing-nastroje
             marketing-profil-ai marketing-spojeni marketing-ssrf
             nahrani-rozpisu openapi-cesty rozpis sablony scenare-poradi
@@ -126,21 +137,26 @@ jobs:
           nezarazene=0
           for f in scripts/*.test.mjs; do
             t="$(basename "$f" .test.mjs)"
-            if [[ ! " ${TESTY[*]} ${VYNECHANE[*]} " == *" $t "* ]]; then
+            if [[ ! " ${TESTY[*]} ${TESTY_SERVER[*]} ${VYNECHANE[*]} " == *" $t "* ]]; then
               echo "::error::scripts/$t.test.mjs není v seznamu ani mezi vynechanými"
               nezarazene=1
             fi
           done
 
           spadle=()
-          for t in "${TESTY[@]}"; do
+          celkem=$(( ${#TESTY[@]} + ${#TESTY_SERVER[@]} ))
+          for t in "${TESTY[@]}" "${TESTY_SERVER[@]}"; do
             if [ ! -f "scripts/$t.test.mjs" ]; then
               echo "::error::scripts/$t.test.mjs neexistuje"
               spadle+=("$t (chybí)")
               continue
             fi
+            podminka=()
+            if [[ " ${TESTY_SERVER[*]} " == *" $t "* ]]; then
+              podminka=(--conditions=react-server)
+            fi
             echo "::group::$t"
-            if node "scripts/$t.test.mjs"; then
+            if node "${podminka[@]}" "scripts/$t.test.mjs"; then
               echo "::endgroup::"
               echo "OK      $t"
             else
@@ -152,7 +168,7 @@ jobs:
           done
 
           echo
-          echo "Prošlo $(( ${#TESTY[@]} - ${#spadle[@]} )) z ${#TESTY[@]}."
+          echo "Prošlo $(( celkem - ${#spadle[@]} )) z $celkem."
           if [ "${#spadle[@]}" -ne 0 ]; then
             echo "Spadlo: ${spadle[*]}"
             exit 1

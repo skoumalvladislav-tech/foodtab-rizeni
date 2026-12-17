@@ -364,6 +364,24 @@ jobs:
             || { echo "CHYBÍ hláška: KROK 108"; chybi=1; }
           grep -qE '^[[:space:]]*== KROK 110 HOTOV[[:space:]=]*$' vystup.txt \
             || { echo "CHYBÍ hláška: KROK 110"; chybi=1; }
+          grep -qE '^[[:space:]]*== KROK 111 HOTOV[[:space:]=]*$' vystup.txt \
+            || { echo "CHYBÍ hláška: KROK 111"; chybi=1; }
+          grep -qE '^[[:space:]]*== KROK 112 HOTOV[[:space:]=]*$' vystup.txt \
+            || { echo "CHYBÍ hláška: KROK 112"; chybi=1; }
+          grep -qE '^[[:space:]]*== KROK 113 HOTOV[[:space:]=]*$' vystup.txt \
+            || { echo "CHYBÍ hláška: KROK 113"; chybi=1; }
+          grep -qE '^[[:space:]]*== KROK 114 HOTOV[[:space:]=]*$' vystup.txt \
+            || { echo "CHYBÍ hláška: KROK 114"; chybi=1; }
+          grep -qE '^[[:space:]]*== KROK 115 HOTOV[[:space:]=]*$' vystup.txt \
+            || { echo "CHYBÍ hláška: KROK 115"; chybi=1; }
+          grep -qE '^[[:space:]]*== KROK 116 HOTOV[[:space:]=]*$' vystup.txt \
+            || { echo "CHYBÍ hláška: KROK 116"; chybi=1; }
+          grep -qE '^[[:space:]]*== KROK 117 HOTOV[[:space:]=]*$' vystup.txt \
+            || { echo "CHYBÍ hláška: KROK 117"; chybi=1; }
+          grep -qE '^[[:space:]]*== KROK 118 HOTOV[[:space:]=]*$' vystup.txt \
+            || { echo "CHYBÍ hláška: KROK 118"; chybi=1; }
+          grep -qE '^[[:space:]]*== KROK 119 HOTOV[[:space:]=]*$' vystup.txt \
+            || { echo "CHYBÍ hláška: KROK 119"; chybi=1; }
           grep -qE '^[[:space:]]*== KROK 130 HOTOV[[:space:]=]*$' vystup.txt \
             || { echo "CHYBÍ hláška: KROK 130"; chybi=1; }
           grep -qE '^[[:space:]]*== KROK 131 HOTOV[[:space:]=]*$' vystup.txt \

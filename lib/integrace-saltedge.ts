@@ -79,6 +79,8 @@ type SaltEdgeAccount = {
   balance: number
   available_balance?: number
   currency_code: string
+  /** IBAN účtu, když ho banka Salt Edge dá (`extra.iban`) — výběr účtu ho ukládá, aby obdoba 14d viděla tentýž účet u jiného poskytovatele. */
+  extra?: { iban?: string | null }
 }
 
 type SaltEdgeTransaction = {
@@ -200,7 +202,7 @@ export async function nactiUctySaltEdge(connectionId: string): Promise<VysledekO
     ucty: vysledek.data.map((u) => ({
       providerAccountId: u.id,
       cisloUctu: u.name || null,
-      iban: null,
+      iban: typeof u.extra?.iban === 'string' && u.extra.iban.replace(/\s/g, '') ? u.extra.iban.replace(/\s/g, '').toUpperCase() : null,
       mena: u.currency_code,
       firemniUcet: null,
     })),
@@ -249,6 +251,8 @@ export async function nactiTransakceSaltEdge(connectionId: string, accountId: st
       castkaHaleru: Math.round(Math.abs(t.amount) * 100),
       mena: t.currency_code,
       protistrana: t.description ?? '',
+      // Číslo účtu protistrany tahle odpověď jako vlastní pole nemá — nedomýšlí se.
+      protiucet: '',
       // Salt Edge nemá dedikované pole pro VS — appka si ho nedomýšlí z popisu.
       vs: '',
       poznamka: t.description ?? '',

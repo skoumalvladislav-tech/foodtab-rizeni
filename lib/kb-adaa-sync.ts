@@ -5,17 +5,21 @@ import { rozsifrovat } from './integrace-klice.ts'
 import { kbJeNaCase, konfiguraceKb, nactiZustatky, stahnoutPohyby, ziskatAccessToken, type ChybaKb, type ExterniUcetKb, type TajemstviKb } from './kb-adaa.ts'
 import type { VysledekSynchronizaceBanky } from './banka-synchronizace.ts'
 import type { RadekImportu } from './finance-csv-import.ts'
+import { ZDROJ_BANKY_API } from './banka/konektor.ts'
+import { zapsatVypis } from './banka/zapis.ts'
 
 /**
  * Synchronizace JEDNOHO připojení Komerční banky (ADAA) — stejná cesta
  * pro naplánovanou úlohu `banka-synchronizace` i tlačítko „Synchronizovat
  * teď" (přes `lib/banka-synchronizace.ts`). Vzor `lib/integrace-fio-sync.ts`.
  *
- * Zápis jde stávajícími cestami bez migrace:
- *   * pohyby `importovat_transakce` se zdrojem `bankovni_agregator` —
- *     ten v databázi znamená „platby z bankovního API mimo Fio" (smí ho
- *     zapsat jen service_role, automatické párování mu věří); dedup
- *     `(ucet_id, externi_id)` s `externi_id = references.accountServicer`;
+ * Zápis jde společnou cestou všech bank (lib/banka/zapis.ts):
+ *   * pohyby `importovat_vypis` se zdrojem `banka_api` (migrace
+ *     20261210100000) — smí ho zapsat jen service_role, automatické
+ *     párování mu věří; pohyb se pozná podle id od banky
+ *     (`(ucet_id, zdroj, externi_id)`, `externi_id =
+ *     references.accountServicer`); stejný pohyb z nahraného výpisu
+ *     stažení „zabere" a podruhé ho nezapíše;
  *   * zůstatky `bankovni_zustatky` se stejným zdrojem.
  *
  * Okno stahování: od uloženého postupu (`externi_ucet.stazeno_do`)
@@ -49,7 +53,7 @@ export async function synchronizovatKbPripojeni(pripojeniId: string): Promise<Vy
   if (ucet.prostredi && ucet.prostredi !== konf.prostredi) {
     // Opraví jen člověk (odpojit a připojit znovu) — „Vyžaduje pozornost", ať to úloha nezkouší potichu dokola.
     const duvod = `Připojení vzniklo v prostředí KB „${ucet.prostredi}", server je nastavený na „${konf.prostredi}" — odpojte ho a připojte znovu.`
-    await supabase.from('integrace_pripojeni').update({ stav: 'vyzaduje_pozornost', posledni_chyba: duvod, posledni_test_kdy: new Date().toISOString(), posledni_test_ok: false }).eq('id', pripojeniId)
+    await supabase.from('integrace_pripojeni').update({ stav: 'vyzaduje_pozornost', posledni_chyba: duvod, posledni_test_kdy: new Date().toISOString(), posledni_test_ok: false }).eq('id', pripojeniId).is('odpojeno_kdy', null)
     return { stav: 'chyba', duvod }
   }
 
@@ -90,7 +94,7 @@ export async function synchronizovatKbPripojeni(pripojeniId: string): Promise<Vy
    */
   const nahlasit = async (chyba: ChybaKb) => {
     const pokus = { posledni_chyba: chyba.duvod, posledni_test_kdy: new Date().toISOString(), posledni_test_ok: false }
-    await supabase.from('integrace_pripojeni').update(chyba.druh === 'pristup' || chyba.druh === 'zasah' ? { stav: 'vyzaduje_pozornost', ...pokus } : pokus).eq('id', pripojeniId)
+    await supabase.from('integrace_pripojeni').update(chyba.druh === 'pristup' || chyba.druh === 'zasah' ? { stav: 'vyzaduje_pozornost', ...pokus } : pokus).eq('id', pripojeniId).is('odpojeno_kdy', null)
     return dokoncit({ stav: 'chyba', duvod: chyba.duvod })
   }
 
@@ -115,46 +119,36 @@ export async function synchronizovatKbPripojeni(pripojeniId: string): Promise<Vy
   /** Zapíše stažené pohyby a posune `stazeno_do` (`null` = bez posunu) — přerušený běh příště pokračuje odtud. */
   const ulozitPohyby = async (radky: RadekImportu[], stazenoDo: Date | null): Promise<ChybaKb | null> => {
     if (radky.length > 0) {
-      const { data: davka, error: chybaDavky } = await supabase
-        .from('import_davky')
-        .insert({
-          tenant_id: pripojeni.tenant_id,
-          typ: 'bankovni_agregator',
-          soubor_nazev: `kb-adaa-sync-${new Date().toISOString().slice(0, 10)}`,
-          soubor_hash: `kb-adaa-${pripojeniId}-${Date.now()}`,
-          pocet_radku: radky.length,
-          stav: 'zpracovano',
-        })
-        .select('id')
-        .single()
-      if (chybaDavky || !davka) return { stav: 'chyba', druh: 'jina', duvod: 'Dávku importu se nepodařilo založit.' }
-
-      const { data: pocet, error: chybaImportu } = await supabase.rpc('importovat_transakce', {
-        p_tenant: pripojeni.tenant_id,
-        p_ucet: pripojeni.platebni_ucet_id,
-        p_davka: davka.id,
-        p_zdroj: 'bankovni_agregator',
-        p_radky: radky.map((r) => ({
-          datum: r.datum, smer: r.smer, castka_haleru: r.castkaHaleru, mena: r.mena,
-          protistrana: r.protistrana, vs: r.vs, poznamka: r.poznamka, externi_id: r.externiId,
-        })),
+      // Dávka i pohyby v jedné transakci (lib/banka/zapis.ts).
+      const zapis = await zapsatVypis(supabase, {
+        tenantId: pripojeni.tenant_id,
+        ucetId: pripojeni.platebni_ucet_id,
+        zdroj: ZDROJ_BANKY_API,
+        // Databáze zápis odmítne, když připojení mezitím někdo odpojil (14g).
+        pripojeniId,
+        souborNazev: `kb-adaa-sync-${new Date().toISOString().slice(0, 10)}`,
+        souborHash: `kb-adaa-${pripojeniId}-${Date.now()}`,
+        pohyby: radky,
       })
-      if (chybaImportu) return { stav: 'chyba', druh: 'jina', duvod: `Pohyby se nepodařilo zapsat: ${chybaImportu.message}` }
-      pocetNovych += (pocet as number | null) ?? 0
+      if (zapis.stav === 'chyba') return { stav: 'chyba', druh: 'jina', duvod: `Pohyby se nepodařilo zapsat: ${zapis.duvod}` }
+      pocetNovych += zapis.pocetNovych
     }
 
     if (!stazenoDo) return null
 
     // Postup se zapisuje do čerstvě přečteného `externi_ucet` (obnova
     // souhlasu nebo výběr účtu mohly mezitím změnit jiná pole). Když se
-    // mezitím změnil vybraný účet, postup starého účtu se nezapíše.
-    const { data: cerstve } = await supabase.from('integrace_pripojeni').select('externi_ucet').eq('id', pripojeniId).maybeSingle()
+    // mezitím změnil vybraný účet, postup starého účtu se nezapíše;
+    // když někdo připojení mezitím odpojil, stahování skončí.
+    const { data: cerstve } = await supabase.from('integrace_pripojeni').select('externi_ucet').eq('id', pripojeniId).is('odpojeno_kdy', null).maybeSingle()
+    if (!cerstve) return { stav: 'chyba', druh: 'jina', duvod: 'Připojení někdo během stahování odpojil.' }
     const aktualni = (cerstve?.externi_ucet ?? {}) as ExterniUcetKb
     if (aktualni.account_id !== ucet.account_id) return { stav: 'chyba', druh: 'jina', duvod: 'Účet v Komerční bance se během stahování změnil — stáhne se při další synchronizaci.' }
     const { error: chybaPostupu } = await supabase
       .from('integrace_pripojeni')
       .update({ externi_ucet: { ...aktualni, stazeno_do: stazenoDo.toISOString() } satisfies ExterniUcetKb })
       .eq('id', pripojeniId)
+      .is('odpojeno_kdy', null)
     if (chybaPostupu) return { stav: 'chyba', druh: 'jina', duvod: 'Postup stahování se nepodařilo uložit.' }
     return null
   }
@@ -203,7 +197,7 @@ export async function synchronizovatKbPripojeni(pripojeniId: string): Promise<Vy
         castka_haleru: z.castkaHaleru,
         mena: z.mena,
         platny_k: z.platnyK,
-        zdroj: 'bankovni_agregator',
+        zdroj: ZDROJ_BANKY_API,
         integrace_pripojeni_id: pripojeniId,
       })
       if (error) {
@@ -223,7 +217,7 @@ export async function synchronizovatKbPripojeni(pripojeniId: string): Promise<Vy
     posledni_test_kdy: ted,
     posledni_test_ok: true,
     posledni_chyba: poznamky.length > 0 ? poznamky.join(' ') : null,
-  }).eq('id', pripojeniId)
+  }).eq('id', pripojeniId).is('odpojeno_kdy', null)
 
   return dokoncit({ stav: 'ok', pocetNovychRadku: pocetNovych })
 }

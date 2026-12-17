@@ -21,6 +21,10 @@
  *   * `pgcrypto` a `citext` v PGlite nejsou; harness je zakládá jen
  *     proto, aby test odhalil, kdyby na nich migrace omylem stály.
  *     Tady se ty dva příkazy přeskočí a vypíše se to.
+ *   * Jediné rozšíření, které se tu opravdu založí, je `pageinspect`
+ *     (přibalené v PGlite, v obrazu postgres:16 je taky). krok114 jím
+ *     čte hlavičku řádku a pozná DRUH zámku (FOR SHARE proti slabšímu
+ *     FOR KEY SHARE) — souběh dvou spojení tu simulovat nejde.
  *
  * ZELENÝ BĚH ODSUD TEDY NENÍ DŮKAZ, ŽE JE HOTOVO. Je to důkaz, že se
  * SQL dá spustit a že logika bez RLS sedí. Rozhoduje workflow Databáze
@@ -31,6 +35,7 @@
  *   node scripts/scenare-pglite.mjs krok29_scenar krok30_scenar
  */
 import { PGlite } from "@electric-sql/pglite";
+import { pageinspect } from "@electric-sql/pglite/contrib/pageinspect";
 import { readFileSync, readdirSync, existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -164,7 +169,7 @@ let kontrolyOK = 0;
 const NA_NOTICE = (n) => {
   if (/^\s*OK\s\s+/.test(String(n?.message ?? ""))) kontrolyOK++;
 };
-const db = await PGlite.create();
+const db = await PGlite.create({ extensions: { pageinspect } });
 
 /*
   `\gset` musí uložit TEXTOVOU podobu, jakou by vypsal server — psql
@@ -206,7 +211,7 @@ async function pustSoubor(cesta) {
   const sql = readFileSync(cesta, "utf8");
   for (const k of kousky(sql)) {
     if (k.typ === "sql") {
-      if (/^\s*create\s+extension\b/i.test(k.text)) {
+      if (/^\s*create\s+extension\b/i.test(k.text) && !/\bpageinspect\b/i.test(k.text)) {
         preskocene.push(`${jmeno}: ${k.text.replace(/\s+/g, " ").slice(0, 70)}`);
         continue;
       }

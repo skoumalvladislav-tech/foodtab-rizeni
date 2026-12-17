@@ -5,7 +5,7 @@ import { bezpecnyRozsah, getCurrentTenantId } from '@/lib/firma'
 import { fakturyFirmy, pristupKFakturam, type PristupKFakturam } from '@/lib/faktury-pristup'
 import { hlaskaBrany } from '@/lib/faktury-brana'
 import { sestavNavigaci } from '@/lib/faktury-navigace'
-import { FILTR_KE_KONTROLE, STAV_KE_SCHVALENI, STAV_UHRAZENO } from '@/lib/faktury-types'
+import { doFrontyKeSchvaleni, FILTR_KE_KONTROLE, jenOtevreneKUhrade } from '@/lib/faktury-types'
 import Sdeleni from '@/app/sdeleni'
 import Navigace from './navigace'
 
@@ -86,11 +86,11 @@ async function nactiPocty(pristup: Extract<PristupKFakturam, { stav: 'ok' }>): P
     const [needsReview, overdue, pendingApproval] = await Promise.all([
       fakturyFirmy(pristup, 'id', { count: 'exact', head: true })
         .eq('archivovano', false).or(FILTR_KE_KONTROLE),
-      fakturyFirmy(pristup, 'id', { count: 'exact', head: true })
-        .eq('archivovano', false).neq('stav', STAV_UHRAZENO).neq('stav', STAV_KE_SCHVALENI)
+      // Po splatnosti a fronta Ke schválení: jedna definice (lib/faktury-types.ts,
+      // krok 7) — bez duplicit, upomínek, odmítnutých a archivu.
+      jenOtevreneKUhrade(fakturyFirmy(pristup, 'id', { count: 'exact', head: true }))
         .not('splatnost', 'is', null).lt('splatnost', dnes),
-      fakturyFirmy(pristup, 'id', { count: 'exact', head: true })
-        .eq('archivovano', false).eq('stav', STAV_KE_SCHVALENI),
+      doFrontyKeSchvaleni(fakturyFirmy(pristup, 'id', { count: 'exact', head: true })),
     ])
 
     return {
