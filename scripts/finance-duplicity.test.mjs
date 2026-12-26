@@ -403,7 +403,7 @@ const ZDE = (k) => `${S[k]}`
         ['./supabase/dotaz.ts', adresaModulu('lib/supabase/dotaz.ts', [['server-only', js('')]])],
         ['./faktury-pristup.ts', js(`export function fakturyFirmy(p) {
           p.dotazu += 1
-          const d = { in: () => d, not: () => d, then: (ok, ne) => Promise.resolve(p.odpoved).then(ok, ne) }
+          const d = { in: (sloupec, hodnoty) => { p.ptal = [...(p.ptal ?? []), ...hodnoty]; return d }, not: () => d, then: (ok, ne) => Promise.resolve(p.odpoved).then(ok, ne) }
           return d
         }`)],
       ])
@@ -434,6 +434,23 @@ const ZDE = (k) => `${S[k]}`
     ok('rozhodnutí před nasazením migrace (42703, PGRST204): sloupec není, tedy žádná rozhodnutí — načteno, Přehledy nic nevynechají',
       bezSloupce === 'true|-,-|dotazů 1' && bezSloupceRest === 'true|-,-|dotazů 1')
     ok('bez označených faktur se na rozhodnutí neptá a platí za načtené', bezOznacenych === 'true|-|dotazů 0')
+    // Kontrola kroku 7 (26. 12.): „je" u STARÉHO řádku s předponou nechá
+    // předponu a nastaví příznak (p9 ve scénáři krok117). Na rozhodnutí se
+    // musí ptát i u něj, jinak se v Přehledech započte podruhé (prehledy/
+    // page.tsx počítá součty v TS, druhá linie v DB tu není). Jediný řádek:
+    // falešný dotaz vrací odpověď bez ohledu na .in(), neoznačený řádek
+    // vedle by rozbití zamaskoval — proto se čte i to, na co se ptal.
+    let predpona = '(nespuštěno)'
+    try {
+      const pk = { odpoved: { data: [{ id: 'k', duplicita_rozhodnuti: 'je', duplicita_original: 'o', duplicita_shoda: 'udaje', duplicita_vysvetleni: null, duplicita_rozhodnuto_kdy: null }], error: null }, dotazu: 0 }
+      const r = await db.doplnitRozhodnutiOznacenymSeStavem(pk, [{ id: 'k', status: 'Duplicitní - zkontrolovat (Neuhrazeno)', is_duplicate: true }])
+      const k = r.faktury.find((f) => f.id === 'k')
+      predpona = `${r.rozhodnutiNactena}|${k?.duplicita_rozhodnuti ?? '-'}|dotazů ${pk.dotazu}|ptal se na ${JSON.stringify(pk.ptal ?? null)}|doNakladu ${D.doNakladuPrehledu(k, r.rozhodnutiNactena)}`
+    } catch (e) {
+      predpona = `výjimka ${e?.message ?? e}`
+    }
+    ok(`rozhodnutí o označených: „je" u starého řádku s předponou se načte (ptá se na něj) a do nákladů Přehledů nejde — naměřeno: ${predpona}`,
+      predpona === 'true|je|dotazů 1|ptal se na ["k"]|doNakladu false')
   }
   ok('doNakladuPrehledu: načtené — „je" ne, „možná" a „není" ano; nenačtené — žádná označená (příznak, předpona), neoznačená ano', () => {
     const fa = (o) => ({ status: o.stav ?? 'Neuhrazeno', is_duplicate: o.dup ?? false, duplicita_rozhodnuti: o.roz })
