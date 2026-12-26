@@ -1,8 +1,8 @@
-# Stav k 16. 12. 2026 — Finance Fáze 0: kroky 4–9 hotové, sloučené, zkontrolované a v nesloučeném PR
+# Stav k 16.–26. 12. 2026 — Finance Fáze 0: kroky 4–9 hotové, sloučené, zkontrolované a v nesloučeném PR
 
 Navazuje na `stav-2026-11-26-finance-faze0.md`. Kroky 0–3 (včetně dodatku 3d) jsou popsané v hlášeních
 z 23.–26. 11. Tohle hlášení pokrývá kroky 4–9, jejich sloučení, sloučení s `main`, kontrolu sloučeného celku
-a opravy po ní.
+a opravy po ní. Doplněno 26. 12. o vlastní rozbití kroků 5–8 a doplněné kontroly.
 
 ## Nejdřív to podstatné
 
@@ -37,9 +37,13 @@ a opravy po ní.
   2. těsně před nasazením znovu pustit předpověď `docs/hlaseni/finance-faze0-predpoved-db-push.sql`, aspoň dotazy
      #37 (jedinečné IČO dodavatelů) a #44 (zámky a dlouhé transakce).
 
-  Zelené CI je splněné (16. 12.). Zkouška 11 na kopii databáze se na tomhle počítači udělat nedá (chybí Docker
+  Zelené CI bylo splněné (16.–17. 12.); po doplnění kontrol 26. 12. běží znovu. Zkouška 11 na kopii databáze se na tomhle počítači udělat nedá (chybí Docker
   i `psql`). Její hlavní otázku, jestli `db push` neselže a nezmění stará data, zodpověděla předpověď. Kopie by
   navíc změřila rychlost úklidu starých faktur.
+- **Vlastní rozbití kroků 5–8 (17.–26. 12.) našla 56 děr v kontrolách, chybu v kódu žádnou.** Kód byl
+  správně, ale testy by nepoznaly, kdyby ho někdo později rozbil, třeba vypustil filtr firmy. Všechny díry
+  jsou zavřené kontrolami a každou kontrolu jsem ověřil rozbitím. Měnily se jen testy, ne migrace. Podrobně
+  v oddílu „Vlastní rozbití kroků 5–8".
 - **Počítač se během práce opakovaně vypnul nebo usnul.** Vypnul se 1., 2., 3. a 8. 12., v noci na
   14. 12. usnul a 16. 12. ráno se restartoval. Rozdělanou práci jsem pokaždé vrátil do čistého stavu a navázal,
   nic se neztratilo.
@@ -59,6 +63,7 @@ a opravy po ní.
 | Opravy po kontrole sloučení | Ruční stavy faktur, schválení duplicity, „Není duplicita" u nestandardní předpony, chybějící případy v kontrolách (oddíl „Kontrola sloučení"). | `b3f7a78` | mění migrace `20261210130000` a `20261210160000` |
 | Předpona „Duplicitni" bez diakritiky | 215 živých faktur ze staré databáze; kód kroků 4, 5, 7 a 9 i appka berou obě podoby předpony (oddíl „Čtecí dotazy nad ostrou databází"). | `61d31d5`, `6a9f6e7` | mění migrace `20261210130000`, `140000`, `160000`, `180000` |
 | Otázky | 161–266 a 283–285 zapsané v `otazky.md` (podrobně níže). | `7daa838`, `61d31d5` | — |
+| Doplněné kontroly kroků 5–8 | Za 56 děr z vlastních rozbití (oddíl „Vlastní rozbití kroků 5–8"); jen testy a scénáře. | `3e6946a`, `81b0bdc`, `01c4ba9`, `b7966f7`, `04f7473` | ne |
 
 ### Nová razítka migrací
 
@@ -187,7 +192,75 @@ nikam neukládám do repozitáře.
     v suchém běhu kroku 9 („duplicita" místo „mimo schválené" u předpony bez příznaku) a mrtvá pojistka v „Není
     duplicita".
 
+## Vlastní rozbití kroků 5–8 a doplněné kontroly (17.–26. 12.)
+
+V hlášení stálo, že vlastní rozbití kroků 5–8 nejsou dokončená. Pustil jsem je znovu nad sloučenou větví
+(`15861c6`). U každého kroku jsem nejdřív sepsal, co krok slibuje: oddělení firem, kdo smí co, peníze a součty,
+granty, povinné údaje. Pak jsem správný kód schválně rozbil na místě, kde ten slib drží, a díval se, jestli
+spadne nějaká kontrola.
+
+**Dopadlo to hůř, než ukazovala kola kontroly během stavby kroků:**
+
+| Krok | Rozbití | Kontrola nespadla | Z toho skutečná díra v kontrolách |
+|---|---|---|---|
+| 5 — kategorie | 35 | 19 | 19 |
+| 6 — registr dodavatelů | 28 | 12 | 10 |
+| 7 — duplicity | 23 | 11 | 10 |
+| 8 — přečíst znovu | 19 | 18 | 17 (+1 zpevněná) |
+
+U každého rozbití, které kontroly nechytily, nezávislý ověřovatel rozhodl, jestli jde o skutečnou díru,
+nebo jestli rozbití chování vůbec nezměnilo. **Chybu v kódu nenašel ani jedno rozbití.** Všech 56 děr byly
+chybějící nebo slabé kontroly nad správným kódem. Kdyby ale někdo kód později rozbil, testy by to nepoznaly.
+Příklady:
+
+- **Krok 5:** přehled nákladů podle kategorie by po vypuštění filtru firmy sečetl i faktury cizí firmy. Dvě
+  faktury se stejnou částkou by se sečetly jako jedna. Kdyby služba omylem dostala právo měnit výchozí
+  kategorie dodavatelů, nic by nespadlo.
+- **Krok 6:** čtenář Faktur, nebo správce Faktur jen na jedné pobočce, by mohl zakládat a měnit dodavatele
+  celé firmy. Návrat sloučení by smazal dodavatele, na kterého ukazuje objednávka nebo kontaktní osoba.
+- **Krok 7:** schvalovatel s limitem by přes „Není duplicita" schválil fakturu s nepřečtenou částkou.
+  Ručně uhrazená faktura by šla označit jako duplicita a zmizela by ze součtů, i když je zaplacená.
+- **Krok 8:** majitel jiné firmy by mohl přes svou firmu zahodit návrh nebo zastavit čtení cizí firmy.
+  Hlídání ruční úhrady v potvrzení návrhu by šlo vyndat a nic by nespadlo; dnes ho jistí ještě pravidlo,
+  že potvrzení bere jen neschválené faktury. Limit faktur za minutu by mohl prakticky přestat platit.
+
+**Co jsem udělal:** za každou díru kontrolu a každou kontrolu ověřil aspoň dvěma různými rozbitími. Pak přišla
+nezávislá prověrka. Její nálezy jsem opravil, znovu rozbil a nechal znovu ověřit. Skončil jsem, až ověření
+nenašlo nic (krok 6) nebo jen věci uvedené níž.
+
+| Krok | Kontroly ve scénáři | Node test | Rozbití doplněných kontrol (všechna chycena jmenovanou kontrolou) | Commit |
+|---|---|---|---|---|
+| 5 | `krok115` 211 → 248 | `finance-kategorie` 103 → 106 | 38 + 8 po prověrce | `3e6946a` |
+| 6 | `krok116` 186 → 207 | `finance-dodavatele` beze změny počtu | 22 + 12 + 5 | `81b0bdc` |
+| 7 | `krok117` 140 → 151 | `finance-duplicity` doplněn | 20 + 10 + 8 | `01c4ba9` |
+| 8 | `krok118` 116 → 141 | `finance-precteni` +3 | 41 + 18 + 3 | `b7966f7` |
+
+Měnily se jen testy a scénáře. Migrace, `lib` ani `app` jsem nezměnil, takže se nic z toho netýká `db push`.
+
+**Co jsem vědomě nechal:**
+
+- Krok 6: při hromadném rozbíjení se příkaz uvnitř kontroly opravdu provede a pád se pak řetězí do dalších
+  kontrol. CI se zastaví na prvním selhání, takže mu to nevadí.
+- Krok 7: v jedné starší části scénáře (vrácení a nový převod) by chyba převodní funkce shodila celý scénář,
+  ne jen jednu kontrolu. Chybu to neschová, CI scénář ohlásí jako spadlý.
+- Krok 8: potvrzení nového přečtení přepíše „poznámku ke kontrole". Aplikace tu poznámku mění jen zároveň se
+  stavem faktury (Upomínka, Odmítnuto) a takovou fakturu potvrzení odmítne, protože se změnil stav. Ztratila by
+  se jen poznámka zapsaná mimo aplikaci.
+
 ## Čísla — a z čeho jsou
+
+Na commitu `b7966f7` (26. 12., doplněné kontroly kroků 5–8):
+
+- **Celý řetěz scénářů v PGlite: 6 403 kontrol prošlo**, spadl jen `krok101`. Proti stavu před doplněním je to
+  přesně 94 nových kontrol: `krok115` 211 → 248, `krok116` 186 → 207, `krok117` 140 → 151, `krok118` 116 → 141.
+  Ostatní scénáře Fáze 0 beze změny (`krok111` 151, `krok112` 196, `krok113` 103, `krok114` 197, `krok119` 74,
+  `krok99` 154).
+- Node testy ze seznamu CI: první běh 134 ze 135. Spadla kontrola čitelnosti scénářů (`scenare.test.mjs`). Ta
+  počítá závorky i uvnitř textu a v nové kontrole kroku 6 našla vzor `firmy_s_pristupem(` bez zavírací závorky.
+  V CI by spadla taky. Opraveno v `04f7473`: vzor měří totéž a tři rozbití, která ho mají shodit, ho dál shodí.
+  Po opravě na `04f7473`: **135 ze 135 prošlo**.
+- Typová kontrola (`tsc --noEmit`) bez chyb.
+
 
 Na commitu oprav `b3f7a78` (16. 12.):
 
@@ -217,9 +290,10 @@ Node testy 135 ze 135 (12 797 řádků OK). `tsc` bez chyb.
   je kontroly chytily 9 z 10; mezeru jsem zavřel kontrolou dobropisu nad limitem (`da43334`), pak 10 z 10.
 - **Krok 9:** 8 vlastních rozbití. Jedno (menší potvrzený počet) nejdřív prošlo. Doplnil jsem kontrolu
   (`e1fccaf`) a pak spadlo jménem i ono.
-- **Kroky 5–8:** rozbití dělali agenti při každém kole kontroly. Například u kroku 6 to bylo 55
-  databázových a 40 node rozbití a všechna spadla na své kontrole. **Vlastní rozbití kroků 5–8 jsem
-  nedokončil** (viz „Na co jsem narazil").
+- **Kroky 5–8:** během stavby rozbíjeli agenti v každém kole kontroly; například u kroku 6 to bylo 55
+  databázových a 40 node rozbití a všechna spadla na své kontrole. **Vlastní rozbití (17.–26. 12.)** ukázala
+  56 děr v kontrolách (105 rozbití, 60 nechycených). Všechny díry jsou zavřené a doplněné kontroly ověřilo
+  dalších 185 rozbití, každé chytila jmenovaná kontrola. Podrobně v oddílu „Vlastní rozbití kroků 5–8".
 - **Kontroly ze sloučení:** 8 rozbití, **všech 8 shodilo kontrolu, na kterou mířilo**, a čistý běh prošel
   bez pádu. Například:
   - duplicitu schválí jen majitel → spadla „schvalovatel bez limitu, který není majitel";
@@ -246,7 +320,8 @@ Node testy 135 ze 135 (12 797 řádků OK). `tsc` bez chyb.
   3. **Zkouška 11 na kopii databáze** (`docs/hlaseni/finance-faze0-zkouska-11.md`) je dál doporučená. Na tomhle
      počítači ji udělat nejde, chybí Docker i `psql`. Hlavní otázku (spadne `db push`, změní stará data?)
      zodpověděla předpověď. Kopie by navíc změřila rychlost úklidu starých faktur.
-  4. ~~Zelené CI na PR~~: splněno, naposledy na `68f7ecf` (všech 5 kontrol včetně workflow Databáze).
+  4. Zelené CI na PR: splněno na `68f7ecf` (všech 5 kontrol včetně workflow Databáze). Po doplnění kontrol kroků 5–8
+     (26. 12., mění se jen testy) běží znovu; výsledek je v popisu PR.
 - **Krok 8 potřebuje platný klíč AI.** Bez něj nejde pustit ani vzorek 20 dokladů, který měří kvalitu a cenu
   čtení. Klíč neplatí od 23. 11. Vzorek spouští majitel tlačítkem a stojí peníze.
 - **542 faktur ve frontě nemá soubor ve Foodtabu**, jen v OneDrive. Krok 8 je proto zatím nemá z čeho
@@ -284,8 +359,11 @@ právo schvalovat. Právo schvalovat se totiž měří na jedné částce, ne na
 - **Moje vlastní oprava byla chybná.** Kontrolor sloučení navrhl povolit obnovu duplicity z archivu bez práva
   schvalovat. Napsal jsem to dřív, než ověřovatel rozhodl, a ten ukázal obejití schválení. Opravu jsem vrátil
   a z jejího opaku je kontrola. Do budoucna: opravu psát až po verdiktu ověřovatele.
-- **Vlastní rozbití kroků 5–8 jsem nedokončil.** Běh se 8. 12. přerušil vypnutím počítače a znovu jsem ho
-  nepustil, protože na stroji zbývalo pod 0,5 GB paměti. Kroky 5–8 mají jen rozbití agentů z kol kontroly.
+- **Kola kontroly během stavby kroků 5–8 nestačila.** Agenti rozbíjeli hlavně to, co sami napsali, takže
+  jejich rozbití padala na jejich kontrolách. Vlastní rozbití mířila na sliby kroku a z 105 jich 60 neshodilo
+  nic; 56 z nich byly skutečné díry v kontrolách (oddíl „Vlastní rozbití kroků 5–8"). Běh se 8. 12. přerušil
+  vypnutím počítače, dokončil jsem ho 17.–26. 12. Do budoucna: rozbíjet podle seznamu slibů kroku, ne podle
+  seznamu napsaných kontrol.
 - **Vypnutí a uspání počítače.** Viz „Nejdřív to podstatné". Podle záznamu Windows šlo o řádné vypnutí
   napájení (baterie), ne o pád. Pokaždé umřely i běhy na pozadí.
 - **Málo paměti (8 GB, volných často pod 0,5 GB).** Proto jsem nespouštěl dev server ani build a **žádnou
