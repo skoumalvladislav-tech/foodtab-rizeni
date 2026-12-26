@@ -167,6 +167,22 @@ console.log('\n== Návrh kategorie dodavatele (jen navrhuje) ==')
   ok('slovo jen uvnitř jiného slova se nepočítá (Prepravni ≠ PRE)', pravidloProNazev('Přepravní služby Novák') === null)
   ok('vypnutá kategorie se nenavrhne',
     navrhnoutKategoriiDodavatele(d('Plzeňský Prazdroj'), kategorie.map((k) => (k.kod === 'pivo' ? { ...k, aktivni: false } : k))) === null)
+  // Totéž pro větev HISTORIE (kontrola výš zkouší jen název): 3 ze 3
+  // zařazených ve vypnuté kategorii, název bez pravidla → žádný návrh, nic
+  // předvybraného (výběr vypnutou kategorii nenabízí, předvolba by v něm
+  // nebyla). Se zapnutou kategorií by historie navrhla — pojistka, že data
+  // větev historie opravdu spouštějí.
+  {
+    const kocour = d('Restaurace U Kocoura', { pocet: 3, bez_kategorie: 0, k_zarazeni: 0, kategorie_historie: 'k-ostatni', historie_pocet: 3 })
+    const sVypnutou = kategorie.map((k) => (k.kod === 'ostatni' ? { ...k, aktivni: false } : k))
+    const navrhVypnuta = navrhnoutKategoriiDodavatele(kocour, sVypnutou)
+    const predvolba = predvolbaKategorieDodavatele(null, navrhVypnuta)
+    const seZapnutou = navrhnoutKategoriiDodavatele(kocour, kategorie)
+    ok(`vypnutá kategorie se nenavrhne ani z historie (3 ze 3 zařazených) a nepředvybere; zapnutá z historie ano — naměřeno: ${
+      JSON.stringify(navrhVypnuta)} | předvolba „${predvolba}“ | zapnutá ${seZapnutou?.kategorieId ?? 'nic'}/${seZapnutou?.zdroj ?? '-'}`,
+      navrhVypnuta === null && predvolba === ''
+      && seZapnutou?.kategorieId === 'k-ostatni' && seZapnutou?.zdroj === 'historie')
+  }
   const historie = navrhnoutKategoriiDodavatele(
     d('Plzeňský Prazdroj', { pocet: 5, bez_kategorie: 2, kategorie_historie: 'k-ostatni', historie_pocet: 2 }), kategorie)
   ok('historie (2 ze 3 zařazených) má přednost před názvem', historie?.kategorieId === 'k-ostatni' && historie?.zdroj === 'historie')
@@ -316,8 +332,32 @@ console.log('\n== Náklady podle kategorie: jen CZK, měny zvlášť, úplnost =
   ok('kategorie mimo číselník nezmizí: vlastní skupina na konci', p.skupiny.at(-1)?.skupina === NEZNAMA_SKUPINA && p.skupiny.at(-1)?.castkaHaleru === 700)
   ok('foodcost = jídlo (2 000 Kč), beverage cost = nápoj jen v CZK (1 500 Kč)', p.foodcostHaleru === 200000 && p.beverageHaleru === 150000)
   ok('upomínky zvlášť, mimo součet', p.upominky.length === 1 && p.upominky[0].castkaHaleru === 13000)
+  // Upomínky po měnách (kontrola výš má jen CZK, takže by nepoznala, že se
+  // měna upomínky zahodí): 50 EUR a 1 Kč jsou dva řádky, nesečtené.
+  {
+    const tvar = JSON.stringify(sestavPrehledNakladu([r('upominka', null, 'EUR', 1, 5000), r('upominka', null, 'CZK', 1, 100)], kat)
+      .upominky.map((x) => [x.mena, x.pocet, x.castkaHaleru]))
+    ok(`upomínky po měnách: 50 EUR a 1 Kč jako dva řádky (CZK první), nesečtené — naměřeno: ${tvar}`,
+      tvar === JSON.stringify([['CZK', 1, 100], ['EUR', 1, 5000]]))
+  }
   ok('úplnost: nezařazené (i v EUR), bez DUZP, s částkou 0, ke kontrole — přehled není úplný',
     p.uplnost.nezarazenych === 3 && p.uplnost.bezDuzp === 2 && p.uplnost.sNulovouCastkou === 1 && p.uplnost.keKontrole === 2 && !p.uplnost.uplny)
+  // Každý ukazatel SÁM (kontrola výš má neúplné všechny čtyři naráz, takže
+  // by nepoznala vypuštění jednoho z nich): nad jedním zařazeným nákladem
+  // přibude vždy jen jeden důvod neúplnosti.
+  {
+    const jen = (radky) => sestavPrehledNakladu([r('naklad', 'pivo', 'CZK', 1, 100), ...radky], kat).uplnost.uplny
+    const neuplne = {
+      keKontrole: jen([r('ke_kontrole', null, 'CZK', 1, 1443)]),
+      bezDuzp: jen([r('bez_duzp', null, 'CZK', 1, 999)]),
+      sNulovouCastkou: jen([r('naklad', 'pivo', 'CZK', 1, 0, 1)]),
+      nezarazena: jen([r('naklad', null, 'CZK', 1, 500)]),
+    }
+    const nic = jen([])
+    ok(`úplnost: každý ukazatel sám (ke kontrole, bez DUZP, s částkou 0, nezařazená) udělá přehled neúplným, bez nich úplný — naměřeno: ${
+      JSON.stringify({ ...neuplne, nic })}`,
+      Object.values(neuplne).every((v) => v === false) && nic === true)
+  }
   const poMenach = (c) => JSON.stringify(c.map((x) => [x.mena, x.pocet, x.castkaHaleru]))
   ok(`úplnost v penězích po měnách: nezařazené 400 Kč a zvlášť 5 EUR, bez DUZP 9,99 Kč, ke kontrole 14,43 Kč — naměřeno: ${
     poMenach(p.uplnost.nezarazenoCastky)} ${poMenach(p.uplnost.bezDuzpCastky)} ${poMenach(p.uplnost.keKontroleCastky)}`,
