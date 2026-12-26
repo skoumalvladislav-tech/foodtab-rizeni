@@ -1935,8 +1935,8 @@ select pg_temp.check('zápis Faktur do kontaktů jen se správou Faktur za celou
   (select count(*) from pg_policies
     where schemaname = 'public' and tablename = 'kontakty'
       and policyname in ('kontakty_registr_vlozeni', 'kontakty_registr_uprava')
-      and with_check like '%firmy_s_pristupem(''faktury.manage''%' and with_check not like '%.read%'
-      and (cmd = 'INSERT' or (qual like '%firmy_s_pristupem(''faktury.manage''%' and qual not like '%.read%'))) = 2);
+      and with_check like '%firmy_s_pristupem(''faktury.manage''%)%' and with_check not like '%.read%'
+      and (cmd = 'INSERT' or (qual like '%firmy_s_pristupem(''faktury.manage''%)%' and qual not like '%.read%'))) = 2);
 select pg_temp.check('granty registru: přihlášený a služba jen čtou, anonym nic',
   has_table_privilege('authenticated', 'public.dodavatel_aliasy', 'select')
   and has_table_privilege('authenticated', 'public.dodavatel_slouceni', 'select')
