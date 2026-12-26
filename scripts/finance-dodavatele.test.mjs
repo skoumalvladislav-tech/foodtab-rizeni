@@ -384,7 +384,12 @@ console.log('\n== Migrace: jen přidává, role rozhoduje invoker, zápis jen RP
   ok('nové tabulky: přihlášený a služba jen čtou (revoke all + grant select)',
     ['dodavatel_slouceni', 'dodavatel_aliasy'].every((t) =>
       MIGRACE_KOD.includes(`revoke all on public.${t} from anon, authenticated;`) && MIGRACE_KOD.includes(`grant select on public.${t} to authenticated;`)
-      && MIGRACE_KOD.includes(`revoke all on public.${t} from service_role;`) && !new RegExp(`grant (insert|update|delete|all)[^;]* on public\\.${t}`).test(MIGRACE_KOD)))
+      && MIGRACE_KOD.includes(`revoke all on public.${t} from service_role;`)
+      // Zápisové právo kdekoli v seznamu práv („grant select, delete …“), ne jen hned za slovem grant.
+      // Hlídá jen text migrace registru: „grant … on all tables in schema public“ ani grant na víc
+      // tabulek, kde registr není první za „on“, nepozná. Úplnou záruku drží SQL kontrola v krok116
+      // („granty registru: anonym, přihlášený ani služba …“, 24 kombinací přes has_table_privilege).
+      && !new RegExp(`grant [^;]*\\b(insert|update|delete|truncate|all)\\b[^;]* on (table )?public\\.${t}\\b`).test(MIGRACE_KOD)))
   for (const rpc of ['smi_spravovat_dodavatele', 'navrhy_slouceni_dodavatelu', 'potvrdit_slouceni_dodavatelu', 'vratit_slouceni_dodavatelu']) {
     ok(`RPC ${rpc}: veřejná obálka s grantem přihlášenému, funkce v app.* odebraná public i anon`,
       MIGRACE_KOD.includes(`create function public.${rpc}(`)
@@ -445,6 +450,11 @@ console.log('\n== Migrace: jen přidává, role rozhoduje invoker, zápis jen RP
     clovek.includes('coalesce(cardinality(p_kandidati), 0) > 0 and (coalesce(p_sporne, false) or p_cil is null)')
     && navrhyFn.includes('app.registr_rozhoduje_clovek(c.kand, c.kid, c.sporne)')
     && potvrdit.includes('v_volba := app.registr_rozhoduje_clovek(v_kandidati, v_kontakt, v_sporne);'))
+  ok('sporné IČO: návrhy i potvrzení ho počítají JEDNOU funkcí app.registr_ico_sporne (i podle registru, s cílem skupiny)',
+    navrhyFn.includes('app.registr_ico_sporne(p_tenant, substr(s.sk, 5), c.kid)')
+    && potvrdit.includes('v_sporne := app.registr_ico_sporne(p_tenant, v_ico, v_kontakt);')
+    && (potvrdit.match(/v_sporne :=/g) ?? []).length === 1
+    && !potvrdit.includes('app.dodavatel_ico_sporne('))
   ok('potvrzení: vybraný dodavatel (p_kontakt) jen z dodavatelů skupiny, a kde člověk nerozhoduje, jen jistý cíl',
     /if not \(p_kontakt = any \(v_kandidati\)\) then\s+raise exception 'Vybraný dodavatel k téhle skupině nepatří/.test(potvrdit)
     && /if not v_volba and p_kontakt is distinct from v_kontakt then\s+raise exception/.test(potvrdit)

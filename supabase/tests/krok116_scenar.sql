@@ -42,13 +42,18 @@
 --      dodavatelé ze sloučení (s oddělením i bez) = cíl není, rozhoduje
 --      člověk;
 --  9d. návrat sloučení nesmaže kontakt, který Finance mezitím vede i jako
---      odběratele nebo partnera, ani kontakt, kterému vzala roli dodavatele;
+--      odběratele nebo partnera, ani kontakt, kterému vzala roli dodavatele,
+--      ani dodavatele, na kterého odkazuje objednávka, zakázka, Jiná
+--      platba nebo kontaktní osoba;
 --  9e. kontaktní osoba nejde přesunout do jiné firmy ani jí změnit id;
 --  9f. cíl skupiny nezávisí na pořadí sloučení: omyl sloučený jako první
 --      se cílem nestane; u sporného IČO vybírá člověk vždy a jen
 --      z dodavatelů skupiny — bez výběru, cizí, odebraný nebo zastaralý
 --      výběr 23514; u jistého cíle jiný výběr ani nový neprojde; dva
 --      dodavatelé bez IČO = volba i u nesporného IČO, nový bez IČO;
+--  9g. firmy D a E: známý název pod IČO jiného sloučení téže firmy se sám
+--      nepřiřadí; faktura cizí firmy pod IČO dodavatele nedělá IČO sporné
+--      v návrhu ani v potvrzení;
 --  10. zkouška 11 a katalog: RLS, granty, spouště, nové sloupce
 --      a omezení nic nevynucují nad existujícími daty.
 --
@@ -101,6 +106,26 @@ begin
 exception when others then
   raise notice '  (spadlo: % %)', sqlstate, sqlerrm;
   return -1;
+end $$;
+
+-- Kolik řádků příkaz změnil — a změny VŽDY vrátí: blok končí vlastní
+-- výjimkou (KR116), která zruší vše, co příkaz zapsal; proměnná plpgsql
+-- návrat bloku přežije. -1, když příkaz spadl sám (vypíše proč). Na
+-- pokusy, které by při rozbité politice přepsaly řádky dalších kontrol.
+create or replace function pg_temp.zmeneno_a_vratit(p_sql text)
+returns integer language plpgsql as $$
+declare
+  n integer;
+begin
+  execute p_sql;
+  get diagnostics n = row_count;
+  raise exception 'krok116: vrátit změny pokusu' using errcode = 'KR116';
+exception
+  when sqlstate 'KR116' then
+    return n;
+  when others then
+    raise notice '  (spadlo: % %)', sqlstate, sqlerrm;
+    return -1;
 end $$;
 
 -- Výsledek dotazu jako číslo; -1, když spadl (vypíše proč).
@@ -533,6 +558,11 @@ select pg_temp.check('neznámý tvar skupiny: 23514',
 select pg_temp.check('nový dodavatel bez názvu: 23514',
   pg_temp.spadne_hlaskou(format('select public.potvrdit_slouceni_dodavatelu(%L, %L, null, %L)',
     :'firma', 'nazev:krok116 pekarna novak', '   '), '23514', 'Vyplňte název'));
+-- Horní mez názvu drží i databáze (druhá linie za obrazovkou):
+-- kontakty.nazev sám žádnou horní mez nemá.
+select pg_temp.check('nový dodavatel s názvem delším než 200 znaků: 23514',
+  pg_temp.spadne_hlaskou(format('select public.potvrdit_slouceni_dodavatelu(%L, %L, null, %L)',
+    :'firma', 'nazev:krok116 pekarna novak', repeat('x', 201)), '23514', 'Vyplňte název'));
 -- Název, který ve skupině IČO není, zkouší až kontrola za sloučením MAKRO
 -- (oddíl 5) — tady by schovala rozbití, které sloučí celou skupinu.
 select pg_temp.check('skupina bez nepřiřazených faktur: 23514',
@@ -658,6 +688,20 @@ select pg_temp.check('firma B: vlastní dodavatel a alias, faktury firmy A beze 
   pg_temp.dod(:'b1') = :'kb_mak' || '/' || :'s_b'
   and (select tenant_id from public.kontakty where id = :'kb_mak') = :'firma_b'::uuid
   and pg_temp.dod(:'m3') = '-/-');
+-- Stejný název má jako alias už firma A (sloučila ho dřív). Potvrzení
+-- hledá vlastníka aliasu jen ve své firmě: firma B dostane alias vlastní
+-- a její další faktura s tím názvem se přiřadí sama.
+set role service_role;
+select pg_temp.faktura(:'firma_b', 'Krok116 Makro Cash & Carry ČR s.r.o.', null, 'K116-B3', 1000) as b3 \gset
+reset role;
+select pg_temp.check('firma B: alias názvu, který má i firma A, patří B — nová faktura B s tím názvem jde k dodavateli B — naměřeno: '
+    || coalesce((select string_agg(a.kontakt_id::text, ',') from public.dodavatel_aliasy a
+                  where a.tenant_id = :'firma_b' and a.alias = 'krok116 makro cash carry cr'), 'bez aliasu')
+    || ' / ' || pg_temp.dod(:'b3'),
+  exists (select 1 from public.dodavatel_aliasy a
+           where a.tenant_id = :'firma_b' and a.alias = 'krok116 makro cash carry cr'
+             and a.kontakt_id = :'kb_mak'::uuid and a.slouceni_id = :'s_b'::uuid)
+  and pg_temp.dod(:'b3') = :'kb_mak' || '/' || :'s_b');
 
 
 \echo ''
@@ -793,6 +837,11 @@ select pg_temp.check('služba alias ani sloučení přímo nezapíše: 42501 —
   pg_temp.spadne_hlaskou(format('insert into public.dodavatel_aliasy (tenant_id, kontakt_id, alias, slouceni_id) values (%L, %L, %L, %L)',
     :'firma', :'k_mak', 'krok116 podvrh', :'s_mak1'), '42501', '')
   and pg_temp.spadne_hlaskou(format('update public.dodavatel_slouceni set vraceno_kdy = now() where id = %L', :'s_mak1'), '42501', ''));
+-- Služba (Supabase service_role) obchází RLS: kdyby smazat směla, smaže
+-- registr kterékoli firmy mimo návrat sloučení.
+select pg_temp.check('služba alias ani záznam sloučení přímo nesmaže: 42501',
+  pg_temp.spadne_hlaskou(format('delete from public.dodavatel_aliasy where tenant_id = %L', :'firma'), '42501', '')
+  and pg_temp.spadne_hlaskou(format('delete from public.dodavatel_slouceni where tenant_id = %L and vraceno_kdy is not null', :'firma'), '42501', ''));
 reset role;
 select set_config('test.user_id', '', false);
 select pg_temp.check('po pokusech přímým zápisem: aliasy a sloučení beze změny, faktura Nováková bez odkazu',
@@ -1021,13 +1070,36 @@ select pg_temp.check('čtenář Faktur vidí dodavatele, odběratele ne — ově
   and (select count(*) from public.kontakty where tenant_id = :'firma' and nazev = 'Krok116 Odběratel') = 0);
 select pg_temp.check('čtenář Faktur kontakt nezmění: 0 řádků — ověří CI',
   pg_temp.zmeneno(format('update public.kontakty set poznamka = %L where id = %L', 'Krok116 od Kláry', :'k_mak')) = 0);
+-- Zakládat dodavatele smí ze strany Faktur jen správa (faktury.manage);
+-- čtenář má sousední právo faktury.read a tabulkový INSERT kontaktů.
+select pg_temp.check('čtenář Faktur dodavatele nezaloží: 42501',
+  pg_temp.spadne_hlaskou(format('insert into public.kontakty (tenant_id, nazev, je_dodavatel) values (%L, %L, true)',
+    :'firma', 'Krok116 Od Kláry'), '42501', ''));
 select set_config('test.user_id', :'nakup', false);
 select pg_temp.check('Nákup vidí dodavatele, odběratele ne — ověří CI',
   (select count(*) from public.kontakty where tenant_id = :'firma' and id = :'k_mak') = 1
   and (select count(*) from public.kontakty where tenant_id = :'firma' and nazev = 'Krok116 Odběratel') = 0);
+select pg_temp.check('Nákup dodavatele nezaloží: 42501',
+  pg_temp.spadne_hlaskou(format('insert into public.kontakty (tenant_id, nazev, je_dodavatel) values (%L, %L, true)',
+    :'firma', 'Krok116 Od Nely'), '42501', ''));
 select set_config('test.user_id', :'pob_fak', false);
 select pg_temp.check('správa Faktur jen na pobočce dodavatele nevidí — ověří CI',
   (select count(*) from public.kontakty where tenant_id = :'firma' and id = :'k_mak') = 0);
+-- Petr má sousední právo faktury.manage, jen v rozsahu pobočky. Katalog
+-- v oddílu 10 měří jen text politiky (firmy_s_pristupem, žádné .read);
+-- jiný tvar práva nebo připojenou pobočkovou větev pozná jen tohle.
+select pg_temp.check('správa Faktur jen na pobočce dodavatele nezaloží: 42501',
+  pg_temp.spadne_hlaskou(format('insert into public.kontakty (tenant_id, nazev, je_dodavatel) values (%L, %L, true)',
+    :'firma', 'Krok116 Od Petra'), '42501', ''));
+-- Totéž pro úpravu (kontakty_registr_uprava). UPDATE bez WHERE, s konstantou
+-- v SET a bez RETURNING nečte žádný sloupec — PostgreSQL proto uplatní jen
+-- politiky pro UPDATE (kontakty_write, kontakty_registr_uprava), ne čtecí.
+-- S WHERE by čtecí politika (Petr dodavatele nevidí, kontrola výš) díru
+-- v úpravě zakryla. Změny se vrátí vždy — při rozbité politice by jinak
+-- přepsal poznámky, na které se ptají další kontroly.
+select pg_temp.zmeneno_a_vratit(format('update public.kontakty set poznamka = %L', 'Krok116 od Petra')) as upr_petr \gset
+select pg_temp.check('správa Faktur jen na pobočce dodavatele nezmění: 0 řádků — naměřeno: ' || :'upr_petr',
+  :'upr_petr'::integer = 0);
 select set_config('test.user_id', :'cizi', false);
 select pg_temp.check('cizí firma dodavatele firmy A nevidí — ověří CI',
   (select count(*) from public.kontakty where tenant_id = :'firma') = 0);
@@ -1200,8 +1272,32 @@ select pg_temp.check('jiný název pod IČO dodavatele, kterého registr zná po
   and pg_temp.nabidka(:'firma_c', 'ico:55555551') = 'volba:Krok116C Pekař'
   and pg_temp.dod(:'cp2') = '-/-'
   and pg_temp.dod(:'cp1') = :'kc_pek' || '/' || :'sc_pek');
+-- Potvrzení počítá sporné IČO stejně jako návrh (i podle registru): kde
+-- návrh říká „rozhoduje člověk", bez výběru odmítne a oddělení do nového
+-- dodavatele pustí.
+select pg_temp.check('jiný název pod IČO dodavatele, kterého registr zná pod jeho názvem: potvrzení bez výběru 23514 a nic se nepřiřadí',
+  pg_temp.spadne_hlaskou(format('select public.potvrdit_slouceni_dodavatelu(%L, %L, %L::text[], %L)',
+    :'firma_c', 'ico:55555551', '{"krok116c pekarstvi novotny"}', 'Krok116C Pekařství'), '23514', 'vyberte, ke kterému dodavateli')
+  and pg_temp.dod(:'cp2') = '-/-');
+select pg_temp.projde(format('select public.potvrdit_slouceni_dodavatelu(%L, %L, %L::text[], %L, true)',
+  :'firma_c', 'ico:55555551', '{"krok116c pekarstvi novotny"}', 'Krok116C Pekařství')) as cp2_oddeleno \gset
 reset role;
 select set_config('test.user_id', '', false);
+-- Nový dodavatel vznikl TÍMHLE voláním (sloučení s kontakt_zalozen
+-- a oddeleno) a IČO, o které je spor, nedostal.
+select pg_temp.check('jiný název pod IČO dodavatele, kterého registr zná pod jeho názvem: člověk ho oddělí do nového dodavatele, ne k Pekaři — naměřeno: '
+    || :'cp2_oddeleno' || ' / ' || pg_temp.dod(:'cp2')
+    || ' / založen/odděleno ' || coalesce((select s.kontakt_zalozen::text || '/' || s.oddeleno::text from public.dodavatel_slouceni s
+                                             where s.id = (select f.dodavatel_slouceni from public.faktury f where f.id = :'cp2')), '-')
+    || ' / IČO ' || coalesce((select coalesce(quote_literal(k.ico), 'null') from public.kontakty k
+                               where k.id = (select f.dodavatel_id from public.faktury f where f.id = :'cp2')), '-'),
+  :'cp2_oddeleno'::boolean
+  and pg_temp.dod(:'cp2') <> '-/-'
+  and pg_temp.dod(:'cp2') not like :'kc_pek' || '/%'
+  and (select s.kontakt_zalozen and s.oddeleno from public.dodavatel_slouceni s
+        where s.id = (select f.dodavatel_slouceni from public.faktury f where f.id = :'cp2'))
+  and (select k.ico is null from public.kontakty k
+        where k.id = (select f.dodavatel_id from public.faktury f where f.id = :'cp2')));
 
 -- Dodavatel S IČO z doby, kdy firma měla jiné IČO; pak se IČO firmy změní
 -- na jeho IČO.
@@ -1238,6 +1334,13 @@ select pg_temp.check('název kontaktu, který už není dodavatel: návrh jméno
   pg_temp.navrh_nazvy(:'firma_c', 'ico:33333335') = 'krok116c bidfood:1:false:');
 reset role;
 select set_config('test.user_id', '', false);
+-- Tentýž název bez IČO: IČO nic neodmítne, rozhoduje jen role kontaktu.
+set role service_role;
+select pg_temp.faktura(:'firma_c', 'Krok116C Bidfood', null, 'K116C-9', 1000) as c9 \gset
+reset role;
+select pg_temp.check('název kontaktu, který už není dodavatel: nová faktura bez IČO se k němu sama nepřiřadí — naměřeno: '
+    || pg_temp.dod(:'c9'),
+  pg_temp.dod(:'c9') = '-/-');
 
 
 \echo ''
@@ -1381,6 +1484,101 @@ select pg_temp.check('návrat správou Faktur: kontakt, kterému Finance vzala r
   :'vrat_nb' = '1/false'
   and (select deleted_at is null and not je_dodavatel from public.kontakty where id = :'k_nb')
   and pg_temp.dod(:'nb1') = '-/-');
+
+-- Na čistého dodavatele ze sloučení mezitím odkazuje objednávka, zakázka,
+-- Jiná platba nebo kontaktní osoba: návrat faktury vrátí, kontakt
+-- zůstane (smazání je jen označení, cizí klíč by ho nezastavil a Kontakty
+-- smazaný kontakt obnovit neumí).
+set role service_role;
+select pg_temp.faktura(:'firma', 'Krok116 Návrat Objednávka', null, 'K116-NR1', 1000) as nr1 \gset
+select pg_temp.faktura(:'firma', 'Krok116 Návrat Zakázka', null, 'K116-NR2', 1000) as nr2 \gset
+select pg_temp.faktura(:'firma', 'Krok116 Návrat Jiná platba', null, 'K116-NR3', 1000) as nr3 \gset
+select pg_temp.faktura(:'firma', 'Krok116 Návrat Osoba', null, 'K116-NR4', 1000) as nr4 \gset
+reset role;
+set role authenticated;
+select set_config('test.user_id', :'spr_fak', false);
+select public.potvrdit_slouceni_dodavatelu(:'firma', 'nazev:krok116 navrat objednavka', null, 'Krok116 Návrat Objednávka') as s_nr1 \gset
+select public.potvrdit_slouceni_dodavatelu(:'firma', 'nazev:krok116 navrat zakazka', null, 'Krok116 Návrat Zakázka') as s_nr2 \gset
+select public.potvrdit_slouceni_dodavatelu(:'firma', 'nazev:krok116 navrat jina platba', null, 'Krok116 Návrat Jiná platba') as s_nr3 \gset
+select public.potvrdit_slouceni_dodavatelu(:'firma', 'nazev:krok116 navrat osoba', null, 'Krok116 Návrat Osoba') as s_nr4 \gset
+reset role;
+select set_config('test.user_id', '', false);
+select kontakt_id as k_nr1 from public.dodavatel_slouceni where id = :'s_nr1' \gset
+select kontakt_id as k_nr2 from public.dodavatel_slouceni where id = :'s_nr2' \gset
+select kontakt_id as k_nr3 from public.dodavatel_slouceni where id = :'s_nr3' \gset
+select kontakt_id as k_nr4 from public.dodavatel_slouceni where id = :'s_nr4' \gset
+insert into public.objednavky_dodavatelum (tenant_id, kontakt_id, cislo) values (:'firma', :'k_nr1', 'K116-OBJ-1');
+insert into public.zakazky (tenant_id, kontakt_id, cislo, nazev) values (:'firma', :'k_nr2', 'K116-ZAK-1', 'Krok116 Zakázka');
+insert into public.jine_platby (tenant_id, branch_id, klient_id, kontakt_id)
+values (:'firma', :'pobocka', '11160000-0000-0000-0000-0000000000a1', :'k_nr3');
+insert into public.kontakty_osoby (tenant_id, kontakt_id, jmeno) values (:'firma', :'k_nr4', 'Krok116 Osoba u dodavatele');
+-- Jeden odkaz = žádný jiný, který by návrat taky zastavil (objednávka,
+-- zakázka, Jiná platba, osoba u cizího kontaktu ze čtveřice, faktura,
+-- název nebo sloučení mimo vlastní sloučení) — jinak by kontroly níž
+-- prošly i bez podmínky, kterou každá měří. A předpoklad, bez kterého
+-- návrat dodavatele neodebere nikdy: všechna čtyři sloučení dodavatele
+-- založila (kontakt_zalozen) a nejsou vrácená — jinak by návrat vrátil
+-- 1/false i bez podmínky a kontroly níž by prošly naprázdno.
+select pg_temp.check('příprava návratu s odkazy: čtyři čistí dodavatelé ze sloučení, na každého jeden odkaz — naměřeno: '
+    || 'založen ' || (select count(*) from public.dodavatel_slouceni
+                       where id in (:'s_nr1', :'s_nr2', :'s_nr3', :'s_nr4') and kontakt_zalozen and vraceno_kdy is null)
+    || ', objednávky ' || (select count(*) from public.objednavky_dodavatelum where kontakt_id in (:'k_nr1', :'k_nr2', :'k_nr3', :'k_nr4'))
+    || ', zakázky ' || (select count(*) from public.zakazky where kontakt_id in (:'k_nr1', :'k_nr2', :'k_nr3', :'k_nr4'))
+    || ', Jiné platby ' || (select count(*) from public.jine_platby where kontakt_id in (:'k_nr1', :'k_nr2', :'k_nr3', :'k_nr4'))
+    || ', osoby ' || (select count(*) from public.kontakty_osoby where kontakt_id in (:'k_nr1', :'k_nr2', :'k_nr3', :'k_nr4'))
+    || ', faktury ' || (select count(*) from public.faktury where dodavatel_id in (:'k_nr1', :'k_nr2', :'k_nr3', :'k_nr4'))
+    || ', názvy ' || (select count(*) from public.dodavatel_aliasy where kontakt_id in (:'k_nr1', :'k_nr2', :'k_nr3', :'k_nr4'))
+    || ', sloučení ' || (select count(*) from public.dodavatel_slouceni where kontakt_id in (:'k_nr1', :'k_nr2', :'k_nr3', :'k_nr4')),
+  (select count(*) from public.kontakty
+    where id in (:'k_nr1', :'k_nr2', :'k_nr3', :'k_nr4')
+      and je_dodavatel and not je_odberatel and not je_partner and deleted_at is null) = 4
+  and (select count(*) from public.dodavatel_slouceni
+        where id in (:'s_nr1', :'s_nr2', :'s_nr3', :'s_nr4') and kontakt_zalozen and vraceno_kdy is null) = 4
+  and (select string_agg(kontakt_id::text, ',') from public.objednavky_dodavatelum
+        where kontakt_id in (:'k_nr1', :'k_nr2', :'k_nr3', :'k_nr4')) = :'k_nr1'
+  and (select string_agg(kontakt_id::text, ',') from public.zakazky
+        where kontakt_id in (:'k_nr1', :'k_nr2', :'k_nr3', :'k_nr4')) = :'k_nr2'
+  and (select string_agg(kontakt_id::text, ',') from public.jine_platby
+        where kontakt_id in (:'k_nr1', :'k_nr2', :'k_nr3', :'k_nr4')) = :'k_nr3'
+  and (select string_agg(kontakt_id::text, ',') from public.kontakty_osoby
+        where kontakt_id in (:'k_nr1', :'k_nr2', :'k_nr3', :'k_nr4')) = :'k_nr4'
+  and not exists (select 1 from public.faktury f
+                   where f.dodavatel_id in (:'k_nr1', :'k_nr2', :'k_nr3', :'k_nr4')
+                     and not exists (select 1 from (values (:'k_nr1'::uuid, :'s_nr1'::uuid), (:'k_nr2'::uuid, :'s_nr2'::uuid),
+                                                           (:'k_nr3'::uuid, :'s_nr3'::uuid), (:'k_nr4'::uuid, :'s_nr4'::uuid)) p (k, s)
+                                      where p.k = f.dodavatel_id and p.s = f.dodavatel_slouceni))
+  and not exists (select 1 from public.dodavatel_aliasy a
+                   where a.kontakt_id in (:'k_nr1', :'k_nr2', :'k_nr3', :'k_nr4')
+                     and not exists (select 1 from (values (:'k_nr1'::uuid, :'s_nr1'::uuid), (:'k_nr2'::uuid, :'s_nr2'::uuid),
+                                                           (:'k_nr3'::uuid, :'s_nr3'::uuid), (:'k_nr4'::uuid, :'s_nr4'::uuid)) p (k, s)
+                                      where p.k = a.kontakt_id and p.s = a.slouceni_id))
+  and not exists (select 1 from public.dodavatel_slouceni z
+                   where z.kontakt_id in (:'k_nr1', :'k_nr2', :'k_nr3', :'k_nr4')
+                     and z.id not in (:'s_nr1', :'s_nr2', :'s_nr3', :'s_nr4')));
+set role authenticated;
+select set_config('test.user_id', :'spr_fak', false);
+select (select v.faktur || '/' || v.dodavatel_odebran from public.vratit_slouceni_dodavatelu(:'firma', :'s_nr1') v) as vrat_nr1 \gset
+select (select v.faktur || '/' || v.dodavatel_odebran from public.vratit_slouceni_dodavatelu(:'firma', :'s_nr2') v) as vrat_nr2 \gset
+select (select v.faktur || '/' || v.dodavatel_odebran from public.vratit_slouceni_dodavatelu(:'firma', :'s_nr3') v) as vrat_nr3 \gset
+select (select v.faktur || '/' || v.dodavatel_odebran from public.vratit_slouceni_dodavatelu(:'firma', :'s_nr4') v) as vrat_nr4 \gset
+reset role;
+select set_config('test.user_id', '', false);
+select pg_temp.check('návrat: dodavatel, na kterého odkazuje objednávka, v Kontaktech zůstane — naměřeno: ' || :'vrat_nr1',
+  :'vrat_nr1' = '1/false'
+  and (select deleted_at is null from public.kontakty where id = :'k_nr1')
+  and pg_temp.dod(:'nr1') = '-/-');
+select pg_temp.check('návrat: dodavatel, na kterého odkazuje zakázka, v Kontaktech zůstane — naměřeno: ' || :'vrat_nr2',
+  :'vrat_nr2' = '1/false'
+  and (select deleted_at is null from public.kontakty where id = :'k_nr2')
+  and pg_temp.dod(:'nr2') = '-/-');
+select pg_temp.check('návrat: dodavatel, na kterého odkazuje Jiná platba, v Kontaktech zůstane — naměřeno: ' || :'vrat_nr3',
+  :'vrat_nr3' = '1/false'
+  and (select deleted_at is null from public.kontakty where id = :'k_nr3')
+  and pg_temp.dod(:'nr3') = '-/-');
+select pg_temp.check('návrat: dodavatel s kontaktní osobou v Kontaktech zůstane — naměřeno: ' || :'vrat_nr4',
+  :'vrat_nr4' = '1/false'
+  and (select deleted_at is null from public.kontakty where id = :'k_nr4')
+  and pg_temp.dod(:'nr4') = '-/-');
 
 
 \echo ''
@@ -1602,6 +1800,81 @@ select set_config('test.user_id', '', false);
 
 
 \echo ''
+\echo '== 9g. Firmy D a E: IČO jiného sloučení, faktura cizí firmy pod IČO ======'
+
+-- Firma D (Marie, platné IČO firmy) sloučí tři dodavatele pod různými IČO
+-- — každý IČO v Kontaktech dostane. Firma E (Bohdan) má nepřiřazenou
+-- fakturu pod IČO dodavatele firmy D s názvem, který firma D nezná.
+--   * známý název firmy D pod IČO JINÉHO sloučení firmy D se sám
+--     nepřiřadí (IČO dokladu musí patřit dodavateli nebo tomu sloučení,
+--     které alias přidalo);
+--   * faktura firmy E nedělá IČO dodavatele firmy D sporné — v návrhu ani
+--     v potvrzení (app.registr_ico_sporne běží s právy vlastníka, firmu
+--     filtruje sama).
+set role authenticated;
+select set_config('test.user_id', :'maj', false);
+select app.create_tenant('Krok116 Delta s.r.o.', 'Marie Stošestnáctá') as firma_d \gset
+select set_config('test.user_id', :'cizi', false);
+select app.create_tenant('Krok116 Epsilon s.r.o.', 'Bohdan Stošestnáctý') as firma_e \gset
+reset role;
+select set_config('test.user_id', '', false);
+insert into public.tenant_modules (tenant_id, module_key)
+values (:'firma_d', 'finance'), (:'firma_e', 'finance')
+on conflict (tenant_id, module_key) do nothing;
+insert into public.faktury_prevod (tenant_id, stav, zdroj, dokonceno_kdy) values
+  (:'firma_d', 'dokonceno', 'krok116.test', now()),
+  (:'firma_e', 'dokonceno', 'krok116.test', now());
+update public.tenants set ico = '13131311' where id = :'firma_d';
+
+set role service_role;
+select pg_temp.faktura(:'firma_d', 'Krok116D Beta', '24242420', 'K116D-B1', 1000) as db1 \gset
+select pg_temp.faktura(:'firma_d', 'Krok116D Gama', '35353538', 'K116D-G1', 1000) as dg1 \gset
+select pg_temp.faktura(:'firma_d', 'Krok116D Delta', '46464646', 'K116D-D1', 1000) as dd1 \gset
+reset role;
+set role authenticated;
+select set_config('test.user_id', :'maj', false);
+select public.potvrdit_slouceni_dodavatelu(:'firma_d', 'ico:24242420', array['krok116d beta'], 'Krok116D Beta') as sd_beta \gset
+select public.potvrdit_slouceni_dodavatelu(:'firma_d', 'ico:35353538', array['krok116d gama'], 'Krok116D Gama') as sd_gama \gset
+select public.potvrdit_slouceni_dodavatelu(:'firma_d', 'ico:46464646', array['krok116d delta'], 'Krok116D Delta') as sd_delta \gset
+reset role;
+select set_config('test.user_id', '', false);
+select kontakt_id as kd_beta from public.dodavatel_slouceni where id = :'sd_beta' \gset
+select kontakt_id as kd_gama from public.dodavatel_slouceni where id = :'sd_gama' \gset
+select kontakt_id as kd_delta from public.dodavatel_slouceni where id = :'sd_delta' \gset
+select pg_temp.check('příprava firmy D: Beta, Gama a Delta s IČO v Kontaktech, každá faktura u svého dodavatele',
+  (select string_agg(nazev || '=' || coalesce(ico, '-'), ',' order by nazev) from public.kontakty
+    where tenant_id = :'firma_d' and je_dodavatel and deleted_at is null)
+    = 'Krok116D Beta=24242420,Krok116D Delta=46464646,Krok116D Gama=35353538'
+  and pg_temp.dod(:'db1') = :'kd_beta' || '/' || :'sd_beta'
+  and pg_temp.dod(:'dg1') = :'kd_gama' || '/' || :'sd_gama'
+  and pg_temp.dod(:'dd1') = :'kd_delta' || '/' || :'sd_delta');
+
+set role service_role;
+select pg_temp.faktura(:'firma_d', 'Krok116D Beta', '35353538', 'K116D-B2', 1000) as db2 \gset
+select pg_temp.faktura(:'firma_d', '', '46464646', 'K116D-D2', 2000) as dd2 \gset
+select pg_temp.faktura(:'firma_e', 'Krok116E Cizí Delta', '46464646', 'K116E-D1', 3000) as ed1 \gset
+reset role;
+select pg_temp.check('známý název pod IČO jiného sloučeného dodavatele téže firmy: nic — naměřeno: ' || pg_temp.dod(:'db2'),
+  pg_temp.dod(:'db2') = '-/-');
+
+set role authenticated;
+select set_config('test.user_id', :'maj', false);
+select pg_temp.check('faktura cizí firmy pod IČO dodavatele nedělá IČO sporné: návrh nesporný s cílem Delta, člověk nevybírá — naměřeno: '
+    || pg_temp.navrh(:'firma_d', 'ico:46464646') || ' / ' || pg_temp.nabidka(:'firma_d', 'ico:46464646'),
+  pg_temp.navrh(:'firma_d', 'ico:46464646') = '1/2000/{}/nesporne/cizi/Krok116D Delta'
+  and pg_temp.nabidka(:'firma_d', 'ico:46464646') = 'bez volby:Krok116D Delta');
+select pg_temp.projde(format('select public.potvrdit_slouceni_dodavatelu(%L, %L, %L::text[], null)',
+  :'firma_d', 'ico:46464646', '{""}')) as dd2_potvrzeno \gset
+reset role;
+select set_config('test.user_id', '', false);
+select pg_temp.check('faktura cizí firmy pod IČO dodavatele nedělá IČO sporné: potvrzení bez výběru přiřadí doklad Deltě — naměřeno: '
+    || :'dd2_potvrzeno' || ' / ' || pg_temp.dod(:'dd2'),
+  :'dd2_potvrzeno'::boolean
+  and pg_temp.dod(:'dd2') like :'kd_delta' || '/%'
+  and pg_temp.dod(:'ed1') = '-/-');
+
+
+\echo ''
 \echo '== 10. Zkouška 11 a katalog ==============================================='
 
 select pg_temp.check('zkouška 11: živé tvary faktur po celém scénáři beze změny',
@@ -1658,6 +1931,12 @@ select pg_temp.check('zápis Faktur do kontaktů jen u čistého dodavatele: ne 
       and policyname in ('kontakty_registr_vlozeni', 'kontakty_registr_uprava')
       and with_check like '%je_odberatel%' and with_check like '%je_partner%'
       and (cmd = 'INSERT' or (qual like '%je_odberatel%' and qual like '%je_partner%'))) = 2);
+select pg_temp.check('zápis Faktur do kontaktů jen se správou Faktur za celou firmu: firmy_s_pristupem(faktury.manage), žádné čtecí právo',
+  (select count(*) from pg_policies
+    where schemaname = 'public' and tablename = 'kontakty'
+      and policyname in ('kontakty_registr_vlozeni', 'kontakty_registr_uprava')
+      and with_check like '%firmy_s_pristupem(''faktury.manage''%' and with_check not like '%.read%'
+      and (cmd = 'INSERT' or (qual like '%firmy_s_pristupem(''faktury.manage''%' and qual not like '%.read%'))) = 2);
 select pg_temp.check('granty registru: přihlášený a služba jen čtou, anonym nic',
   has_table_privilege('authenticated', 'public.dodavatel_aliasy', 'select')
   and has_table_privilege('authenticated', 'public.dodavatel_slouceni', 'select')
@@ -1671,6 +1950,17 @@ select pg_temp.check('granty registru: přihlášený a služba jen čtou, anony
   and not has_table_privilege('service_role', 'public.dodavatel_slouceni', 'update')
   and not has_table_privilege('anon', 'public.dodavatel_aliasy', 'select')
   and not has_table_privilege('anon', 'public.dodavatel_slouceni', 'select'));
+select pg_temp.check('granty registru: anonym, přihlášený ani služba nemají na aliasech ani sloučení insert, update, delete ani truncate — naměřeno: '
+    || coalesce((select string_agg(r || ':' || t || ':' || p, ',' order by r, t, p)
+                   from unnest(array['anon', 'authenticated', 'service_role']) r,
+                        unnest(array['public.dodavatel_aliasy', 'public.dodavatel_slouceni']) t,
+                        unnest(array['insert', 'update', 'delete', 'truncate']) p
+                  where has_table_privilege(r, t, p)), 'nic'),
+  not exists (select 1
+                from unnest(array['anon', 'authenticated', 'service_role']) r,
+                     unnest(array['public.dodavatel_aliasy', 'public.dodavatel_slouceni']) t,
+                     unnest(array['insert', 'update', 'delete', 'truncate']) p
+               where has_table_privilege(r, t, p)));
 select pg_temp.check('faktury: přihlášený nemá UPDATE odkazu do registru; INSERT faktury beze změny — zkouška 11',
   not has_column_privilege('authenticated', 'public.faktury', 'dodavatel_id', 'update')
   and not has_column_privilege('authenticated', 'public.faktury', 'dodavatel_slouceni', 'update')
