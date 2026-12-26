@@ -10,14 +10,16 @@
  *      IČO dodavatele ani odběratel nejsou důvod; holé „AI žádá kontrolu"
  *      při chybějícím nepovinném údaji je poznámka; chybějící číslo faktury
  *      nebo název dodavatele je důvod, i když AI kontrolu nežádá (otázka
- *      259), měna doplněná podle IČO je poznámka.
+ *      259), měna doplněná podle IČO je poznámka; dobropis, zálohová
+ *      faktura a upomínka → ke kontrole (návrh jen z faktury, otázka 244).
  *   2. Odběratel při PRVNÍM příjmu (obě cesty: AI i ISDOC) — nález
  *      k otázce 240: chybějící odběratel tam je důvod (Ke schválení).
  *   3. Dávka (lib/faktury-precteni-davka.ts) s falešnou AI a databází:
  *      chyba účtu a chybějící klíč běh zastaví po prvním dokladu, rozpočet
  *      zastaví dřív, než se AI zavolá, soubor mimo složku firmy se nestáhne.
  *   4. Spouští jen majitel (pravidlo + zdroj akcí a stránky + migrace).
- *   5. Odhad ceny (lib/faktury-precteni-odhad.ts) — čísla pro obrazovku.
+ *   5. Odhad ceny (lib/faktury-precteni-odhad.ts) — čísla pro obrazovku;
+ *      horní mez PDF i fotky počítá s nejdelší možnou odpovědí.
  *   6. Rozpis DPH: TS a SQL mají totéž pravidlo — sdílené příklady
  *      PRIKLADY_ROZPISU ze scénáře krok118.
  *   7. AI (lib/faktury-precteni-znovu.ts) přes falešný fetch: co odchází,
@@ -35,7 +37,7 @@ import { adresaModulu } from './vykreslit.mjs'
 import { rozpisSedi, zkontrolovatPrecteni } from '../lib/faktury-precteni-kontrola.ts'
 import {
   cenaZaTokeny, formatUsd, MAX_POCET_DAVKY, MAX_STROP_MIKRO_USD, odhadDokladu, odhadFronty, odhadPdf, pocetStranPdf,
-  POCET_VZORKU, tokenyObrazku, typSouboru,
+  POCET_VZORKU, TOKENY_ODPOVEDI, tokenyObrazku, typSouboru,
 } from '../lib/faktury-precteni-odhad.ts'
 import {
   DUVOD_BEZ_KLICE, DUVOD_SPADLO_PO_AI, DUVOD_SPADLO_PRED_AI, MIN_CAS_NA_DOKLAD_MS, smiSpustitPrecteni, souborFirmy, zpracovatKolo,
@@ -167,6 +169,14 @@ console.log('\n1. Kontrola přečtení: dobrý doklad → jen návrh, jinak ke k
 
   const dobropis = await zkontrolovatPrecteni(precteni({ typ: 'dobropis' }), kontext())
   ok('dobropis → ke kontrole (návrh jen z faktury)', dobropis.stav === 'ke_kontrole')
+  // Zálohová faktura a upomínka nejsou daňový doklad k zaplacení — návrh jen
+  // z jisté FAKTURY (otázka 244). Databáze typ dokladu nehlídá: TS je jediná linie.
+  const zalohova = await zkontrolovatPrecteni(precteni({ typ: 'zalohova_faktura' }), kontext())
+  ok(`zálohová faktura → ke kontrole s důvodem „Zálohová faktura" — naměřeno: ${zalohova.stav} / ${zalohova.duvody.join(' | ')}`,
+    zalohova.stav === 'ke_kontrole' && zalohova.duvody.some((d) => d.startsWith('Zálohová faktura')))
+  const upominka = await zkontrolovatPrecteni(precteni({ typ: 'upominka' }), kontext())
+  ok(`upomínka → ke kontrole s důvodem „Upomínka" — naměřeno: ${upominka.stav} / ${upominka.duvody.join(' | ')}`,
+    upominka.stav === 'ke_kontrole' && upominka.duvody.some((d) => d.startsWith('Upomínka')))
   const nejista = await zkontrolovatPrecteni(precteni({ jistotaTypu: 'stredni' }), kontext())
   ok('nejistá faktura → ke kontrole', nejista.stav === 'ke_kontrole')
 
@@ -604,6 +614,26 @@ console.log('\n5. Odhad ceny')
   ok(`obrázek 1000×1000 = 36×36 dlaždic (${tokenyObrazku(1000, 1000)})`, tokenyObrazku(1000, 1000) === 36 * 36)
   ok(`velká fotka se zmenší na 2576 px a nepřekročí 4784 (${tokenyObrazku(4000, 3000)})`, tokenyObrazku(4000, 3000) === 4784)
   ok('nesmyslné rozměry = horní mez', tokenyObrazku(0, 10) === 4784 && tokenyObrazku(Number.NaN, 10) === 4784)
+
+  // Horní mez FOTKY počítá s nejdelší možnou odpovědí (max_tokens =
+  // TOKENY_ODPOVEDI.horni) jako PDF — rezervace rozpočtu z ní vychází.
+  // PNG i JPEG 1000×1000: vstup 2000 + 1296 = 3296 tokenů, 3296 × 4 + 16 000 × 20 = 333 184 µUSD;
+  // nečitelný obrázek: 2000 + 4784 = 6784, 6784 × 4 + 320 000 = 347 136 µUSD.
+  const png = new Uint8Array(33)
+  png.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52], 0)
+  png.set([0, 0, 0x03, 0xe8, 0, 0, 0x03, 0xe8], 16)
+  const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x03, 0xe8, 0x03, 0xe8, 0x03,
+    0x01, 0x11, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01])
+  const necitelny = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+  const oPng = odhadDokladu(png, 'image/png')
+  const oJpeg = odhadDokladu(jpeg, 'image/jpeg')
+  const oNecitelny = odhadDokladu(necitelny, 'image/png')
+  ok(`odhad fotky: horní mez = vstup horní + 16 000 tokenů odpovědi (PNG i JPEG 1000×1000 = 333 184 µUSD, nečitelný obrázek = 347 136 µUSD) — naměřeno: ${oPng.horniMikroUsd} (vstup ${oPng.tokenyVstupHorni}) / ${oJpeg.horniMikroUsd} / ${oNecitelny.horniMikroUsd}`,
+    TOKENY_ODPOVEDI.horni === 16_000
+    && oPng.tokenyVstupHorni === 3296 && oPng.horniMikroUsd === 333_184
+    && oPng.horniMikroUsd === cenaZaTokeny(oPng.tokenyVstupHorni, TOKENY_ODPOVEDI.horni)
+    && oJpeg.horniMikroUsd === 333_184 && oNecitelny.horniMikroUsd === 347_136
+    && oPng.preskocit === null && oJpeg.preskocit === null)
 
   ok('typ podle obsahu: PDF, PNG, JPEG, WebP, jinak nic',
     typSouboru(PDF1) === 'application/pdf' && typSouboru(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) === 'image/png'

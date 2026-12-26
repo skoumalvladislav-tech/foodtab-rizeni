@@ -38,7 +38,20 @@
 --   9. zkouška 11 a katalog: živé tvary projdou beze změny, spoušť duplicity
 --      (redefinice) dál značí při vložení, práva funkcí a tabulek, žádné
 --      nové omezení nad fakturami; sdílené příklady rozpisu DPH
---      (PRIKLADY_ROZPISU — čte je i scripts/finance-precteni.test.mjs).
+--      (PRIKLADY_ROZPISU — čte je i scripts/finance-precteni.test.mjs);
+--  10. doplněno po schválných rozbitích (jaB3-k8): zahodit návrh a zastavit
+--      běh jen ve firmě p_tenant (cizí majitel s právy ve SVÉ firmě ne);
+--      zastavit jen se správou faktur (čtenářka ne); dávka jen po
+--      DOKONČENÉM vlastním vzorku (vzorek jiné firmy ani zastavený ne);
+--      bez dokončeného převodu (bez řádku, „vraceno" i „probiha") běh
+--      nevznikne a zabrání ho zastaví;
+--      ruční úhrada blokuje zabrání i potvrzení (zrušená ne); změněná
+--      částka (otisk — každý jeho sloupec) potvrzení zastaví; IČO firmy
+--      zapsané „CZ…"/s mezerami i převzaté z faktury potvrdit nejde;
+--      rezervace po ručním zastavení vrátí false; limit za minutu
+--      (odstup 60/za_minutu); návrh bez měny nebo částky „ke kontrole";
+--      přehled cizí firmy B počítá jen její faktury (vlastní data, ne
+--      fronta jiných scénářů).
 --
 -- POZOR: PGlite běží jako superuživatel — kontroly grantů a RLS („ověří
 -- CI") rozhoduje až workflow Databáze proti PostgreSQL 16.
@@ -165,6 +178,16 @@ begin
   return 'ok:' || public.precteni_zalozit_beh(p_tenant, p_druh, p_pocet, p_strop, p_za_minutu)::text;
 exception when others then
   return 'chyba ' || sqlstate || ': ' || sqlerrm;
+end $$;
+
+-- Přehled fronty jako ten, kdo je přihlášený; chyba = {"chyba": …}
+-- (spadne jmenovaná kontrola, ne celý scénář).
+create or replace function pg_temp.prehled_volat(p_tenant uuid)
+returns text language plpgsql as $$
+begin
+  return public.precteni_prehled(p_tenant)::text;
+exception when others then
+  return jsonb_build_object('chyba', sqlstate || ': ' || sqlerrm)::text;
 end $$;
 
 -- Stav faktury pro porovnání (vlastník databáze).
@@ -348,6 +371,11 @@ select pg_temp.faktura(:'firma', 'K118 Uhrazená s.r.o.', 'Uhrazeno', p_ke_kontr
   p_cesta => :'firma' || '/' || repeat('79', 32) || '.pdf', p_castka => 1000, p_mena => 'CZK') as q_uhr \gset
 select pg_temp.faktura(:'firma', 'K118 Schválená s.r.o.', 'Ke kontrole úhrady', p_ke_kontrole => true,
   p_cesta => :'firma' || '/' || repeat('7a', 32) || '.pdf', p_castka => 1000, p_mena => 'CZK') as q_kku \gset
+-- Cizí firma B má ve frontě VLASTNÍ fakturu se souborem: přehled firmy A
+-- ji započítat nesmí a přehled B má jen ji. Kontrola filtru firmy tak
+-- nestojí na frontě jiných scénářů (sdílená databáze CI).
+select pg_temp.faktura(:'firma_b', '', 'Nutná ruční kontrola (nepodařilo se přečíst údaje – vyplňte je ručně)',
+  p_cesta => :'firma_b' || '/' || repeat('b1', 32) || '.pdf') as q_b \gset
 reset role;
 
 update public.faktury set kategorie_navrh = :'kat' where id in (:'q_dod', :'q_drz');
@@ -371,6 +399,7 @@ select set_config('test.user_id', :'cte', false);
 select public.precteni_prehled(:'firma') as prehled \gset
 select set_config('test.user_id', :'cizi', false);
 select pg_temp.spadne_hlaskou(format('select public.precteni_prehled(%L)', :'firma'), '42501', 'Vidět přijaté faktury') as prehled_cizi \gset
+select pg_temp.prehled_volat(:'firma_b') as prehled_b \gset
 reset role;
 select set_config('test.user_id', '', false);
 
@@ -386,6 +415,12 @@ select pg_temp.check('přehled (čtenář Faktur): 17 ve frontě, 14 se souborem
   and (:'prehled'::jsonb ->> 'bez_souboru')::int = 3 and (:'prehled'::jsonb ->> 'jen_onedrive')::int = 1
   and (:'prehled'::jsonb ->> 'k_precteni')::int = 10 and (:'prehled'::jsonb ->> 'blokovane')::int = 4);
 select pg_temp.check('přehled: cizí majitel přehled firmy A nedostane — 42501', :'prehled_cizi'::boolean);
+-- Firma B má ve frontě jen q_b (se souborem, nečtená). Kdyby přehled
+-- nefiltroval firmu, započítal by i 17 faktur firmy A.
+select pg_temp.check('přehled cizí firmy B (její majitel): jen její jedna faktura se souborem k přečtení, nic z firmy A — naměřeno: '
+    || :'prehled_b',
+  (:'prehled_b'::jsonb ->> 've_fronte')::int = 1 and (:'prehled_b'::jsonb ->> 'se_souborem')::int = 1
+  and (:'prehled_b'::jsonb ->> 'k_precteni')::int = 1);
 
 -- Spárovat q_plac (vlastník firmy, krok 2) — pak je blokovaná i ona.
 insert into public.transakce (tenant_id, ucet_id, smer, castka_haleru, mena, datum, protistrana, protiucet, vs,
@@ -1517,5 +1552,579 @@ select pg_temp.check('rozpis DPH: app.precteni_rozpis_sedi souhlasí se všemi s
                   where app.precteni_rozpis_sedi(rozpis::jsonb, castka) is distinct from ocekavano), 'žádné'),
   (select count(*) from k118_rozpis) >= 15
   and not exists (select 1 from k118_rozpis where app.precteni_rozpis_sedi(rozpis::jsonb, castka) is distinct from ocekavano));
+
+
+\echo ''
+\echo '== 10. Hranice firem, kdo smí co, peníze, IČO, rozpočet (doplněno) ========'
+
+-- Díry, které našla schválná rozbití (jaB3-k8): podmínky, které dřív
+-- nic nezkoušelo — zápis přes hranici firmy v SECURITY DEFINER, záměna
+-- práva, podmínka dávky bez vlastních dat, druhé linie databáze. Každá
+-- kontrola níž měří jednu záruku na výstupu funkce a na člověku, kterému
+-- sousední práva zůstala. Data jen v nové firmě D (dřívější počty se
+-- nemění), v běhu firmy A, který vznikne až po kontrolách RLS, a v oddílu 1
+-- jedna faktura firmy B (q_b) pro kontrolu přehledu cizí firmy; dřívější
+-- kontroly frontu B nepočítají.
+
+-- Stav běhu „stav|důvod" (vlastník databáze); nikdy NULL.
+create or replace function pg_temp.beh_stav(p_beh uuid)
+returns text language sql as $$
+  select coalesce((select b.stav || '|' || coalesce(b.duvod_zastaveni, '-')
+                     from public.faktury_precteni_behy b where b.id = p_beh), '(žádný běh)')
+$$;
+
+-- Zastaví běžící běhy firmy (vlastník databáze). Po kontrole, kterou by
+-- rozbití mohlo nechat s běžícím během, ať další začíná ze stejného stavu
+-- (jinak by spadla na „Už běží" místo na tom, co hlídá).
+create or replace function pg_temp.zastavit_vse(p_tenant uuid)
+returns void language sql as $$
+  update public.faktury_precteni_behy
+     set stav = 'zastaveno', skonceno_kdy = now(), duvod_zastaveni = 'Úklid scénáře.'
+   where tenant_id = p_tenant and stav = 'bezi'
+$$;
+
+-- Volání bez výsledku (zastavení): 'ok', nebo chyba s kódem a hláškou.
+create or replace function pg_temp.volat(p_sql text)
+returns text language plpgsql as $$
+begin
+  execute p_sql;
+  return 'ok';
+exception when others then
+  return 'chyba ' || sqlstate || ': ' || sqlerrm;
+end $$;
+
+create or replace function pg_temp.rezervuj(p_beh uuid, p_faktura uuid, p_horni bigint)
+returns text language plpgsql as $$
+begin
+  return 'ok:' || coalesce(public.precteni_rezervovat(p_beh, p_faktura, p_horni)::text, '(null)');
+exception when others then
+  return 'chyba ' || sqlstate || ': ' || sqlerrm;
+end $$;
+
+-- id z výsledku pg_temp.zaloz ('ok:<id>'), jinak nulové id.
+create or replace function pg_temp.id_z(p text)
+returns text language sql as $$
+  select case when p like 'ok:%' then substr(p, 4) else '00000000-0000-0000-0000-000000000000' end
+$$;
+
+reset role;
+select set_config('test.user_id', '', false);
+
+-- 10a. Zahození návrhu přes cizí firmu. n_uhr je otevřený návrh firmy A
+-- (potvrzení ho odmítlo, kontrola v oddílu 5). Majitel B má ve SVÉ firmě
+-- právo zahazovat — drží ho jen filtr firmy návrhu.
+select (select count(*) from public.audit_log
+         where action = 'faktury.precteni_zahozeno' and after ->> 'navrh' = :'n_uhr') as zh_audit_pred \gset
+set role authenticated;
+select set_config('test.user_id', :'cizi', false);
+select pg_temp.zahod(:'firma_b', :'n_uhr') as zh_cizi_b \gset
+reset role;
+select set_config('test.user_id', '', false);
+select pg_temp.check('hranice firem: majitel B návrh firmy A nezahodí ani přes svou firmu — 23514, návrh dál otevřený, bez auditu — naměřeno: '
+    || :'zh_cizi_b' || ' / ' || coalesce((select stav from public.faktury_navrhy_precteni where id = :'n_uhr'), '(žádný návrh)')
+    || ' / auditů ' || (select count(*) from public.audit_log
+                         where action = 'faktury.precteni_zahozeno' and after ->> 'navrh' = :'n_uhr')::text,
+  :'zh_cizi_b' = 'chyba 23514: Návrh se nenašel nebo už neplatí.'
+  and (select stav = 'navrh' and vyridil is null and vyrizeno_kdy is null
+         from public.faktury_navrhy_precteni where id = :'n_uhr')
+  and (select count(*) from public.audit_log
+        where action = 'faktury.precteni_zahozeno' and after ->> 'navrh' = :'n_uhr') = :'zh_audit_pred'::bigint);
+
+-- 10b. Běžící dávka firmy A (vzorek je dokončený). Čtenářka Klára (jen
+-- faktury.read — sousední právo jí zůstalo) ji nezastaví; majitel B
+-- (zastavovat smí ve své firmě) ji nezastaví přes svou firmu.
+set role authenticated;
+select set_config('test.user_id', :'maj', false);
+select pg_temp.zaloz(:'firma', 'davka', 5, 1000000, 6) as r_zal \gset
+reset role;
+select set_config('test.user_id', '', false);
+select pg_temp.id_z(:'r_zal') as r_a \gset
+select pg_temp.beh_stav(:'r_a') as r_pred \gset
+set role authenticated;
+select set_config('test.user_id', :'cte', false);
+select pg_temp.volat(format('select public.precteni_zastavit_beh(%L, %L)', :'firma', :'r_a')) as r_cte \gset
+reset role;
+select set_config('test.user_id', '', false);
+select pg_temp.beh_stav(:'r_a') as r_po_cte \gset
+-- Před voláním majitele B běh r_a zase běží (vlastník databáze) — kdyby ho
+-- zastavila Klára (rozbitá kontrola práva), Bohdanovo „už neběží" by
+-- vyplynulo ze stavu běhu, ne z filtru firmy. Úprava v zachyceném volání:
+-- chyba (-1) shodí kontrolu jménem, ne scénář.
+select pg_temp.zmeneno(format(
+  'update public.faktury_precteni_behy set stav = %L, duvod_zastaveni = null, skonceno_kdy = null where id = %L',
+  'bezi', :'r_a')) as r_obnov \gset
+select pg_temp.beh_stav(:'r_a') as r_pred_cizi \gset
+set role authenticated;
+select set_config('test.user_id', :'cizi', false);
+select pg_temp.volat(format('select public.precteni_zastavit_beh(%L, %L)', :'firma_b', :'r_a')) as r_cizi_b \gset
+reset role;
+select set_config('test.user_id', '', false);
+select pg_temp.beh_stav(:'r_a') as r_po_cizi \gset
+select pg_temp.zastavit_vse(:'firma');
+
+select pg_temp.check('kdo smí co: čtenářka Faktur (bez správy) běžící dávku firmy nezastaví — 42501, běh dál běží — naměřeno: '
+    || :'r_zal' || ' / ' || :'r_cte' || ' / ' || :'r_pred' || ' → ' || :'r_po_cte',
+  :'r_zal' like 'ok:%' and :'r_cte' like 'chyba 42501: Zastavit čtení smí majitel%'
+  and :'r_pred' = 'bezi|-' and :'r_po_cte' = 'bezi|-');
+-- Běh těsně před voláním majitele B běží (obnovený výš) a po něm musí
+-- běžet dál: kontrola měří jen filtr firmy v jeho volání, nezávisle na tom,
+-- jak dopadlo volání čtenářky.
+select pg_temp.check('hranice firem: majitel B běh firmy A nezastaví přes svou firmu — 23514 „už neběží", běh před voláním i po něm „bezi|-" — naměřeno: '
+    || :'r_cizi_b' || ' / obnoveno ' || :'r_obnov' || ' / ' || :'r_pred_cizi' || ' → ' || :'r_po_cizi',
+  :'r_cizi_b' = 'chyba 23514: Tohle čtení už neběží.' and :'r_pred_cizi' = 'bezi|-' and :'r_po_cizi' = 'bezi|-');
+
+-- 10c. Firma D (Dan, majitel, IČO 44444443 jen v testu): převod, vzorek,
+-- ruční úhrada, rozpočet, povinné údaje, potvrzení.
+\set dmaj 11180000-0000-0000-0000-000000000006
+insert into auth.users (id, email, raw_user_meta_data) values
+  (:'dmaj', 'dan118@foodtab.cz', '{"full_name":"Dan Stoosmnáctý"}');
+set role authenticated;
+select set_config('test.user_id', :'dmaj', false);
+select app.create_tenant('Krok118 Dé s.r.o.', 'Dan Stoosmnáctý') as firma_d \gset
+reset role;
+select set_config('test.user_id', '', false);
+insert into public.tenant_modules (tenant_id, module_key) values (:'firma_d', 'finance')
+on conflict (tenant_id, module_key) do nothing;
+update public.tenants set ico = '44444443' where id = :'firma_d';
+
+-- Faktury firmy D ještě nejsou otevřené (žádný řádek převodu).
+set role authenticated;
+select set_config('test.user_id', :'dmaj', false);
+select pg_temp.zaloz(:'firma_d', 'vzorek', 5, 1000000, 6) as d_bez_prevodu \gset
+reset role;
+select set_config('test.user_id', '', false);
+select pg_temp.check('převod: ve firmě, které Faktury ještě nejsou otevřené, majitel běh nezaloží — 42501, žádný běh — naměřeno: '
+    || :'d_bez_prevodu' || ' / běhů ' || (select count(*) from public.faktury_precteni_behy where tenant_id = :'firma_d')::text,
+  :'d_bez_prevodu' = 'chyba 42501: Faktury pro tuto firmu nejsou otevřené.'
+  and not exists (select 1 from public.faktury_precteni_behy where tenant_id = :'firma_d'));
+select pg_temp.zastavit_vse(:'firma_d');
+
+-- Druhá linie: běh, který by vznikl jinudy (vlastník databáze), zabrání
+-- hned zastaví — dokud převod neskončil, nic se nečte. Dávka, ne vzorek:
+-- zastavený vzorek nesmí nic měnit na kontrolách vzorku níž.
+insert into public.faktury_precteni_behy (tenant_id, druh, max_pocet, strop_mikro_usd, za_minutu)
+values (:'firma_d', 'davka', 5, 1000000, 6) returning id as d_beh_bez \gset
+set role service_role;
+select pg_temp.zabrat(:'d_beh_bez') as d_zabrat_bez \gset
+reset role;
+select pg_temp.check('převod: běh ve firmě bez otevřených Faktur zabrání hned zastaví s důvodem — naměřeno: '
+    || :'d_zabrat_bez' || ' / ' || pg_temp.beh_stav(:'d_beh_bez'),
+  :'d_zabrat_bez'::jsonb ->> 'vysledek' = 'konec'
+  and :'d_zabrat_bez'::jsonb ->> 'duvod' = 'Faktury pro tuto firmu nejsou otevřené.'
+  and pg_temp.beh_stav(:'d_beh_bez') = 'zastaveno|Faktury pro tuto firmu nejsou otevřené.');
+select pg_temp.zastavit_vse(:'firma_d');
+
+-- Řádek převodu je, ale převod není dokončený: vrácený („vraceno" — stará
+-- databáze je zase jediná pravda) a znovu zahájený („probiha" — úloha
+-- převodu kopíruje). Faktury jsou dál zavřené: založení i zabrání se
+-- ptají „není dokončen", ne „není řádek". Stav nastaví vlastník databáze
+-- (CHECK chce jen stav ze seznamu a zdroj); u každého stavu obě volání,
+-- počet běhů D se měří před a po založení. Nakonec „dokonceno" jako dřív.
+insert into public.faktury_prevod (tenant_id, stav, zdroj, vraceno_kdy) values (:'firma_d', 'vraceno', 'krok118.test', now());
+select coalesce((select stav from public.faktury_prevod where tenant_id = :'firma_d'), '(žádný řádek)') as d_prevod_vr \gset
+select count(*) as d_behu_vr from public.faktury_precteni_behy where tenant_id = :'firma_d' \gset
+set role authenticated;
+select set_config('test.user_id', :'dmaj', false);
+select pg_temp.zaloz(:'firma_d', 'vzorek', 5, 1000000, 6) as d_zal_vr \gset
+reset role;
+select set_config('test.user_id', '', false);
+select count(*) as d_behu_vr_po from public.faktury_precteni_behy where tenant_id = :'firma_d' \gset
+select pg_temp.zastavit_vse(:'firma_d');
+insert into public.faktury_precteni_behy (tenant_id, druh, max_pocet, strop_mikro_usd, za_minutu)
+values (:'firma_d', 'davka', 5, 1000000, 6) returning id as d_beh_vr \gset
+set role service_role;
+select pg_temp.zabrat(:'d_beh_vr') as d_zabrat_vr \gset
+reset role;
+select pg_temp.beh_stav(:'d_beh_vr') as d_beh_vr_stav \gset
+select pg_temp.zastavit_vse(:'firma_d');
+select pg_temp.check('převod: ve stavu „vraceno" (převod vrácený) majitel běh nezaloží — 42501, žádný nový běh — naměřeno: '
+    || :'d_prevod_vr' || ' / ' || :'d_zal_vr' || ' / běhů ' || :'d_behu_vr' || ' → ' || :'d_behu_vr_po',
+  :'d_prevod_vr' = 'vraceno'
+  and :'d_zal_vr' = 'chyba 42501: Faktury pro tuto firmu nejsou otevřené.'
+  and :'d_behu_vr_po'::bigint = :'d_behu_vr'::bigint);
+select pg_temp.check('převod: ve stavu „vraceno" zabrání přímo vložený běh hned zastaví s důvodem — naměřeno: '
+    || :'d_prevod_vr' || ' / ' || :'d_zabrat_vr' || ' / ' || :'d_beh_vr_stav',
+  :'d_prevod_vr' = 'vraceno'
+  and :'d_zabrat_vr'::jsonb ->> 'vysledek' = 'konec'
+  and :'d_zabrat_vr'::jsonb ->> 'duvod' = 'Faktury pro tuto firmu nejsou otevřené.'
+  and :'d_beh_vr_stav' = 'zastaveno|Faktury pro tuto firmu nejsou otevřené.');
+
+update public.faktury_prevod set stav = 'probiha', zahajeno_kdy = now() where tenant_id = :'firma_d';
+select coalesce((select stav from public.faktury_prevod where tenant_id = :'firma_d'), '(žádný řádek)') as d_prevod_pr \gset
+select count(*) as d_behu_pr from public.faktury_precteni_behy where tenant_id = :'firma_d' \gset
+set role authenticated;
+select set_config('test.user_id', :'dmaj', false);
+select pg_temp.zaloz(:'firma_d', 'vzorek', 5, 1000000, 6) as d_zal_pr \gset
+reset role;
+select set_config('test.user_id', '', false);
+select count(*) as d_behu_pr_po from public.faktury_precteni_behy where tenant_id = :'firma_d' \gset
+select pg_temp.zastavit_vse(:'firma_d');
+insert into public.faktury_precteni_behy (tenant_id, druh, max_pocet, strop_mikro_usd, za_minutu)
+values (:'firma_d', 'davka', 5, 1000000, 6) returning id as d_beh_pr \gset
+set role service_role;
+select pg_temp.zabrat(:'d_beh_pr') as d_zabrat_pr \gset
+reset role;
+select pg_temp.beh_stav(:'d_beh_pr') as d_beh_pr_stav \gset
+select pg_temp.zastavit_vse(:'firma_d');
+select pg_temp.check('převod: ve stavu „probiha" (převod znovu běží) majitel běh nezaloží — 42501, žádný nový běh — naměřeno: '
+    || :'d_prevod_pr' || ' / ' || :'d_zal_pr' || ' / běhů ' || :'d_behu_pr' || ' → ' || :'d_behu_pr_po',
+  :'d_prevod_pr' = 'probiha'
+  and :'d_zal_pr' = 'chyba 42501: Faktury pro tuto firmu nejsou otevřené.'
+  and :'d_behu_pr_po'::bigint = :'d_behu_pr'::bigint);
+select pg_temp.check('převod: ve stavu „probiha" zabrání přímo vložený běh hned zastaví s důvodem — naměřeno: '
+    || :'d_prevod_pr' || ' / ' || :'d_zabrat_pr' || ' / ' || :'d_beh_pr_stav',
+  :'d_prevod_pr' = 'probiha'
+  and :'d_zabrat_pr'::jsonb ->> 'vysledek' = 'konec'
+  and :'d_zabrat_pr'::jsonb ->> 'duvod' = 'Faktury pro tuto firmu nejsou otevřené.'
+  and :'d_beh_pr_stav' = 'zastaveno|Faktury pro tuto firmu nejsou otevřené.');
+
+-- Převod dokončený — stejný konečný stav firmy D jako dřív (jen „dokonceno").
+insert into public.faktury_prevod (tenant_id, stav, zdroj, dokonceno_kdy) values (:'firma_d', 'dokonceno', 'krok118.test', now())
+on conflict (tenant_id) do update set stav = 'dokonceno', dokonceno_kdy = now(), vraceno_kdy = null, zmeneno_kdy = now();
+
+-- Dávka bez vlastního vzorku: dokončený vzorek mají jiné firmy (A, C).
+-- Měří se jen tohle volání (počet běhů D před a po), ne zbytky z kontrol
+-- výš — jinak by rozbitý převod shodil i tuhle kontrolu.
+select count(*) as d_behu_pred from public.faktury_precteni_behy where tenant_id = :'firma_d' \gset
+set role authenticated;
+select set_config('test.user_id', :'dmaj', false);
+select pg_temp.zaloz(:'firma_d', 'davka', 5, 1000000, 6) as d_davka_bez_vzorku \gset
+reset role;
+select set_config('test.user_id', '', false);
+select pg_temp.check('hranice firem: dávka ve firmě bez vlastního dokončeného vzorku neprojde, i když jiné firmy vzorek mají — 23514 — naměřeno: '
+    || :'d_davka_bez_vzorku',
+  :'d_davka_bez_vzorku' like 'chyba 23514: Nejdřív přečtěte vzorek%'
+  and (select count(*) from public.faktury_precteni_behy where tenant_id = :'firma_d') = :d_behu_pred
+  and not exists (select 1 from public.faktury_precteni_behy where tenant_id = :'firma_d' and druh = 'vzorek' and stav = 'dokonceno')
+  and exists (select 1 from public.faktury_precteni_behy where tenant_id = :'firma' and druh = 'vzorek' and stav = 'dokonceno'));
+select pg_temp.zastavit_vse(:'firma_d');
+
+-- Vzorek ZASTAVENÝ — ručně (majitel), nebo z dávky (chyba účtu AI) — není
+-- dokončený a dávku neodemkne (výsledky vzorku nikdo neviděl).
+set role authenticated;
+select set_config('test.user_id', :'dmaj', false);
+select pg_temp.zaloz(:'firma_d', 'vzorek', 5, 1000000, 6) as d_vz1_zal \gset
+select pg_temp.volat(format('select public.precteni_zastavit_beh(%L, %L)', :'firma_d', pg_temp.id_z(:'d_vz1_zal'))) as d_vz1_stop \gset
+select pg_temp.zaloz(:'firma_d', 'davka', 5, 1000000, 6) as d_davka_po_rucnim \gset
+reset role;
+select set_config('test.user_id', '', false);
+select pg_temp.zastavit_vse(:'firma_d');
+set role authenticated;
+select set_config('test.user_id', :'dmaj', false);
+select pg_temp.zaloz(:'firma_d', 'vzorek', 5, 1000000, 6) as d_vz2_zal \gset
+reset role;
+select set_config('test.user_id', '', false);
+set role service_role;
+select public.precteni_zastavit(pg_temp.id_z(:'d_vz2_zal')::uuid, 'AI teď nejde použít: na účtu u Anthropicu došel kredit (Plans & Billing).');
+reset role;
+set role authenticated;
+select set_config('test.user_id', :'dmaj', false);
+select pg_temp.zaloz(:'firma_d', 'davka', 5, 1000000, 6) as d_davka_po_chybe \gset
+reset role;
+select set_config('test.user_id', '', false);
+select pg_temp.check('kdo smí co: dávku neodemkne vzorek zastavený ručně ani z dávky (nedokončený) — 23514 — naměřeno: '
+    || :'d_vz1_zal' || ' / ' || :'d_vz1_stop' || ' / ' || :'d_davka_po_rucnim' || ' ; ' || :'d_vz2_zal'
+    || ' / ' || pg_temp.beh_stav(pg_temp.id_z(:'d_vz2_zal')::uuid) || ' / ' || :'d_davka_po_chybe',
+  :'d_vz1_zal' like 'ok:%' and :'d_vz1_stop' = 'ok' and :'d_davka_po_rucnim' like 'chyba 23514: Nejdřív přečtěte vzorek%'
+  and :'d_vz2_zal' like 'ok:%' and pg_temp.beh_stav(pg_temp.id_z(:'d_vz2_zal')::uuid) like 'zastaveno|AI teď nejde použít%'
+  and :'d_davka_po_chybe' like 'chyba 23514: Nejdřív přečtěte vzorek%'
+  and not exists (select 1 from public.faktury_precteni_behy where tenant_id = :'firma_d' and druh = 'vzorek' and stav = 'dokonceno'));
+select pg_temp.zastavit_vse(:'firma_d');
+
+-- 10d. Ruční úhrada (zaplaceno hotově) u neschválené faktury se souborem
+-- — jediné faktury firmy D ve frontě. Zabrání ji nevezme (čtení by se
+-- platilo zbytečně), přehled ji počítá mezi blokované.
+set role service_role;
+select pg_temp.faktura(:'firma_d', 'K118D Ručně uhrazená s.r.o.', 'Nutná ruční kontrola (nepodařilo se přečíst údaje – vyplňte je ručně)',
+  p_cesta => :'firma_d' || '/' || repeat('f1', 32) || '.pdf', p_castka => 1000, p_mena => 'CZK') as d_ru \gset
+reset role;
+insert into public.faktury_rucni_uhrady (tenant_id, faktura, castka_haleru, duvod)
+values (:'firma_d', :'d_ru', 1000, 'Zaplaceno hotově v provozovně');
+set role authenticated;
+select set_config('test.user_id', :'dmaj', false);
+select pg_temp.prehled_volat(:'firma_d') as d_prehled \gset
+select pg_temp.zaloz(:'firma_d', 'vzorek', 5, 1000000, 6) as d_vz3_zal \gset
+reset role;
+select set_config('test.user_id', '', false);
+select pg_temp.id_z(:'d_vz3_zal') as d_vz3 \gset
+set role service_role;
+select pg_temp.zabrat(:'d_vz3') as d_zabrat_ru \gset
+reset role;
+select pg_temp.check('peníze: zabrání nevezme neschválenou fakturu s ruční úhradou — konec, žádná položka — naměřeno: '
+    || :'d_vz3_zal' || ' / ' || :'d_zabrat_ru',
+  :'d_vz3_zal' like 'ok:%'
+  and :'d_zabrat_ru'::jsonb ->> 'vysledek' = 'konec'
+  and :'d_zabrat_ru'::jsonb ->> 'duvod' = 'Ve frontě už není žádná faktura se souborem k přečtení.'
+  and not exists (select 1 from public.faktury_precteni_polozky where faktura = :'d_ru'));
+select pg_temp.check('peníze: přehled fronty počítá fakturu s ruční úhradou mezi blokované, ne k přečtení — naměřeno: ' || :'d_prehled',
+  (:'d_prehled'::jsonb ->> 've_fronte')::int = 1 and (:'d_prehled'::jsonb ->> 'se_souborem')::int = 1
+  and (:'d_prehled'::jsonb ->> 'k_precteni')::int = 0 and (:'d_prehled'::jsonb ->> 'blokovane')::int = 1);
+-- Vzorek firmy D je teď dokončený (bez rozbití ho ukončilo zabrání samo);
+-- úklid jen pro případ, že ho rozbití nechalo běžet — dávky níž ho potřebují.
+update public.faktury_precteni_behy set stav = 'dokonceno', skonceno_kdy = now() where id = :'d_vz3' and stav = 'bezi';
+
+-- 10e. Rezervace po ručním zastavení: AI se nevolá, nic se nezapočte.
+set role service_role;
+select pg_temp.faktura(:'firma_d', '', 'Nutná ruční kontrola (nepodařilo se přečíst údaje – vyplňte je ručně)',
+  p_cesta => :'firma_d' || '/' || repeat('f2', 32) || '.pdf') as d_e1 \gset
+reset role;
+set role authenticated;
+select set_config('test.user_id', :'dmaj', false);
+select pg_temp.zaloz(:'firma_d', 'davka', 5, 10000000, 6) as d_dav1_zal \gset
+reset role;
+select set_config('test.user_id', '', false);
+select pg_temp.id_z(:'d_dav1_zal') as d_dav1 \gset
+set role service_role;
+select pg_temp.zabrat(:'d_dav1') as d_dav1_z \gset
+reset role;
+set role authenticated;
+select set_config('test.user_id', :'dmaj', false);
+select pg_temp.volat(format('select public.precteni_zastavit_beh(%L, %L)', :'firma_d', :'d_dav1')) as d_dav1_stop \gset
+reset role;
+select set_config('test.user_id', '', false);
+set role service_role;
+select pg_temp.rezervuj(:'d_dav1', :'d_e1', 400000) as d_rez_po_stop \gset
+reset role;
+select pg_temp.check('rozpočet: rezervace po ručním zastavení vrátí false — položka smazaná, zabráno 0, nic nezapočteno (AI se nevolá) — naměřeno: '
+    || :'d_dav1_zal' || ' / ' || :'d_dav1_z' || ' / ' || :'d_dav1_stop' || ' / ' || :'d_rez_po_stop' || ' / '
+    || coalesce((select stav || ' zabráno ' || zabrano || ' odhad ' || odhad_mikro_usd
+                   from public.faktury_precteni_behy where id = :'d_dav1'), '(žádný běh)'),
+  :'d_dav1_z'::jsonb ->> 'faktura' = :'d_e1' and :'d_dav1_stop' = 'ok' and :'d_rez_po_stop' = 'ok:false'
+  and not exists (select 1 from public.faktury_precteni_polozky where beh = :'d_dav1' and faktura = :'d_e1')
+  and (select stav = 'zastaveno' and zabrano = 0 and odhad_mikro_usd = 0 from public.faktury_precteni_behy where id = :'d_dav1'));
+select pg_temp.zastavit_vse(:'firma_d');
+
+-- 10f. Limit za minutu nezávisle na rychlosti stroje: 6 za minutu = odstup
+-- 10 s. precteni_zabrat bere „teď" z clock_timestamp(), ne z now()
+-- (začátek transakce): porovná ho s posledni_zabrani_kdy + 60/za_minutu,
+-- ze zbytku spočítá cekat_ms (nahoru na celé ms) a po zabrání ho zapíše
+-- jako nové posledni_zabrani_kdy. Odstup, který funkce použila, je proto
+-- cekat_ms + (teď ve funkci − posledni_zabrani_kdy) s chybou pod 1 ms;
+-- „teď ve funkci" leží mezi hodinami těsně před voláním a těsně po něm
+-- (pg_temp.zabrat_merene). Prodleva mezi příkazy scénáře ani rychlost
+-- stroje meze neposune. Poslední zabrání před 4 s → čekat a použitý odstup
+-- 10 s ±2 ms (5 s, 9,5 s i 12 s spadnou); před 11 s → další faktura.
+create or replace function pg_temp.zabrat_merene(p_beh uuid)
+returns jsonb language plpgsql as $$
+declare
+  v_pred numeric;
+  v_r    jsonb;
+begin
+  v_pred := extract(epoch from clock_timestamp());
+  v_r := pg_temp.zabrat(p_beh);
+  return v_r || jsonb_build_object('_pred', v_pred, '_po', extract(epoch from clock_timestamp()));
+end $$;
+
+set role service_role;
+select pg_temp.faktura(:'firma_d', '', 'Nutná ruční kontrola (nepodařilo se přečíst údaje – vyplňte je ručně)',
+  p_cesta => :'firma_d' || '/' || repeat('f3', 32) || '.pdf') as d_e2 \gset
+reset role;
+set role authenticated;
+select set_config('test.user_id', :'dmaj', false);
+select pg_temp.zaloz(:'firma_d', 'davka', 5, 10000000, 6) as d_dav2_zal \gset
+reset role;
+select set_config('test.user_id', '', false);
+select pg_temp.id_z(:'d_dav2_zal') as d_dav2 \gset
+update public.faktury_precteni_behy set posledni_zabrani_kdy = clock_timestamp() - interval '4 seconds' where id = :'d_dav2';
+select coalesce((select extract(epoch from posledni_zabrani_kdy) from public.faktury_precteni_behy where id = :'d_dav2'), 0)
+       as d_lim4_posl \gset
+set role service_role;
+select pg_temp.zabrat_merene(:'d_dav2') as d_lim4 \gset
+reset role;
+-- Použitý odstup v s leží v (cekat_ms/1000 − 0,001 + před − posl;
+-- cekat_ms/1000 + po − posl]. Bez cekat_ms (jiný výsledek) '?' a false.
+select coalesce(round(x.c / 1000.0 - 0.001 + x.pred - x.posl, 4)::text, '?') as d_lim4_od,
+       coalesce(round(x.c / 1000.0 + x.po - x.posl, 4)::text, '?') as d_lim4_do,
+       coalesce((10.0 between x.c / 1000.0 - 0.001 + x.pred - x.posl - 0.002
+                          and x.c / 1000.0 + x.po - x.posl + 0.002)::text, 'false') as d_lim4_ok
+  from (select (:'d_lim4'::jsonb ->> 'cekat_ms')::numeric as c, (:'d_lim4'::jsonb ->> '_pred')::numeric as pred,
+               (:'d_lim4'::jsonb ->> '_po')::numeric as po, :'d_lim4_posl'::numeric as posl) x \gset
+update public.faktury_precteni_behy set posledni_zabrani_kdy = clock_timestamp() - interval '11 seconds' where id = :'d_dav2';
+set role service_role;
+select pg_temp.zabrat(:'d_dav2') as d_lim11 \gset
+reset role;
+select pg_temp.check('rozpočet: limit 6 faktur za minutu = odstup 10 s — 4 s po zabrání čekat a odstup, který funkce použila (cekat_ms + čas od zabrání), je 10 s ±2 ms; 11 s po zabrání další faktura — naměřeno: '
+    || :'d_dav2_zal' || ' / ' || (:'d_lim4'::jsonb - '_pred' - '_po')::text
+    || ' / odstup ' || :'d_lim4_od' || '–' || :'d_lim4_do' || ' s / ' || :'d_lim11',
+  :'d_dav2_zal' like 'ok:%'
+  and :'d_lim4'::jsonb ->> 'vysledek' = 'cekat' and (:'d_lim4'::jsonb ->> 'cekat_ms')::int between 1 and 6000
+  and :'d_lim4_ok' = 'true'
+  and :'d_lim11'::jsonb ->> 'vysledek' = 'faktura');
+select pg_temp.zastavit_vse(:'firma_d');
+
+-- 10f2. Odstup podle volby majitele, ne napevno: tentýž výpočet pro běh
+-- s 1 fakturou za minutu (odstup 60 s). Poslední zabrání před 4 s → čekat
+-- a použitý odstup 60 s ±2 ms. Kdyby kód odstup držel napevno (10 s) nebo
+-- nepustil volbu pod 6 za minutu, 10f projde a spadne tahle kontrola.
+set role authenticated;
+select set_config('test.user_id', :'dmaj', false);
+select pg_temp.zaloz(:'firma_d', 'davka', 5, 10000000, 1) as d_dav3_zal \gset
+reset role;
+select set_config('test.user_id', '', false);
+select pg_temp.id_z(:'d_dav3_zal') as d_dav3 \gset
+update public.faktury_precteni_behy set posledni_zabrani_kdy = clock_timestamp() - interval '4 seconds' where id = :'d_dav3';
+select coalesce((select extract(epoch from posledni_zabrani_kdy) from public.faktury_precteni_behy where id = :'d_dav3'), 0)
+       as d_lim60_posl \gset
+set role service_role;
+select pg_temp.zabrat_merene(:'d_dav3') as d_lim60 \gset
+reset role;
+select coalesce(round(x.c / 1000.0 - 0.001 + x.pred - x.posl, 4)::text, '?') as d_lim60_od,
+       coalesce(round(x.c / 1000.0 + x.po - x.posl, 4)::text, '?') as d_lim60_do,
+       coalesce((60.0 between x.c / 1000.0 - 0.001 + x.pred - x.posl - 0.002
+                          and x.c / 1000.0 + x.po - x.posl + 0.002)::text, 'false') as d_lim60_ok
+  from (select (:'d_lim60'::jsonb ->> 'cekat_ms')::numeric as c, (:'d_lim60'::jsonb ->> '_pred')::numeric as pred,
+               (:'d_lim60'::jsonb ->> '_po')::numeric as po, :'d_lim60_posl'::numeric as posl) x \gset
+select pg_temp.check('rozpočet: limit 1 faktura za minutu = odstup 60 s (odstup podle volby majitele) — 4 s po zabrání čekat a odstup, který funkce použila, je 60 s ±2 ms — naměřeno: '
+    || :'d_dav3_zal' || ' / ' || (:'d_lim60'::jsonb - '_pred' - '_po')::text
+    || ' / odstup ' || :'d_lim60_od' || '–' || :'d_lim60_do' || ' s',
+  :'d_dav3_zal' like 'ok:%'
+  and :'d_lim60'::jsonb ->> 'vysledek' = 'cekat' and (:'d_lim60'::jsonb ->> 'cekat_ms')::int between 50000 and 56000
+  and :'d_lim60_ok' = 'true');
+select pg_temp.zastavit_vse(:'firma_d');
+
+-- 10g. Návrhy firmy D: položky přímo vlastníkem databáze do dokončeného
+-- vzorku (jako 6h), výsledek zapisuje služba, potvrzuje majitel Dan.
+set role service_role;
+select pg_temp.faktura(:'firma_d', '', 'Nutná ruční kontrola (nepodařilo se přečíst údaje – vyplňte je ručně)') as dk_mena \gset
+select pg_temp.faktura(:'firma_d', '', 'Nutná ruční kontrola (nepodařilo se přečíst údaje – vyplňte je ručně)') as dk_castka \gset
+select pg_temp.faktura(:'firma_d', '', 'Nutná ruční kontrola (nepodařilo se přečíst údaje – vyplňte je ručně)') as dk_ru \gset
+select pg_temp.faktura(:'firma_d', '', 'Nutná ruční kontrola (nepodařilo se přečíst údaje – vyplňte je ručně)') as dk_ru_zrus \gset
+select pg_temp.faktura(:'firma_d', '', 'Nutná ruční kontrola (nepodařilo se přečíst údaje – vyplňte je ručně)') as dk_otisk \gset
+select pg_temp.faktura(:'firma_d', '', 'Nutná ruční kontrola (nepodařilo se přečíst údaje – vyplňte je ručně)') as dk_ico_cz \gset
+select pg_temp.faktura(:'firma_d', '', 'Nutná ruční kontrola (nepodařilo se přečíst údaje – vyplňte je ručně)') as dk_ico_mez \gset
+-- IČO firmy D už na faktuře (prohozený dodavatel a odběratel při příjmu).
+select pg_temp.faktura(:'firma_d', 'K118D Prohozený', 'Nutná ruční kontrola (nepodařilo se přečíst údaje – vyplňte je ručně)',
+  p_ico => '44444443') as dk_ico_fak \gset
+reset role;
+insert into public.faktury_precteni_polozky (tenant_id, beh, faktura) values
+  (:'firma_d', :'d_vz3', :'dk_mena'), (:'firma_d', :'d_vz3', :'dk_castka'), (:'firma_d', :'d_vz3', :'dk_ru'),
+  (:'firma_d', :'d_vz3', :'dk_ru_zrus'), (:'firma_d', :'d_vz3', :'dk_otisk'), (:'firma_d', :'d_vz3', :'dk_ico_cz'),
+  (:'firma_d', :'d_vz3', :'dk_ico_mez'), (:'firma_d', :'d_vz3', :'dk_ico_fak');
+set role service_role;
+select pg_temp.zapis(:'d_vz3', :'dk_mena', pg_temp.vysledek('navrh', 'K118D Bez měny s.r.o.', null, 'K8D-ME',
+  1000, null, '2026-11-05', null, '[{"sazba":0,"zaklad":1000,"dph":0}]'::jsonb)) as dz_mena \gset
+select pg_temp.zapis(:'d_vz3', :'dk_castka', pg_temp.vysledek('navrh', 'K118D Bez částky s.r.o.', null, 'K8D-CA',
+  null, 'CZK', '2026-11-05', null, '[{"sazba":0,"zaklad":1000,"dph":0}]'::jsonb)) as dz_castka \gset
+select pg_temp.zapis(:'d_vz3', :'dk_ru', pg_temp.vysledek('navrh', 'K118D Ručně s.r.o.', null, 'K8D-RU',
+  1000, 'CZK', '2026-11-05', null, '[{"sazba":0,"zaklad":1000,"dph":0}]'::jsonb)) as dz_ru \gset
+select pg_temp.zapis(:'d_vz3', :'dk_ru_zrus', pg_temp.vysledek('navrh', 'K118D Zrušená úhrada s.r.o.', null, 'K8D-RZ',
+  1000, 'CZK', '2026-11-05', null, '[{"sazba":0,"zaklad":1000,"dph":0}]'::jsonb)) as dz_ru_zrus \gset
+select pg_temp.zapis(:'d_vz3', :'dk_otisk', pg_temp.vysledek('navrh', 'K118D Otisk s.r.o.', null, 'K8D-OT',
+  1000, 'CZK', '2026-11-05', null, '[{"sazba":0,"zaklad":1000,"dph":0}]'::jsonb)) as dz_otisk \gset
+select pg_temp.zapis(:'d_vz3', :'dk_ico_cz', pg_temp.vysledek('navrh', 'K118D Prohozená s.r.o.', 'CZ44444443', 'K8D-IC',
+  1000, 'CZK', '2026-11-05', null, '[{"sazba":0,"zaklad":1000,"dph":0}]'::jsonb)) as dz_ico_cz \gset
+select pg_temp.zapis(:'d_vz3', :'dk_ico_mez', pg_temp.vysledek('navrh', 'K118D Prohozená s.r.o.', '444 44 443', 'K8D-IM',
+  1000, 'CZK', '2026-11-05', null, '[{"sazba":0,"zaklad":1000,"dph":0}]'::jsonb)) as dz_ico_mez \gset
+select pg_temp.zapis(:'d_vz3', :'dk_ico_fak', pg_temp.vysledek('navrh', 'K118D Prohozený', null, 'K8D-IF',
+  1000, 'CZK', '2026-11-05', null, '[{"sazba":0,"zaklad":1000,"dph":0}]'::jsonb)) as dz_ico_fak \gset
+reset role;
+
+-- Druhá linie za TS (otázka 259 a hlavička oddílu 4): návrh bez měny nebo
+-- bez částky databáze uloží jako „ke kontrole" s důvodem — ne výjimka
+-- z CHECK navrh_sedi (položka by visela v „zabráno").
+select pg_temp.check('povinné údaje: návrh bez měny databáze uloží jako ke kontrole s důvodem (ne výjimka z CHECK) — naměřeno: '
+    || :'dz_mena' || ' — ' || pg_temp.navrh_faktury(:'dk_mena'),
+  :'dz_mena' like 'ok:%'
+  and (select stav = 'ke_kontrole' and duvody = array['Kontrola databáze: chybí měna.']
+         from public.faktury_navrhy_precteni where faktura = :'dk_mena')
+  and (select stav from public.faktury_precteni_polozky where beh = :'d_vz3' and faktura = :'dk_mena') = 'ke_kontrole');
+select pg_temp.check('povinné údaje: návrh bez částky databáze uloží jako ke kontrole s důvodem o částce (ne výjimka z CHECK) — naměřeno: '
+    || :'dz_castka' || ' — ' || pg_temp.navrh_faktury(:'dk_castka'),
+  :'dz_castka' like 'ok:%'
+  and (select stav = 'ke_kontrole' and duvody @> array['Kontrola databáze: částka k úhradě chybí nebo není kladná.']
+         from public.faktury_navrhy_precteni where faktura = :'dk_castka')
+  and (select stav from public.faktury_precteni_polozky where beh = :'d_vz3' and faktura = :'dk_castka') = 'ke_kontrole');
+
+-- Ruční úhrada u dk_ru (aktivní) a u dk_ru_zrus (zrušená — omyl).
+-- Cestami aplikace jde úhrada jen na schválenou fakturu; databáze je tu
+-- výslovná záruka (zaplacená faktura by se vrátila mezi neschválené).
+insert into public.faktury_rucni_uhrady (tenant_id, faktura, castka_haleru, duvod) values
+  (:'firma_d', :'dk_ru', 1000, 'Zaplaceno hotově v provozovně'),
+  (:'firma_d', :'dk_ru_zrus', 1000, 'Zaplaceno hotově v provozovně');
+update public.faktury_rucni_uhrady set zruseno_kdy = now(), duvod_zruseni = 'Omyl — úhrada patřila jiné faktuře.'
+ where tenant_id = :'firma_d' and faktura = :'dk_ru_zrus';
+-- Člověk (tady vlastník databáze — jako nový běh převodu pod službou)
+-- změnil u dk_otisk jen částku; stav zůstal stejný.
+update public.faktury set castka_haleru = 77700 where id = :'dk_otisk';
+
+-- Otisk: změna kteréhokoli z 15 sloupců otisku ho změní (každý sloupec
+-- zvlášť nad řádkem dk_otisk; nová hodnota se od staré vždy liší).
+select count(*) as otisk_sloupcu,
+       coalesce(string_agg(z.sloupec, ', ' order by z.sloupec)
+                  filter (where (to_jsonb(f) -> z.sloupec) is not distinct from z.hodnota
+                             or app.precteni_otisk(jsonb_populate_record(f, jsonb_build_object(z.sloupec, z.hodnota)))
+                                is not distinct from app.precteni_otisk(f)), '') as otisk_nemeni
+  from public.faktury f
+ cross join lateral (values
+   ('stav', to_jsonb('K118 jiný stav'::text)),
+   ('ke_kontrole', to_jsonb(not coalesce(f.ke_kontrole, false))),
+   ('archivovano', to_jsonb(not coalesce(f.archivovano, false))),
+   ('duplicita', to_jsonb(not coalesce(f.duplicita, false))),
+   ('duplicita_rozhodnuti', to_jsonb('mozna'::text)),
+   ('dodavatel', to_jsonb('K118 jiný dodavatel'::text)),
+   ('dodavatel_ico', to_jsonb('12345679'::text)),
+   ('cislo_faktury', to_jsonb('K118-JINE'::text)),
+   ('variabilni_symbol', to_jsonb('9999'::text)),
+   ('castka_haleru', to_jsonb(coalesce(f.castka_haleru, 0) + 1)),
+   ('mena', to_jsonb('EUR'::text)),
+   ('datum_vystaveni', to_jsonb('2001-01-01'::text)),
+   ('duzp', to_jsonb('2001-01-02'::text)),
+   ('splatnost', to_jsonb('2001-01-03'::text)),
+   ('ucet_dodavatele', to_jsonb('1-1/0100'::text))) z(sloupec, hodnota)
+ where f.id = :'dk_otisk' \gset
+select pg_temp.check('otisk: změna kteréhokoli z 15 sloupců otisku otisk změní — naměřeno: sloupců '
+    || :'otisk_sloupcu' || ', otisk nezmění: ' || coalesce(nullif(:'otisk_nemeni', ''), 'žádný'),
+  :'otisk_sloupcu'::int = 15 and :'otisk_nemeni' = '');
+
+select pg_temp.f(:'dk_ru') as dkf_ru, pg_temp.f(:'dk_otisk') as dkf_otisk, pg_temp.f(:'dk_ico_cz') as dkf_ico_cz,
+       pg_temp.f(:'dk_ico_mez') as dkf_ico_mez, pg_temp.f(:'dk_ico_fak') as dkf_ico_fak,
+       coalesce((select id::text from public.faktury_navrhy_precteni where faktura = :'dk_ru' and stav = 'navrh'),
+                '00000000-0000-0000-0000-000000000000') as dn_ru,
+       coalesce((select id::text from public.faktury_navrhy_precteni where faktura = :'dk_ru_zrus' and stav = 'navrh'),
+                '00000000-0000-0000-0000-000000000000') as dn_ru_zrus,
+       coalesce((select id::text from public.faktury_navrhy_precteni where faktura = :'dk_otisk' and stav = 'navrh'),
+                '00000000-0000-0000-0000-000000000000') as dn_otisk,
+       coalesce((select id::text from public.faktury_navrhy_precteni where faktura = :'dk_ico_cz' and stav = 'navrh'),
+                '00000000-0000-0000-0000-000000000000') as dn_ico_cz,
+       coalesce((select id::text from public.faktury_navrhy_precteni where faktura = :'dk_ico_mez' and stav = 'navrh'),
+                '00000000-0000-0000-0000-000000000000') as dn_ico_mez,
+       coalesce((select id::text from public.faktury_navrhy_precteni where faktura = :'dk_ico_fak' and stav = 'navrh'),
+                '00000000-0000-0000-0000-000000000000') as dn_ico_fak \gset
+set role authenticated;
+select set_config('test.user_id', :'dmaj', false);
+select pg_temp.potvrd(:'firma_d', :'dn_ru') as dp_ru \gset
+select pg_temp.potvrd(:'firma_d', :'dn_ru_zrus') as dp_ru_zrus \gset
+select pg_temp.potvrd(:'firma_d', :'dn_otisk') as dp_otisk \gset
+select pg_temp.potvrd(:'firma_d', :'dn_ico_cz') as dp_ico_cz \gset
+select pg_temp.potvrd(:'firma_d', :'dn_ico_mez') as dp_ico_mez \gset
+select pg_temp.potvrd(:'firma_d', :'dn_ico_fak') as dp_ico_fak \gset
+reset role;
+select set_config('test.user_id', '', false);
+
+select pg_temp.check('peníze: potvrzení nepřepíše neschválenou fakturu s ruční úhradou — 23514, faktura i návrh beze změny — naměřeno: '
+    || :'dz_ru' || ' / ' || :'dp_ru' || ' / ' || pg_temp.f(:'dk_ru'),
+  :'dz_ru' like 'ok:%' and :'dp_ru' like 'chyba 23514: Faktura má spárovanou platbu nebo ruční úhradu%'
+  and pg_temp.f(:'dk_ru') = :'dkf_ru' and :'dkf_ru' like 'Nutná ruční kontrola%'
+  and (select stav from public.faktury_navrhy_precteni where id = :'dn_ru') = 'navrh');
+select pg_temp.check('peníze: zrušená ruční úhrada potvrzení nebrání — Ke schválení — naměřeno: ' || :'dz_ru_zrus' || ' / ' || :'dp_ru_zrus',
+  :'dz_ru_zrus' like 'ok:%' and :'dp_ru_zrus' = 'ok:Ke schválení');
+select pg_temp.check('peníze: potvrzení odmítne fakturu, které člověk od přečtení změnil částku (stav stejný) — 23514, částka zůstane — naměřeno: '
+    || :'dz_otisk' || ' / ' || :'dp_otisk' || ' / ' || pg_temp.f(:'dk_otisk'),
+  :'dz_otisk' like 'ok:%'
+  and :'dp_otisk' = 'chyba 23514: Údaje faktury se od přečtení změnily — návrh neplatí. Zahoďte ho a fakturu zkontrolujte ručně.'
+  and pg_temp.f(:'dk_otisk') = :'dkf_otisk'
+  and (select castka_haleru = 77700 and stav like 'Nutná ruční kontrola%' from public.faktury where id = :'dk_otisk')
+  and (select stav from public.faktury_navrhy_precteni where id = :'dn_otisk') = 'navrh');
+select pg_temp.check('IČO: návrh s IČO firmy zapsaným „CZ44444443" i „444 44 443" nejde potvrdit (normalizace) — 23514, faktury beze změny — naměřeno: '
+    || :'dz_ico_cz' || ' / ' || :'dp_ico_cz' || ' ; ' || :'dz_ico_mez' || ' / ' || :'dp_ico_mez',
+  :'dz_ico_cz' like 'ok:%' and :'dz_ico_mez' like 'ok:%'
+  and :'dp_ico_cz' like 'chyba 23514: IČO dodavatele (44444443) je IČO vaší firmy%'
+  and :'dp_ico_mez' like 'chyba 23514: IČO dodavatele (44444443) je IČO vaší firmy%'
+  and pg_temp.f(:'dk_ico_cz') = :'dkf_ico_cz' and pg_temp.f(:'dk_ico_mez') = :'dkf_ico_mez');
+select pg_temp.check('IČO: návrh bez IČO k faktuře s IČO firmy nejde potvrdit (IČO zůstává z faktury) — 23514, faktura beze změny — naměřeno: '
+    || :'dz_ico_fak' || ' / ' || :'dp_ico_fak' || ' / ' || pg_temp.f(:'dk_ico_fak'),
+  :'dz_ico_fak' like 'ok:%'
+  and :'dp_ico_fak' like 'chyba 23514: IČO dodavatele (44444443) je IČO vaší firmy%'
+  and pg_temp.f(:'dk_ico_fak') = :'dkf_ico_fak' and :'dkf_ico_fak' like 'Nutná ruční kontrola%|44444443|%');
 
 \echo '== KROK 118 HOTOV ========================================'
