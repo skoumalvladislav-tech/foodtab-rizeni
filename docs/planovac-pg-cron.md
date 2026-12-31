@@ -43,7 +43,7 @@ banka dopadla stejně jako patnáctiminutový push.
 | **Tajemství** | Ve Vaultu Supabase (šifrované), čte se až při volání. Nikde v repu ani v textu úlohy. Vidí ho jen ten, kdo se umí přihlásit přímo do databáze — a ten má stejně víc. | U **třetí firmy** — klíč, který otevírá úlohy běžící s plnými právy k databázi. | GitHub Secrets (dobré). |
 | **Co nastavit ručně** | Zapnout 2 rozšíření, uložit 2 tajemství do Vaultu, jeden příkaz v SQL Editoru (návod níž). Plán je v repu, v migraci. | Založit účet, ručně naklikat každou úlohu s hlavičkou. Plán **mimo repo** — nikdo neuvidí, co se změnilo. | Nic. |
 | **Cena** | Zdarma (součást Supabase i na Free). | cron-job.org zdarma; QStash zdarma do limitu. | Zdarma. |
-| **Upozornění na chybu** | Samo nepošle nic. Stav ukáže `app.planovac_stav()`; GitHub zůstává zatím jako záloha a ten při chybě e-mail posílá. | cron-job.org posílá e-mail. | E-mail při chybě. |
+| **Upozornění na chybu** | Samo nepošle nic. Stav ukáže `app.planovac_stav()`. E-mail při problému posílá hlídač na GitHubu (oddíl 7). | cron-job.org posílá e-mail. | E-mail při chybě. |
 
 Vercel Cron je zamítnutý (tarif Hobby umí jen jednou denně); Vercel Pro
 ($20 měsíčně) by to vyřešil taky, ale stojí peníze a nic dalšího nepřináší.
@@ -79,7 +79,8 @@ zkoušky volají dvě místa, proto je v každé úloze zámek (oddíl 4).
   nic se nesáhne, ve všech úlohách; zámek; shoda jmen a plánů mezi
   migrací, úlohami a GitHubem) a scénář `krok96` (Vault, pg_net, pg_cron,
   práva, zámek).
-- GitHub workflow **beze změny** — zůstávají jako záloha.
+- GitHub workflow úloh od PR „plánovač bez plánu na GitHubu" (krok 8) `schedule`
+  nemají, zůstalo jim ruční spuštění. Výjimka je příjem faktur, viz krok 8.
 
 ## 4. Dvojí spuštění
 
@@ -180,6 +181,18 @@ nové.
    zastavený plánovač by nikdo nepoznal. A počítat s tím, že i s hlídačem
    se zastavení pozná až za několik hodin, v nejhorším případě zhruba za
    12 (oddíl 7).
+
+   **Hotovo 31. 12. 2026** (PR „plánovač bez plánu na GitHubu"): hlídač
+   ráno hlásil 11 z 11 úloh v pořádku a 0 chyb za 6 hodin. `schedule` je
+   pryč u 10 úloh. Zůstal u tří workflow:
+   - **příjem faktur** (`faktury-z-emailu.yml`) — volá úlohu ve smyčce,
+     dokud je co číst, a jako jediný hlásí, že nejde AI (úloha přitom
+     odpoví 200, takže hlídač nic nepozná);
+   - **převod Faktur** (`faktury-prevod.yml`) — není úloha pg_cronu;
+   - **hlídač** (`planovac-hlidac.yml`) — nesmí hlídat sám sebe.
+
+   Kontrola `scripts/planovac.test.mjs` teď hlídá opak: úloha pg_cronu má
+   na GitHubu jen ruční spuštění, kromě příjmu faktur.
 
 **Vypnutí** kdykoli, bez db push:
 

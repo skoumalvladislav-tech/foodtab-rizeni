@@ -31,11 +31,14 @@ name: Zapomenutý odchod
 # a nikdo se to nedozvěděl, protože se nikdo nedíval. Červený křížek
 # u běhu pošle e-mail sám.
 
+# PLÁN JE V DATABÁZI. Od 29. 10. 2026 úlohu spouští pg_cron (tabulka
+# app.planovac_ulohy, návod docs/planovac-pg-cron.md) a jestli běží, hlídá
+# workflow planovac-hlidac.yml. Plán z GitHubu je pryč, protože GitHub ho
+# dodržoval jen ~4× denně. Tady zůstává ruční spuštění (Actions → tenhle
+# workflow → Run workflow), kdyby plánovač v databázi stál. Co výš stojí
+# o plánu GitHubu, platilo, dokud úlohu plánoval GitHub.
+
 on:
-  schedule:
-    # Pátá minuta každé hodiny. Ne nula: v celou je fronta plánovačů
-    # GitHubu nejdelší a běh se odsouvá o desítky minut.
-    - cron: '5 * * * *'
   # Ať jde spustit ručně, když se něco ladí nebo doháněj zmeškaný běh.
   workflow_dispatch:
 

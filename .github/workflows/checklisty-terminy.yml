@@ -11,9 +11,14 @@ name: Checklisty — termíny
 #
 # Bez nasazené migrace 20260923170000 odpoví adresa 200 s poznámkou.
 
+# PLÁN JE V DATABÁZI. Od 29. 10. 2026 úlohu spouští pg_cron (tabulka
+# app.planovac_ulohy, návod docs/planovac-pg-cron.md) a jestli běží, hlídá
+# workflow planovac-hlidac.yml. Plán z GitHubu je pryč, protože GitHub ho
+# dodržoval jen ~4× denně. Tady zůstává ruční spuštění (Actions → tenhle
+# workflow → Run workflow), kdyby plánovač v databázi stál. Co výš stojí
+# o plánu GitHubu, platilo, dokud úlohu plánoval GitHub.
+
 on:
-  schedule:
-    - cron: '3,18,33,48 * * * *'
   workflow_dispatch:
 
 concurrency:

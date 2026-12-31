@@ -10,9 +10,14 @@ name: Pokladna — synchronizace
 # Pokladny přes příjmové API Foodtabu (/api/pokladna/prodeje) tahle
 # úloha nevolá — ty posílají data samy.
 
+# PLÁN JE V DATABÁZI. Od 29. 10. 2026 úlohu spouští pg_cron (tabulka
+# app.planovac_ulohy, návod docs/planovac-pg-cron.md) a jestli běží, hlídá
+# workflow planovac-hlidac.yml. Plán z GitHubu je pryč, protože GitHub ho
+# dodržoval jen ~4× denně. Tady zůstává ruční spuštění (Actions → tenhle
+# workflow → Run workflow), kdyby plánovač v databázi stál. Co výš stojí
+# o plánu GitHubu, platilo, dokud úlohu plánoval GitHub.
+
 on:
-  schedule:
-    - cron: '40 * * * *'
   workflow_dispatch:
 
 concurrency:

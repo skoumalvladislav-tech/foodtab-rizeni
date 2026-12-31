@@ -3,17 +3,21 @@ name: Rezervace — ranní souhrn
 # Naplánovaná úloha: ranní souhrn rezervací a akcí do upozornění
 # (kolik rezervací a hostů, jaké akce) po pobočkách.
 #
-# GitHub Actions je záloha plánovače v databázi (app.planovac_ulohy,
-# migrace 20261103100000; plán musí sedět, hlídá scripts/planovac.test.mjs).
+# Plán je v databázi (app.planovac_ulohy, migrace 20261103100000).
 #
-# O HODINĚ ROZHODUJE DATABÁZE. Tenhle soubor jen každou hodinu zaklepe;
+# O HODINĚ ROZHODUJE DATABÁZE. Plánovač jen každou hodinu zaklepe;
 # souhrn odejde při prvním běhu od 8:00 do 16:00 místního času pobočky
 # a za provozní den jen jednou (primární klíč v `rezervace_souhrn_dne`).
 # Zmeškané ranní spuštění tak dožene kterýkoli pozdější běh do 16:00.
 
+# PLÁN JE V DATABÁZI. Od 29. 10. 2026 úlohu spouští pg_cron (tabulka
+# app.planovac_ulohy, návod docs/planovac-pg-cron.md) a jestli běží, hlídá
+# workflow planovac-hlidac.yml. Plán z GitHubu je pryč, protože GitHub ho
+# dodržoval jen ~4× denně. Tady zůstává ruční spuštění (Actions → tenhle
+# workflow → Run workflow), kdyby plánovač v databázi stál. Co výš stojí
+# o plánu GitHubu, platilo, dokud úlohu plánoval GitHub.
+
 on:
-  schedule:
-    - cron: '1 * * * *'
   workflow_dispatch:
 
 concurrency:
