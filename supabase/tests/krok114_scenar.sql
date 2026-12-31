@@ -3197,5 +3197,272 @@ select pg_temp.check('firma připojení: majitelka dvou firem (integrace.manage 
   :'v0' = 'true' and :'v'::boolean and :'v2'::boolean
   and (select count(*) from public.integrace_pripojeni where id in (:'c_h_pos', :'c_j_bez_uctu') and tenant_id = :'firma') = 2);
 
+-- Souběh dvou spojení: zápis z banky proti odpojení (otázka 179, body (i)
+-- a (ii)). Kontroly výš měří zámek v jednom sezení (xmax a bity hlavičky
+-- řádku). Co tam změřit nejde: že zámek bere TENTÝŽ příkaz, který čte
+-- stav připojení, a že funkce nemá záložní cestu bez zámku (nowait).
+-- Tady jsou dvě další spojení (dblink, jako krok105):
+--   1. B odpojí připojení a ještě nepotvrdí; A (služba) zapisuje stažené
+--      pohyby. A musí stát na zámku B a po potvrzení odpojení zápis
+--      odmítnout (23514) — přečte až nový stav. Nic se nezapíše.
+--   2. A zapíše a ještě nepotvrdí; B odpojuje. B musí stát na zámku A,
+--      pohyby zůstanou zapsané, připojení je pak odpojené.
+-- Že kontrola umí spadnout, se ukazuje při každém běhu na dvou kopiích
+-- funkce: (a) stav čte bez zámku a zamkne až těsně před zápisem — na
+-- zámku počká, ale zapíše podle starého stavu; (b) zámek NOWAIT a bez něj
+-- čte bez zámku — vůbec nepočká a zapíše. Obě v souběhu 1 zapíšou.
+--
+-- PGlite (jediné spojení, bez dblink) souběh přeskočí; kopie i jejich
+-- tvar ověří i tam. Proti PostgreSQL se přeskočit nesmí: workflow
+-- Databáze hledá hlášky obou kontrol souběhu.
+--
+-- CO TU OVĚŘENÉ NENÍ: jen tahle dvě proložení; jiné pořadí (B až po
+-- zápisu A, B úplně před A) jsou obyčejná po sobě jdoucí volání výš.
+create or replace function pg_temp.je_pglite() returns boolean
+language sql as $$ select version() like '%PGlite%' $$;
+
+insert into public.platebni_ucty (tenant_id, branch_id, nazev, typ)
+values (:'firma', null, 'Krok114 souběh 1', 'banka') returning id as u_s1 \gset
+insert into public.platebni_ucty (tenant_id, branch_id, nazev, typ)
+values (:'firma', null, 'Krok114 souběh kopie a', 'banka') returning id as u_s2 \gset
+insert into public.platebni_ucty (tenant_id, branch_id, nazev, typ)
+values (:'firma', null, 'Krok114 souběh kopie b', 'banka') returning id as u_s3 \gset
+insert into public.platebni_ucty (tenant_id, branch_id, nazev, typ)
+values (:'firma', null, 'Krok114 souběh 2', 'banka') returning id as u_s4 \gset
+insert into public.integrace_pripojeni (tenant_id, oblast, poskytovatel, rezim, nazev, stav, platebni_ucet_id, externi_ucet)
+values (:'firma', 'banka', 'kb_adaa', 'zakaznicky', 'Krok114 souběh 1', 'pripojeno', :'u_s1', '{"account_id": "K114-KB-S1"}'::jsonb)
+returning id as c_s1 \gset
+insert into public.integrace_pripojeni (tenant_id, oblast, poskytovatel, rezim, nazev, stav, platebni_ucet_id, externi_ucet)
+values (:'firma', 'banka', 'kb_adaa', 'zakaznicky', 'Krok114 souběh kopie a', 'pripojeno', :'u_s2', '{"account_id": "K114-KB-S2"}'::jsonb)
+returning id as c_s2 \gset
+insert into public.integrace_pripojeni (tenant_id, oblast, poskytovatel, rezim, nazev, stav, platebni_ucet_id, externi_ucet)
+values (:'firma', 'banka', 'kb_adaa', 'zakaznicky', 'Krok114 souběh kopie b', 'pripojeno', :'u_s3', '{"account_id": "K114-KB-S3"}'::jsonb)
+returning id as c_s3 \gset
+insert into public.integrace_pripojeni (tenant_id, oblast, poskytovatel, rezim, nazev, stav, platebni_ucet_id, externi_ucet)
+values (:'firma', 'banka', 'kb_adaa', 'zakaznicky', 'Krok114 souběh 2', 'pripojeno', :'u_s4', '{"account_id": "K114-KB-S4"}'::jsonb)
+returning id as c_s4 \gset
+select '[{"datum": "2034-02-05", "smer": "prijem", "castka_haleru": 45600, "mena": "CZK", "protistrana": "Krok114 souběh", "protiucet": "", "vs": "", "poznamka": "", "externi_id": "k114-s-1"}]' as radky_s \gset
+
+create schema test114s;
+grant usage on schema test114s to service_role;
+-- Volání, které chybu vrátí jako text (stav: hláška) místo výjimky — ať
+-- druhé spojení řekne, čím zápis skončil. Běží s právy volajícího.
+create function test114s.zkus(p_funkce text, p_pripojeni uuid, p_ucet uuid, p_hash text, p_radky jsonb)
+returns text language plpgsql as $f$
+declare
+  v_pocet integer;
+begin
+  execute format('select pocet_novych from %s($1, $2, $3, $4, $5)', p_funkce)
+    into v_pocet using p_pripojeni, p_ucet, 'k114-soubeh.json', p_hash, p_radky;
+  return 'zapsáno:' || v_pocet;
+exception when others then
+  return sqlstate || ':' || sqlerrm;
+end $f$;
+grant execute on function test114s.zkus(text, uuid, uuid, text, jsonb) to service_role;
+
+do $$
+declare
+  v_def text;
+  v_a   text;
+  v_b   text;
+begin
+  v_def := pg_get_functiondef('app.importovat_vypis_banky(uuid, uuid, text, text, jsonb)'::regprocedure);
+  -- (a) Stav čte BEZ zámku, zamkne až po kontrolách, těsně před zápisem.
+  v_a := regexp_replace(v_def, 'where c\.id = p_pripojeni\s+for share;', 'where c.id = p_pripojeni;');
+  v_a := replace(v_a, 'return query',
+    'perform 1 from public.integrace_pripojeni c2 where c2.id = p_pripojeni for share; return query');
+  v_a := replace(v_a, 'FUNCTION app.importovat_vypis_banky', 'FUNCTION test114s.cte_pak_zamkne');
+  -- (b) Zámek NOWAIT; když ho nedostane, čte bez zámku.
+  v_b := regexp_replace(v_def, 'where c\.id = p_pripojeni\s+for share;', 'where c.id = p_pripojeni;');
+  v_b := replace(v_b, 'select c.tenant_id',
+    'begin perform 1 from public.integrace_pripojeni c2 where c2.id = p_pripojeni for share nowait; '
+    || 'exception when lock_not_available then null; end; select c.tenant_id');
+  v_b := replace(v_b, 'FUNCTION app.importovat_vypis_banky', 'FUNCTION test114s.nowait_bez_zamku');
+  perform pg_temp.check('souběh, příprava: kopie funkce zápisu z banky se liší jen místem a druhem zámku — (a) čte bez zámku a zamkne před zápisem, (b) nowait a pak bez zámku',
+    (length(v_def) - length(replace(v_def, 'for share', ''))) / length('for share') = 1
+    and v_def ~ 'where c\.id = p_pripojeni\s+for share;'
+    and (length(v_def) - length(replace(v_def, 'return query', ''))) / length('return query') = 1
+    and (length(v_def) - length(replace(v_def, 'select c.tenant_id', ''))) / length('select c.tenant_id') = 1
+    and v_a like '%FUNCTION test114s.cte_pak_zamkne%' and v_a not like '%p_pripojeni%for share;%select c.tenant_id%'
+    and v_a ~ 'where c\.id = p_pripojeni;' and v_a like '%for share; return query%'
+    and (length(v_a) - length(replace(v_a, 'for share', ''))) / length('for share') = 1
+    and v_b like '%FUNCTION test114s.nowait_bez_zamku%' and v_b ~ 'where c\.id = p_pripojeni;'
+    and v_b like '%for share nowait; exception when lock_not_available then null; end; select c.tenant_id%'
+    and (length(v_b) - length(replace(v_b, 'for share', ''))) / length('for share') = 1);
+  execute v_a;
+  execute v_b;
+  grant execute on function test114s.cte_pak_zamkne(uuid, uuid, text, text, jsonb) to service_role;
+  grant execute on function test114s.nowait_bez_zamku(uuid, uuid, text, text, jsonb) to service_role;
+  if not pg_temp.je_pglite() then
+    create extension dblink schema test114s;
+  else
+    raise notice '  (PGlite: souběh zápisu z banky dvěma spojeními se přeskakuje — ověřuje ho běh proti PostgreSQL)';
+  end if;
+end $$;
+
+-- Souběh 1: B odpojí a drží zámek, A zapisuje funkcí p_funkce. Vrátí,
+-- jestli A stálo na zámku B, co vrátilo odpojení a čím skončil zápis.
+create or replace function pg_temp.soubeh114_odpojeni_prvni(p_funkce text, p_pripojeni uuid, p_ucet uuid, p_hash text, p_radky text)
+returns jsonb language plpgsql as $$
+declare
+  v_spojeni text := format('dbname=%s user=%s port=%s', current_database(), current_user,
+                           (select setting from pg_settings where name = 'port'));
+  v_pid_a   integer;
+  v_pid_b   integer;
+  v_ceka    boolean := false;
+  v_odpoj   text;
+  v_zapis   text;
+begin
+  perform test114s.dblink_connect('a114', v_spojeni);
+  perform test114s.dblink_connect('b114', v_spojeni);
+  begin
+    select x into v_pid_a from test114s.dblink('a114', 'select pg_backend_pid()') as t(x integer);
+    select x into v_pid_b from test114s.dblink('b114', 'select pg_backend_pid()') as t(x integer);
+    -- Nic nesmí viset: zaseknutý zámek by zastavil celý běh scénářů.
+    perform test114s.dblink_exec('a114', 'set lock_timeout = ''20s''');
+    perform test114s.dblink_exec('b114', 'set lock_timeout = ''20s''');
+    -- B: odpojí připojení (stav i čas najednou) a zatím nepotvrdí.
+    perform test114s.dblink_exec('b114', 'begin');
+    v_odpoj := test114s.dblink_exec('b114', format(
+      'update public.integrace_pripojeni set stav = ''odpojeno'', odpojeno_kdy = now() where id = %L', p_pripojeni));
+    -- A: synchronizace zapisuje stažené pohyby jako služba, asynchronně.
+    perform test114s.dblink_exec('a114', 'set role service_role');
+    perform test114s.dblink_send_query('a114', format(
+      'select test114s.zkus(%L, %L, %L, %L, %L::jsonb)', p_funkce, p_pripojeni, p_ucet, p_hash, p_radky));
+    -- Počkat (nejvýš 10 s), až A stojí na zámku B — nebo už skončilo.
+    for i in 1..200 loop
+      if v_pid_b = any(pg_blocking_pids(v_pid_a)) then
+        v_ceka := true;
+        exit;
+      end if;
+      exit when test114s.dblink_is_busy('a114') = 0;
+      perform pg_sleep(0.05);
+    end loop;
+    perform test114s.dblink_exec('b114', 'commit');
+    select x into v_zapis from test114s.dblink_get_result('a114') as t(x text);
+    perform x from test114s.dblink_get_result('a114') as t(x text);
+  exception when others then
+    perform test114s.dblink_disconnect('a114');
+    perform test114s.dblink_disconnect('b114');
+    raise;
+  end;
+  perform test114s.dblink_disconnect('a114');
+  perform test114s.dblink_disconnect('b114');
+  return jsonb_build_object('ceka', v_ceka, 'odpojeni', v_odpoj, 'zapis', v_zapis);
+end $$;
+
+-- Souběh 2: A zapíše skutečnou funkcí a drží zámek, B odpojuje.
+create or replace function pg_temp.soubeh114_zapis_prvni(p_pripojeni uuid, p_ucet uuid, p_hash text, p_radky text)
+returns jsonb language plpgsql as $$
+declare
+  v_spojeni text := format('dbname=%s user=%s port=%s', current_database(), current_user,
+                           (select setting from pg_settings where name = 'port'));
+  v_pid_a   integer;
+  v_pid_b   integer;
+  v_ceka    boolean := false;
+  v_odpoj   text;
+  v_zapis   text;
+begin
+  perform test114s.dblink_connect('a114', v_spojeni);
+  perform test114s.dblink_connect('b114', v_spojeni);
+  begin
+    select x into v_pid_a from test114s.dblink('a114', 'select pg_backend_pid()') as t(x integer);
+    select x into v_pid_b from test114s.dblink('b114', 'select pg_backend_pid()') as t(x integer);
+    perform test114s.dblink_exec('a114', 'set lock_timeout = ''20s''');
+    perform test114s.dblink_exec('b114', 'set lock_timeout = ''20s''');
+    -- A: zapíše jako služba a zatím nepotvrdí.
+    perform test114s.dblink_exec('a114', 'set role service_role');
+    perform test114s.dblink_exec('a114', 'begin');
+    select x into v_zapis from test114s.dblink('a114', format(
+      'select test114s.zkus(%L, %L, %L, %L, %L::jsonb)', 'public.importovat_vypis_banky', p_pripojeni, p_ucet, p_hash, p_radky)) as t(x text);
+    -- B: odpojuje, asynchronně.
+    perform test114s.dblink_send_query('b114', format(
+      'update public.integrace_pripojeni set stav = ''odpojeno'', odpojeno_kdy = now() where id = %L', p_pripojeni));
+    for i in 1..200 loop
+      if v_pid_a = any(pg_blocking_pids(v_pid_b)) then
+        v_ceka := true;
+        exit;
+      end if;
+      exit when test114s.dblink_is_busy('b114') = 0;
+      perform pg_sleep(0.05);
+    end loop;
+    perform test114s.dblink_exec('a114', 'commit');
+    select x into v_odpoj from test114s.dblink_get_result('b114') as t(x text);
+    perform x from test114s.dblink_get_result('b114') as t(x text);
+  exception when others then
+    perform test114s.dblink_disconnect('a114');
+    perform test114s.dblink_disconnect('b114');
+    raise;
+  end;
+  perform test114s.dblink_disconnect('a114');
+  perform test114s.dblink_disconnect('b114');
+  return jsonb_build_object('ceka', v_ceka, 'odpojeni', v_odpoj, 'zapis', v_zapis);
+end $$;
+
+select set_config('test.s114', json_build_object(
+  'c1', :'c_s1', 'u1', :'u_s1', 'c2', :'c_s2', 'u2', :'u_s2',
+  'c3', :'c_s3', 'u3', :'u_s3', 'c4', :'c_s4', 'u4', :'u_s4', 'radky', :'radky_s')::text, false);
+
+set statement_timeout = '120s';
+
+do $$
+declare
+  s  jsonb := current_setting('test.s114')::jsonb;
+  r  jsonb;
+  r2 jsonb;
+begin
+  if pg_temp.je_pglite() then
+    return;
+  end if;
+  r := pg_temp.soubeh114_odpojeni_prvni('public.importovat_vypis_banky', (s->>'c1')::uuid, (s->>'u1')::uuid, 'k114-s1-hash', s->>'radky');
+  perform pg_temp.check(format('souběh dvou spojení: zápis z banky během neuloženého odpojení počká na zámek a po odpojení odmítne (23514), nic nezapíše — naměřeno: %s', r),
+    (r->>'ceka')::boolean
+    and r->>'odpojeni' = 'UPDATE 1'
+    and r->>'zapis' like '23514:Připojení banky je odpojené nebo neexistuje%'
+    and not exists (select 1 from public.transakce where ucet_id = (s->>'u1')::uuid)
+    and not exists (select 1 from public.import_davky where soubor_hash = 'k114-s1-hash')
+    and (select stav from public.integrace_pripojeni where id = (s->>'c1')::uuid) = 'odpojeno');
+
+  r2 := pg_temp.soubeh114_zapis_prvni((s->>'c4')::uuid, (s->>'u4')::uuid, 'k114-s4-hash', s->>'radky');
+  perform pg_temp.check(format('souběh dvou spojení: odpojení během neuloženého zápisu z banky počká, až zápis skončí; pohyby zůstanou, připojení je pak odpojené — naměřeno: %s', r2),
+    (r2->>'ceka')::boolean
+    and r2->>'zapis' = 'zapsáno:1'
+    and r2->>'odpojeni' = 'UPDATE 1'
+    and (select count(*) from public.transakce where ucet_id = (s->>'u4')::uuid) = 1
+    and (select stav from public.integrace_pripojeni where id = (s->>'c4')::uuid) = 'odpojeno');
+end $$;
+
+do $$
+declare
+  s  jsonb := current_setting('test.s114')::jsonb;
+  ra jsonb;
+  rb jsonb;
+begin
+  if pg_temp.je_pglite() then
+    return;
+  end if;
+  ra := pg_temp.soubeh114_odpojeni_prvni('test114s.cte_pak_zamkne', (s->>'c2')::uuid, (s->>'u2')::uuid, 'k114-s2-hash', s->>'radky');
+  rb := pg_temp.soubeh114_odpojeni_prvni('test114s.nowait_bez_zamku', (s->>'c3')::uuid, (s->>'u3')::uuid, 'k114-s3-hash', s->>'radky');
+  perform pg_temp.check(format('kontrola souběhu zápisu z banky umí spadnout: kopie, která čte stav bez zámku a zamkne až před zápisem, na zámku počká a stejně zapíše; kopie s nowait nepočká a zapíše — naměřeno: %s / %s', ra, rb),
+    (ra->>'ceka')::boolean and ra->>'zapis' = 'zapsáno:1' and ra->>'odpojeni' = 'UPDATE 1'
+    and (select count(*) from public.transakce where ucet_id = (s->>'u2')::uuid) = 1
+    and not (rb->>'ceka')::boolean and rb->>'zapis' = 'zapsáno:1' and rb->>'odpojeni' = 'UPDATE 1'
+    and (select count(*) from public.transakce where ucet_id = (s->>'u3')::uuid) = 1);
+end $$;
+
+reset statement_timeout;
+
+do $$
+begin
+  if not pg_temp.je_pglite() then
+    drop extension dblink;
+  end if;
+end $$;
+drop function test114s.cte_pak_zamkne(uuid, uuid, text, text, jsonb);
+drop function test114s.nowait_bez_zamku(uuid, uuid, text, text, jsonb);
+drop function test114s.zkus(text, uuid, uuid, text, jsonb);
+drop schema test114s;
+select set_config('test.s114', '', false);
+
 \echo ''
 \echo '== KROK 114 HOTOV ========================================'

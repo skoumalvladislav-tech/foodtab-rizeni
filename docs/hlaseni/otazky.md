@@ -5553,6 +5553,30 @@ zkouška návrhu s IČO).
 - **Když to má být jinak:** stav 215 řádků jde převést na „Duplicitní…" jedním zápisem služby se souhlasem
   majitele, nebo převodem starých předpon (otázka 222). Kód může zůstat, jak je, protože obě podoby umí.
 
+## 325. Nečitelná předpona duplicity a potvrzená platba: „Ke schválení", nebo stav podle plateb?
+
+**Vzniklo:** 31. 12. 2026 (Finance Fáze 0, krok 7, doplnění kontrol po schváleném rozbití). Číslo je mimo
+pořadí, protože otázky Fáze 0 stojí pohromadě před otázkou 290.
+
+- **Teď:** „Není duplicita" u faktury, jejíž předponu nejde přečíst (třeba jen „Duplicitní" bez závorky), vrátí
+  stav „Ke schválení". To platí i tehdy, když faktura už má potvrzené párování s platbou nebo ruční úhradu.
+  Přepočet podle plateb pak neschválený stav nepřepne, takže faktura zůstane „Ke schválení" i se zaplacenou
+  částí. V kódu je to `ROZHODNOUT (otázka 325)` u kontroly v `krok117` „nečitelná předpona („Duplicitní") i se
+  spárovanou platbou…".
+- **Proč se to ukázalo až teď:** u neznámého textu v závorce (třeba „Schváleno") se od kontroly oprav 14. 12.
+  potvrzená platba bere jako schválení, stejně jako u otázky 221. Faktura s platbou pak dostane stav podle
+  plateb. U nečitelné předpony tohle pravidlo neplatí. Schválné rozbití (větev pro nečitelnou předponu pryč)
+  ukázalo, že se ty dvě cesty liší jen u faktury s platbou, a takovou fakturu žádná kontrola neměla. Teď ji
+  má a hlídá dnešní chování.
+- **Volím:** nechat „Ke schválení". U nečitelné předpony nevíme, jaký stav pod ní byl, ani jestli byla
+  faktura schválená. Vrátit ji ke schválení je opatrnější. Platba zůstane spárovaná a po schválení se stav
+  přepočte podle ní.
+- **Když to má být jinak:** v `app.rozhodnout_duplicitu_faktury` (migrace
+  `20261210160000_duplicity_rozhodnuti.sql`, větev „Není duplicita") dát u nečitelné předpony stejné pravidlo
+  jako u neznámého textu: s platbou „Ke kontrole úhrady" a pak přepočet podle plateb. Otočí se kontrola
+  `krok117` „nečitelná předpona („Duplicitní") i se spárovanou platbou…". Migrace ještě nikde neběží, takže to
+  nepotřebuje novou migraci.
+
 ## 290. Zálohy v nákladech: počítat „to větší z vyděláno a zálohy“?
 
 > **ROZHODNUTÍ ŠÉFÍKA (29. 11.): „pravidlo 290 platí."** Náklad na

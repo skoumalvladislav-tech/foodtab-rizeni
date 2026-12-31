@@ -768,6 +768,8 @@ select pg_temp.faktura(:'firma', 'K117 Předpona', null, 'P-4', 40000, null, 'Ke
 select pg_temp.faktura(:'firma', 'K117 Předpona', null, 'P-5', 30000, null,
   'Duplicitní - zkontrolovat (Nutná ruční kontrola (chybí VS))') as p5 \gset
 select pg_temp.faktura(:'firma', 'K117 Předpona', null, 'P-6', 30000, null, 'Duplicitní') as p6 \gset
+-- P18: jako P6 (nečitelná předpona), ale předtím zčásti zaplacená.
+select pg_temp.faktura(:'firma', 'K117 Předpona', null, 'P-18', 30000, null, 'Ke kontrole úhrady', p_vs => '117018') as p18 \gset
 select pg_temp.faktura(:'firma', 'K117 Předpona', null, 'P-7', 30000, null,
   'Duplicitní - zkontrolovat (Ke schválení)') as p7 \gset
 select pg_temp.faktura(:'firma', 'K117 Předpona', null, 'P-8', 30000, null,
@@ -782,15 +784,21 @@ reset role;
 -- P4: zčásti zaplacená párováním, pak (jako před krokem 7) duplicita
 -- s předponou — vlastník databáze.
 select pg_temp.pohyb(:'firma', :'ucet', 10000, '117004') as t_p4 \gset
+select pg_temp.pohyb(:'firma', :'ucet', 10000, '117018') as t_p18 \gset
 select pg_temp.pohyb(:'firma', :'ucet', 30000, '117001') as t_p1 \gset
 select pg_temp.pohyb(:'firma', :'ucet', 25000, '117011') as t_j1 \gset
 select pg_temp.pohyb(:'firma', :'ucet', 25000, '117011') as t_j1z \gset
 set role authenticated;
 select set_config('test.user_id', :'maj', false);
 select pg_temp.sparuj(:'firma', :'t_p4', :'p4', 10000) as v \gset
+select pg_temp.sparuj(:'firma', :'t_p18', :'p18', 10000) as v18 \gset
 reset role;
 select set_config('test.user_id', '', false);
 update public.faktury set stav = 'Duplicitní - zkontrolovat (Částečně uhrazeno)', duplicita = true where id = :'p4';
+update public.faktury set stav = 'Duplicitní', duplicita = true where id = :'p18';
+select pg_temp.check('příprava: P18 zčásti zaplacená a pak s nečitelnou předponou „Duplicitní" — naměřeno: ' || :'v18' || ' / ' || pg_temp.stav(:'p18'),
+  :'v18' = 'Částečně uhrazeno' and pg_temp.stav(:'p18') = 'Duplicitní'
+  and (select count(*) from public.platby_faktury where faktura = :'p18' and stav = 'potvrzeno') = 1);
 -- Neschválený automatický návrh u kopie J-1 (vznikl, dokud nebyla označená)
 -- a odmítnutý automatický návrh z jiného pohybu (člověk tuhle dvojici nechce).
 insert into public.platby_faktury (tenant_id, transakce_id, faktura, castka_haleru, stav, zpusob)
@@ -861,6 +869,7 @@ select pg_temp.rozhodni(:'firma', :'p1', 'neni', 'Jiná zakázka, ověřeno u do
 select pg_temp.rozhodni(:'firma', :'p3', 'neni', 'Jiná zakázka, ověřeno u dodavatele') as r_p3 \gset
 select pg_temp.rozhodni(:'firma', :'p5', 'neni', 'Jiná zakázka, ověřeno u dodavatele') as r_p5 \gset
 select pg_temp.rozhodni(:'firma', :'p6', 'neni', 'Jiná zakázka, ověřeno u dodavatele') as r_p6 \gset
+select pg_temp.rozhodni(:'firma', :'p18', 'neni', 'Jiná zakázka, ověřeno u dodavatele') as r_p18 \gset
 select pg_temp.rozhodni(:'firma', :'p7', 'neni', 'Jiná zakázka, ověřeno u dodavatele') as r_p7 \gset
 select pg_temp.rozhodni(:'firma', :'p8', 'neni', 'Jiná zakázka, ověřeno u dodavatele') as r_p8 \gset
 select pg_temp.rozhodni(:'firma', :'p13', 'neni', 'Jiná zakázka, ověřeno u dodavatele') as r_p13 \gset
@@ -929,6 +938,11 @@ select pg_temp.check('předpona nad ruční kontrolou, „Ke schválení", „Ne
   :'r_p5' = 'ok:Nutná ruční kontrola (chybí VS)' and :'r_p7' = 'ok:Ke schválení' and :'r_p8' = 'ok:Neuhrazeno');
 select pg_temp.check('nečitelná předpona („Duplicitní"): „Ke schválení" — naměřeno: ' || :'r_p6',
   :'r_p6' = 'ok:Ke schválení' and pg_temp.stav(:'p6') = 'Ke schválení');
+-- ROZHODNOUT (otázka 325): u nečitelné předpony se potvrzená platba za
+-- schválení nebere (jinak než u otázky 221 a u neznámého vnitřního textu).
+select pg_temp.check('nečitelná předpona („Duplicitní") i se spárovanou platbou: „Ke schválení", platba stav nepřepne (otázka 325) — naměřeno: ' || :'r_p18' || ' / ' || pg_temp.stav(:'p18'),
+  :'r_p18' = 'ok:Ke schválení' and pg_temp.stav(:'p18') = 'Ke schválení'
+  and (select count(*) from public.platby_faktury where faktura = :'p18' and stav = 'potvrzeno') = 1);
 select pg_temp.check('po „není" je P1 zpátky v nákladech (app.naklady_oddil) a v jedné definici není duplicita',
   (select app.naklady_oddil(archivovano, duplicita, stav, ke_kontrole, duzp) is not null
           and app.faktura_duplicita(duplicita_rozhodnuti, duplicita, stav) is null
@@ -1039,9 +1053,9 @@ select pg_temp.check('… ani originál evidovaných duplicit (42501), ani spár
   :'m_original'::boolean and :'m_sparovana'::boolean);
 select pg_temp.check('běžnou fakturu bez duplicit a plateb smazat jde dál (otázka 224) — smazáno: ' || :'m_bezna',
   :'m_bezna' = '1');
-select pg_temp.check('nic jiného nezmizelo: počet faktur firmy A = před rozhodnutími + 11 nových − 1 smazaná — naměřeno: '
+select pg_temp.check('nic jiného nezmizelo: počet faktur firmy A = před rozhodnutími + 12 nových − 1 smazaná — naměřeno: '
     || (select count(*) from public.faktury where tenant_id = :'firma') || ' / ' || :'pocet_a_pred',
-  (select count(*) from public.faktury where tenant_id = :'firma') = :'pocet_a_pred'::integer + 11 - 1
+  (select count(*) from public.faktury where tenant_id = :'firma') = :'pocet_a_pred'::integer + 12 - 1
   and exists (select 1 from public.faktury where id = :'u2') and exists (select 1 from public.faktury where id = :'j1b'));
 
 set role authenticated;
