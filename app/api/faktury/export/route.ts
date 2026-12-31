@@ -5,8 +5,8 @@ import { getCurrentTenantId, zkusPristup } from '@/lib/firma'
 import { odkazNaPrihlaseni } from '@/lib/prihlaseni-adresa'
 import { fakturyFirmy, pristupKFakturam } from '@/lib/faktury-pristup'
 import { naFaktury, odkazNaPrilohu, SLOUPCE_FAKTURY, type RadekFaktury } from '@/lib/faktury-sloupce'
-import { potrebujeKontrolu, type Faktura } from '@/lib/faktury-types'
-import { pouzitFiltry, type FakturyFiltry } from '@/lib/faktury-filtry'
+import { potrebujeKontrolu, stavDuplicity, type Faktura } from '@/lib/faktury-types'
+import { dodavatelIdZAdresy, pouzitFiltry, type FakturyFiltry } from '@/lib/faktury-filtry'
 import { csvBunka } from '@/lib/csv-bunka'
 
 export const dynamic = 'force-dynamic'
@@ -45,7 +45,8 @@ const SLOUPCE: { hlavicka: string; z: (f: Faktura, zaklad: string) => string | n
   { hlavicka: 'Číslo účtu dodavatele', z: (f) => f.supplier_account },
   { hlavicka: 'Stav úhrady', z: (f) => f.status },
   { hlavicka: 'Nutná ruční kontrola', z: (f) => (potrebujeKontrolu(f) ? 'ano' : 'ne') },
-  { hlavicka: 'Možná duplicita', z: (f) => (f.is_duplicate ? 'ano' : 'ne') },
+  // Příznak i stará předpona „Duplicitní…“ (jedna definice, krok 7).
+  { hlavicka: 'Možná duplicita', z: (f) => (stavDuplicity(f) !== null ? 'ano' : 'ne') },
   { hlavicka: 'Datum přijetí', z: (f) => f.received_at },
   { hlavicka: 'E-mail odesílatel', z: (f) => f.email_sender },
   { hlavicka: 'Předmět e-mailu', z: (f) => f.email_subject },
@@ -70,6 +71,7 @@ export async function GET(request: Request) {
     kontrola: searchParams.get('kontrola') === '1',
     mesic: searchParams.get('mesic') ?? undefined,
     dodavatel: searchParams.get('dodavatel') ?? undefined,
+    dodavatelId: dodavatelIdZAdresy(searchParams.get('dodavatel_id')),
     hledat: (searchParams.get('hledat') ?? '').trim(),
     duplicity: searchParams.get('duplicity') === '1',
   }

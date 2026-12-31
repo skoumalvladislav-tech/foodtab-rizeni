@@ -46,6 +46,7 @@
 import { createDecipheriv, randomBytes, randomUUID } from 'node:crypto'
 
 import type { RadekImportu } from './finance-csv-import.ts'
+import { normalizovatUcet } from './banka/ucet.ts'
 import type { BodZustatku } from './bank-provider-contract.ts'
 
 export type ProstrediKb = 'sandbox' | 'produkce'
@@ -424,7 +425,9 @@ export function prevestTransakci(t: Record<string, unknown>, menaUctu: string): 
     smer,
     castkaHaleru,
     mena: (text(amount.currency) || menaUctu || 'CZK').toUpperCase(),
-    protistrana: jmeno || ucetProtistrany,
+    // Jméno a číslo účtu zvlášť — číslo dřív zastupovalo chybějící jméno.
+    protistrana: jmeno,
+    protiucet: normalizovatUcet(ucetProtistrany),
     vs: text(reference.variable),
     poznamka: poznamka.slice(0, 500),
     externiId,
@@ -559,6 +562,8 @@ export type ExterniUcetKb = {
   nazev_uctu?: string
   ucty?: { account_id: string; iban: string; mena: string; nazev: string }[]
   souhlas_do?: string
+  /** Kdo souhlas v bance dal (id uživatele) — zapisuje jen server při návratu z banky (lib/banka/strana-pripojeni.ts). */
+  souhlas_dal?: string
   historie_od?: string
   /** Náhodné id rozjetého pokusu o připojení — kontroluje se proti `state` z návratu z KB. */
   pokus?: string

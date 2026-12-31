@@ -10,11 +10,23 @@ import { barvaDodavatele } from '@/lib/faktury-color'
 import { formatCastku, formatDatum } from '@/lib/faktury-format'
 import {
   dniPoSplatnosti,
-  jeNezaplacena,
+  jeVeFronteKeSchvaleni,
+  rozpadOtevrenych,
   STAV_KE_SCHVALENI,
+  stavDuplicity,
   type Faktura,
   potrebujeKontrolu,
 } from '@/lib/faktury-types'
+import { castkyOtevrenychTextem, vetaNavic } from '@/lib/faktury-duplicity'
+import { doplnitRozhodnutiOznacenym } from '@/lib/faktury-duplicity-db'
+import {
+  castkyTextem,
+  odkazNaFakturyDodavatele,
+  seskupitPodleDodavatele,
+  type DodavatelRegistru,
+  type FakturaKarty,
+} from '@/lib/dodavatel-registr'
+import { dodavateleRegistru, doplnitOdkazy, odkazyDoRegistru } from '@/lib/dodavatel-registr-db'
 import Sdeleni from '@/app/sdeleni'
 import Nadpis from '../../nadpis'
 import StavZnacka from './stav-znacka'
@@ -24,10 +36,15 @@ export const dynamic = 'force-dynamic'
 /**
  * Faktury — přehled (dashboard).
  *
- * Přeneseno z faktury-app (src/app/page.tsx), beze změny logiky KPI —
- * jen zdroj dat (`pristupKFakturam()` místo přímého klienta) a rám
- * (Foodtabova `Nadpis`/`Sdeleni` a vnořená navigace v layout.tsx místo
- * vlastního `Shell.tsx`).
+ * Přeneseno z faktury-app (src/app/page.tsx) — zdroj dat
+ * (`pristupKFakturam()` místo přímého klienta) a rám (Foodtabova
+ * `Nadpis`/`Sdeleni` a vnořená navigace v layout.tsx místo vlastního
+ * `Shell.tsx`).
+ *
+ * Od kroku 7 (Finance Fáze 0): „Otevřeno k úhradě", „Po splatnosti"
+ * a fronta Ke schválení podle jedné definice (lib/faktury-types.ts) —
+ * duplicita „je" nikde, možné duplicity a upomínky jako věta „navíc …";
+ * součty po měnách (dřív se sčítalo dohromady v měně první faktury).
  */
 
 const karta = {
@@ -37,9 +54,9 @@ const karta = {
   padding: '16px',
 } as const
 
-async function nactiFaktury(tenantId: string): Promise<Faktura[]> {
+async function nactiFaktury(tenantId: string): Promise<{ faktury: (Faktura & FakturaKarty)[]; registr: Map<string, DodavatelRegistru> }> {
   const pristupFaktury = await pristupKFakturam(tenantId)
-  if (pristupFaktury.stav !== 'ok') return []
+  if (pristupFaktury.stav !== 'ok') return { faktury: [], registr: new Map() }
   // Supabase/PostgREST má strop 1000 řádků na odpověď (db.max_rows) — stránkuje
   // se přes .range() přes stejný filtrovaný/seřazený dotaz, dokud stránka
   // nepřijde kratší, a spojí se do jednoho pole. Stejný postup jako
@@ -62,7 +79,14 @@ async function nactiFaktury(tenantId: string): Promise<Faktura[]> {
     if (data.length < velikostStranky) break
     od += velikostStranky
   }
-  return vse
+  // Dodavatel z registru (krok 6) se čte zvlášť — když migrace ještě není
+  // nebo dotaz spadne, žebříček je podle textu názvu jako dřív.
+  const [odkazy, registr, sRozhodnutim] = await Promise.all([
+    odkazyDoRegistru(pristupFaktury),
+    dodavateleRegistru(pristupFaktury),
+    doplnitRozhodnutiOznacenym(pristupFaktury, vse),
+  ])
+  return { faktury: doplnitOdkazy(sRozhodnutim, odkazy), registr }
 }
 
 function mesicKlic(datum: string): string {
@@ -91,48 +115,46 @@ export default async function FakturyPrehled({ params }: { params: Promise<{ roz
     )
   }
 
-  const faktury = await nactiFaktury(tenantId)
-  const mena = faktury[0]?.currency ?? 'CZK'
+  const { faktury, registr } = await nactiFaktury(tenantId)
 
-  const cekaNaSchvaleni = faktury.filter((f) => f.status === STAV_KE_SCHVALENI)
+  // Fronta Ke schválení bez (možných) duplicit — ty čekají v Možných duplicitách.
+  const cekaNaSchvaleni = faktury.filter(jeVeFronteKeSchvaleni)
+  const moznychDuplicit = faktury.filter((f) => stavDuplicity(f) === 'mozna').length
   // Dokumenty čekající na schválení se nepočítají do žádného přehledu ani
   // seznamu, dokud je člověk ručně nepotvrdí jako fakturu.
   const viditelne = faktury.filter((f) => f.status !== STAV_KE_SCHVALENI)
 
-  const nezaplacene = faktury.filter(jeNezaplacena)
-  const poSplatnosti = nezaplacene.filter((f) => dniPoSplatnosti(f.due_date) > 0)
+  const otevrene = rozpadOtevrenych(faktury)
+  const poSplatnostiRozpad = rozpadOtevrenych(faktury.filter((f) => dniPoSplatnosti(f.due_date) > 0))
+  const nezaplacene = otevrene.otevreno.faktury
+  const poSplatnosti = poSplatnostiRozpad.otevreno.faktury
+  const navicOtevreno = vetaNavic(otevrene, formatCastku)
+  const navicPoSplatnosti = vetaNavic(poSplatnostiRozpad, formatCastku)
   const kKontrole = faktury.filter(potrebujeKontrolu)
-
-  const celkemNezaplaceno = nezaplacene.reduce((s, f) => s + Number(f.amount || 0), 0)
-  const celkemPoSplatnosti = poSplatnosti.reduce((s, f) => s + Number(f.amount || 0), 0)
 
   const tentoMesic = mesicKlic(new Date().toISOString())
   const prijateTentoMesic = viditelne.filter((f) => mesicKlic(f.received_at) === tentoMesic)
 
+  // Dodavatel = dodavatel z registru, když ho faktura má, jinak text názvu;
+  // počítají se jen faktury, které se počítají i do karet dodavatelů (bez
+  // duplicit, upomínek, „Ke schválení" a „Odmítnuto") — lib/dodavatel-registr.ts.
   const pred90Dny = new Date()
   pred90Dny.setDate(pred90Dny.getDate() - 90)
-  const aktivniDodavatele = new Set(
-    viditelne
-      .filter((f) => new Date(f.received_at) >= pred90Dny)
-      .map((f) => f.supplier)
-      .filter(Boolean),
-  )
+  const aktivniDodavatele = seskupitPodleDodavatele(
+    faktury.filter((f) => new Date(f.received_at) >= pred90Dny),
+    registr,
+  ).filter((k) => k.pocet > 0)
 
   const posledni = viditelne.slice(0, 6)
 
   const pred30Dny = new Date()
   pred30Dny.setDate(pred30Dny.getDate() - 30)
-  const podleDodavatele30d = new Map<string, { celkem: number; pocet: number }>()
-  for (const f of viditelne) {
-    if (!f.supplier) continue
-    if (new Date(f.received_at) < pred30Dny) continue
-    const aktualni = podleDodavatele30d.get(f.supplier) ?? { celkem: 0, pocet: 0 }
-    aktualni.celkem += Number(f.amount || 0)
-    aktualni.pocet += 1
-    podleDodavatele30d.set(f.supplier, aktualni)
-  }
-  const nejvyssiOdber = Array.from(podleDodavatele30d.entries())
-    .sort((a, b) => b[1].celkem - a[1].celkem)
+  // Součty po měnách (nikdy dohromady), řazení podle CZK.
+  const nejvyssiOdber = seskupitPodleDodavatele(
+    faktury.filter((f) => new Date(f.received_at) >= pred30Dny),
+    registr,
+  )
+    .filter((k) => k.pocet > 0)
     .slice(0, 6)
 
   return (
@@ -164,6 +186,19 @@ export default async function FakturyPrehled({ params }: { params: Promise<{ roz
           </div>
         ) : null}
 
+        {moznychDuplicit > 0 ? (
+          <div style={{ ...karta, borderColor: 'var(--mosaz)' }}>
+            <strong style={{ fontSize: '15px' }}>
+              {moznychDuplicit === 1 ? '1 možná duplicita čeká' : `${moznychDuplicit} možných duplicit čeká`} na rozhodnutí
+            </strong>
+            <p style={{ margin: '4px 0 0', fontSize: '13px', color: 'var(--muted)' }}>
+              Stejný soubor, nebo stejný dodavatel, číslo, částka a datum. Do „Otevřeno k úhradě“ se nepočítají,
+              dokud nerozhodnete — nic se nemaže.{' '}
+              <Link href={`/${rozsah}/finance/faktury/duplicity`}>Rozhodnout →</Link>
+            </p>
+          </div>
+        ) : null}
+
         {kKontrole.length > 0 ? (
           <div style={{ ...karta, borderColor: 'var(--mosaz)' }}>
             <strong style={{ fontSize: '15px' }}>
@@ -180,15 +215,17 @@ export default async function FakturyPrehled({ params }: { params: Promise<{ roz
         <div style={{ display: 'grid', gap: '12px', gridTemplateColumns: 'repeat(auto-fit, minmax(min(170px, 100%), 1fr))' }}>
           <div style={karta}>
             <span style={{ fontSize: '13px', color: 'var(--muted)' }}>Otevřeno k úhradě</span>
-            <div style={{ fontSize: '22px', marginTop: '4px' }}>{formatCastku(celkemNezaplaceno, mena)}</div>
+            <div style={{ fontSize: '22px', marginTop: '4px' }}>{castkyOtevrenychTextem(otevrene.otevreno.castky, formatCastku)}</div>
             <span style={{ fontSize: '12px', color: 'var(--muted)' }}>{nezaplacene.length} faktur</span>
+            {navicOtevreno ? <span style={{ display: 'block', fontSize: '12px', color: 'var(--muted)' }}>{navicOtevreno}</span> : null}
           </div>
           <div style={{ ...karta, borderColor: poSplatnosti.length > 0 ? 'var(--mosaz)' : undefined }}>
             <span style={{ fontSize: '13px', color: 'var(--muted)' }}>Po splatnosti</span>
             <div style={{ fontSize: '22px', marginTop: '4px', color: poSplatnosti.length > 0 ? 'var(--mosaz)' : undefined }}>
-              {formatCastku(celkemPoSplatnosti, mena)}
+              {castkyOtevrenychTextem(poSplatnostiRozpad.otevreno.castky, formatCastku)}
             </div>
             <span style={{ fontSize: '12px', color: 'var(--muted)' }}>{poSplatnosti.length} faktur</span>
+            {navicPoSplatnosti ? <span style={{ display: 'block', fontSize: '12px', color: 'var(--muted)' }}>{navicPoSplatnosti}</span> : null}
           </div>
           <div style={karta}>
             <span style={{ fontSize: '13px', color: 'var(--muted)' }}>Přijato tento měsíc</span>
@@ -197,7 +234,7 @@ export default async function FakturyPrehled({ params }: { params: Promise<{ roz
           </div>
           <div style={karta}>
             <span style={{ fontSize: '13px', color: 'var(--muted)' }}>Aktivních dodavatelů</span>
-            <div style={{ fontSize: '22px', marginTop: '4px' }}>{aktivniDodavatele.size}</div>
+            <div style={{ fontSize: '22px', marginTop: '4px' }}>{aktivniDodavatele.length}</div>
             <span style={{ fontSize: '12px', color: 'var(--muted)' }}>za posledních 90 dní</span>
           </div>
         </div>
@@ -246,19 +283,19 @@ export default async function FakturyPrehled({ params }: { params: Promise<{ roz
               </p>
             ) : (
               <ul style={{ margin: 0, padding: 0, listStyle: 'none', display: 'grid', gap: '8px' }}>
-                {nejvyssiOdber.map(([dodavatel, stat]) => (
-                  <li key={dodavatel}>
+                {nejvyssiOdber.map((d) => (
+                  <li key={d.klic}>
                     <Link
-                      href={`/${rozsah}/finance/faktury/seznam?dodavatel=${encodeURIComponent(dodavatel)}`}
+                      href={odkazNaFakturyDodavatele(rozsah, d)}
                       style={{ display: 'flex', alignItems: 'center', gap: '8px', textDecoration: 'none', color: 'inherit' }}
                     >
-                      <span style={{ width: '8px', height: '8px', borderRadius: 'var(--radius-full)', background: barvaDodavatele(dodavatel), flex: 'none' }} />
-                      <strong style={{ flex: 1, fontSize: '14px' }}>{dodavatel}</strong>
+                      <span style={{ width: '8px', height: '8px', borderRadius: 'var(--radius-full)', background: barvaDodavatele(d.jmeno), flex: 'none' }} />
+                      <strong style={{ flex: 1, minWidth: 0, fontSize: '14px', overflowWrap: 'anywhere' }}>{d.jmeno}</strong>
                       <span style={{ textAlign: 'right' }}>
                         <span style={{ display: 'block', fontFamily: 'ui-monospace, monospace' }}>
-                          {formatCastku(stat.celkem, mena)}
+                          {castkyTextem(d.castky, formatCastku)}
                         </span>
-                        <small style={{ color: 'var(--muted)' }}>{stat.pocet} {stat.pocet === 1 ? 'faktura' : 'faktur'}</small>
+                        <small style={{ color: 'var(--muted)' }}>{d.pocet} {d.pocet === 1 ? 'faktura' : d.pocet >= 2 && d.pocet <= 4 ? 'faktury' : 'faktur'}</small>
                       </span>
                     </Link>
                   </li>

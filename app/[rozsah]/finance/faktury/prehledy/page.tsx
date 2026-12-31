@@ -8,7 +8,18 @@ import { fakturyFirmy, pristupKFakturam } from '@/lib/faktury-pristup'
 import { naFaktury, SLOUPCE_FAKTURY, type RadekFaktury } from '@/lib/faktury-sloupce'
 import { barvaDodavatele } from '@/lib/faktury-color'
 import { formatCastku } from '@/lib/faktury-format'
-import { STAV_KE_SCHVALENI, STAV_ODMITNUTO, type Faktura } from '@/lib/faktury-types'
+import { STAV_KE_SCHVALENI, STAV_ODMITNUTO, stavDuplicity, type Faktura } from '@/lib/faktury-types'
+import { doplnitRozhodnutiOznacenymSeStavem } from '@/lib/faktury-duplicity-db'
+import { doNakladuPrehledu } from '@/lib/faktury-duplicity'
+import {
+  castkyTextem,
+  odkazNaFakturyDodavatele,
+  popisObdobi,
+  seskupitPodleDodavatele,
+  type DodavatelRegistru,
+  type FakturaKarty,
+} from '@/lib/dodavatel-registr'
+import { dodavateleRegistru, doplnitOdkazy, odkazyDoRegistru } from '@/lib/dodavatel-registr-db'
 import Sdeleni from '@/app/sdeleni'
 import Nadpis from '../../../nadpis'
 import PoslatUcetnimu from '../poslat-ucetnimu'
@@ -30,9 +41,13 @@ const karta = {
   padding: '16px',
 } as const
 
-async function nactiFaktury(tenantId: string): Promise<Faktura[]> {
+async function nactiFaktury(tenantId: string): Promise<{
+  faktury: (Faktura & FakturaKarty)[]
+  registr: Map<string, DodavatelRegistru>
+  rozhodnutiNactena: boolean
+}> {
   const pristupFaktury = await pristupKFakturam(tenantId)
-  if (pristupFaktury.stav !== 'ok') return []
+  if (pristupFaktury.stav !== 'ok') return { faktury: [], registr: new Map(), rozhodnutiNactena: true }
   const velikostStranky = 1000
   const vse: Faktura[] = []
   let od = 0
@@ -46,7 +61,16 @@ async function nactiFaktury(tenantId: string): Promise<Faktura[]> {
     if (data.length < velikostStranky) break
     od += velikostStranky
   }
-  return vse
+  // Dodavatel z registru (krok 6) se čte zvlášť — když migrace ještě není
+  // nebo dotaz spadne, žebříček je podle textu názvu jako dřív.
+  // Rozhodnutí o duplicitách (krok 7) taky zvlášť — bez nich nejde potvrzenou
+  // duplicitu odlišit od možné (doNakladuPrehledu v lib/faktury-duplicity.ts).
+  const [odkazy, registr, sRozhodnutim] = await Promise.all([
+    odkazyDoRegistru(pristupFaktury),
+    dodavateleRegistru(pristupFaktury),
+    doplnitRozhodnutiOznacenymSeStavem(pristupFaktury, vse),
+  ])
+  return { faktury: doplnitOdkazy(sRozhodnutim.faktury, odkazy), registr, rozhodnutiNactena: sRozhodnutim.rozhodnutiNactena }
 }
 
 function mesicZDuzp(duzp: string | null): string | null {
@@ -86,11 +110,14 @@ export default async function FakturyPrehledy({ params }: { params: Promise<{ ro
     return <Sdeleni nadpis="Na tohle nemáte oprávnění">Faktury vidí ten, kdo má právo „Vidět přijaté faktury“.</Sdeleni>
   }
 
-  const vsechny = await nactiFaktury(tenantId)
+  const { faktury: vsechny, registr, rozhodnutiNactena } = await nactiFaktury(tenantId)
   const cekaNaSchvaleni = vsechny.filter((f) => f.status === STAV_KE_SCHVALENI)
   // Dokumenty čekající na schválení a odmítnuté (AI vyhodnotila, že nejde
-  // o fakturu) se do přehledu nákladů nepočítají.
-  const faktury = vsechny.filter((f) => f.status !== STAV_KE_SCHVALENI && f.status !== STAV_ODMITNUTO)
+  // o fakturu) se do přehledu nákladů nepočítají; potvrzená duplicita
+  // („Je duplicita", krok 7) taky ne — jedna definice v lib/faktury-types.ts.
+  // Bez načteného rozhodnutí se nepočítá žádná označená (a řekne se to).
+  const faktury = vsechny.filter((f) => f.status !== STAV_KE_SCHVALENI && f.status !== STAV_ODMITNUTO && doNakladuPrehledu(f, rozhodnutiNactena))
+  const vynechaneOznacene = rozhodnutiNactena ? 0 : vsechny.filter((f) => stavDuplicity(f) !== null).length
   const mena = faktury[0]?.currency ?? 'CZK'
 
   const podleMesice = new Map<string, { celkem: number; pocet: number }>()
@@ -107,17 +134,21 @@ export default async function FakturyPrehledy({ params }: { params: Promise<{ ro
   const celkemSledovano = mesice.reduce((s, [, v]) => s + v.celkem, 0)
   const prumerNaMesic = mesice.length ? celkemSledovano / mesice.length : 0
 
-  const podleDodavatele = new Map<string, { celkem: number; pocet: number }>()
-  for (const f of faktury) {
-    if (!f.supplier) continue
-    const aktualni = podleDodavatele.get(f.supplier) ?? { celkem: 0, pocet: 0 }
-    aktualni.celkem += Number(f.amount || 0)
-    aktualni.pocet += 1
-    podleDodavatele.set(f.supplier, aktualni)
-  }
-  const nejvyssiOdber = Array.from(podleDodavatele.entries()).sort((a, b) => b[1].celkem - a[1].celkem).slice(0, 8)
+  // Žebříček dodavatelů: dodavatel z registru, jinak text názvu; součty po
+  // měnách (nikdy dohromady), bez duplicit, upomínek, „Ke schválení"
+  // a „Odmítnuto" (lib/dodavatel-registr.ts). Období podle započtených faktur.
+  const podleDodavatele = seskupitPodleDodavatele(vsechny, registr).filter((k) => k.pocet > 0)
+  const nejvyssiOdber = podleDodavatele.slice(0, 8)
+  const obdobiOdberu = podleDodavatele.reduce<{ od: string | null; do: string | null }>(
+    (o, k) => ({
+      od: k.od && (!o.od || k.od < o.od) ? k.od : o.od,
+      do: k.do && (!o.do || k.do > o.do) ? k.do : o.do,
+    }),
+    { od: null, do: null },
+  )
 
-  const duplicity = faktury.filter((f) => f.is_duplicate)
+  // Možné duplicity čekající na rozhodnutí (příznak i stará předpona, krok 7).
+  const duplicity = vsechny.filter((f) => stavDuplicity(f) === 'mozna')
 
   const exportZaklad = `/api/faktury/export?rozsah=${encodeURIComponent(rozsah)}`
 
@@ -131,6 +162,17 @@ export default async function FakturyPrehledy({ params }: { params: Promise<{ ro
       </Nadpis>
 
       <div style={{ padding: '16px', paddingBottom: '32px', display: 'grid', gap: '16px' }}>
+        <p style={{ margin: 0, fontSize: '13.5px', display: 'flex', gap: '16px', flexWrap: 'wrap' }}>
+          <Link href={`/${rozsah}/finance/faktury/prehledy/kategorie`}>Náklady podle kategorie →</Link>
+          <Link href={`/${rozsah}/finance/faktury/dodavatele/kategorie`}>Kategorie dodavatelů →</Link>
+          <Link href={`/${rozsah}/finance/faktury/dodavatele/navrhy`}>Návrhy sloučení dodavatelů →</Link>
+        </p>
+        {vynechaneOznacene > 0 ? (
+          <p role="status" style={{ ...karta, margin: 0, fontSize: '13.5px', borderColor: 'var(--mosaz)' }}>
+            Rozhodnutí o duplicitách se nepodařilo načíst, takže nejde poznat potvrzenou duplicitu od možné.
+            Do nákladů se proto nepočítá žádná faktura označená jako duplicita ({vynechaneOznacene}) — zkuste stránku načíst znovu.
+          </p>
+        ) : null}
         <div style={{ display: 'grid', gap: '12px', gridTemplateColumns: 'repeat(auto-fit, minmax(min(170px, 100%), 1fr))' }}>
           <div style={karta}>
             <span style={{ fontSize: '13px', color: 'var(--muted)' }}>Celkem sledováno</span>
@@ -144,14 +186,14 @@ export default async function FakturyPrehledy({ params }: { params: Promise<{ ro
           </div>
           <div style={karta}>
             <span style={{ fontSize: '13px', color: 'var(--muted)' }}>Aktivních dodavatelů</span>
-            <div style={{ fontSize: '20px', marginTop: '4px' }}>{podleDodavatele.size}</div>
-            <span style={{ fontSize: '12px', color: 'var(--muted)' }}>celkem</span>
+            <div style={{ fontSize: '20px', marginTop: '4px' }}>{podleDodavatele.length}</div>
+            <span style={{ fontSize: '12px', color: 'var(--muted)' }}>celkem, z nearchivovaných faktur</span>
           </div>
           <div style={{ ...karta, borderColor: duplicity.length > 0 ? 'var(--mosaz)' : undefined }}>
             <span style={{ fontSize: '13px', color: 'var(--muted)' }}>Možné duplicity</span>
             <div style={{ fontSize: '20px', marginTop: '4px', color: duplicity.length > 0 ? 'var(--mosaz)' : undefined }}>{duplicity.length}</div>
             <span style={{ fontSize: '12px' }}>
-              {duplicity.length > 0 ? <Link href={`/${rozsah}/finance/faktury/seznam?duplicity=1`}>Zkontrolovat →</Link> : <span style={{ color: 'var(--muted)' }}>nic k řešení</span>}
+              {duplicity.length > 0 ? <Link href={`/${rozsah}/finance/faktury/duplicity`}>Rozhodnout →</Link> : <span style={{ color: 'var(--muted)' }}>nic k řešení</span>}
             </span>
           </div>
           <div style={{ ...karta, borderColor: cekaNaSchvaleni.length > 0 ? 'var(--mosaz)' : undefined }}>
@@ -190,21 +232,24 @@ export default async function FakturyPrehledy({ params }: { params: Promise<{ ro
 
           <section style={{ ...karta, display: 'grid', gap: '10px' }}>
             <h2 style={{ margin: 0, fontSize: '15px' }}>Nejvyšší odběr celkem</h2>
+            {nejvyssiOdber.length > 0 ? (
+              <p style={{ margin: 0, fontSize: '12.5px', color: 'var(--muted)' }}>{popisObdobi(obdobiOdberu.od, obdobiOdberu.do)} · po měnách, bez duplicit a upomínek</p>
+            ) : null}
             {nejvyssiOdber.length === 0 ? (
               <p style={{ margin: 0, fontSize: '14px', color: 'var(--muted)' }}>Zatím žádní dodavatelé.</p>
             ) : (
               <ul style={{ margin: 0, padding: 0, listStyle: 'none', display: 'grid', gap: '8px' }}>
-                {nejvyssiOdber.map(([dodavatel, stat]) => (
-                  <li key={dodavatel}>
+                {nejvyssiOdber.map((d) => (
+                  <li key={d.klic}>
                     <Link
-                      href={`/${rozsah}/finance/faktury/seznam?dodavatel=${encodeURIComponent(dodavatel)}`}
+                      href={odkazNaFakturyDodavatele(rozsah, d)}
                       style={{ display: 'flex', alignItems: 'center', gap: '8px', textDecoration: 'none', color: 'inherit' }}
                     >
-                      <span style={{ width: '8px', height: '8px', borderRadius: 'var(--radius-full)', background: barvaDodavatele(dodavatel), flex: 'none' }} />
-                      <strong style={{ flex: 1, fontSize: '14px' }}>{dodavatel}</strong>
+                      <span style={{ width: '8px', height: '8px', borderRadius: 'var(--radius-full)', background: barvaDodavatele(d.jmeno), flex: 'none' }} />
+                      <strong style={{ flex: 1, minWidth: 0, fontSize: '14px', overflowWrap: 'anywhere' }}>{d.jmeno}</strong>
                       <span style={{ textAlign: 'right' }}>
-                        <span style={{ display: 'block', fontFamily: 'ui-monospace, monospace' }}>{formatCastku(stat.celkem, mena)}</span>
-                        <small style={{ color: 'var(--muted)' }}>{stat.pocet} {stat.pocet === 1 ? 'faktura' : 'faktur'}</small>
+                        <span style={{ display: 'block', fontFamily: 'ui-monospace, monospace' }}>{castkyTextem(d.castky, formatCastku)}</span>
+                        <small style={{ color: 'var(--muted)' }}>{d.pocet} {d.pocet === 1 ? 'faktura' : d.pocet >= 2 && d.pocet <= 4 ? 'faktury' : 'faktur'}</small>
                       </span>
                     </Link>
                   </li>

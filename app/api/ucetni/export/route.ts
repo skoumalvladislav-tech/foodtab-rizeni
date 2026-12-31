@@ -1,6 +1,7 @@
 import { redirect } from 'next/navigation'
 
 import { hasAccess } from '@/lib/authz'
+import { protistranaNeboUcet } from '@/lib/banka/ucet'
 import { getCurrentTenantId, zkusPristup } from '@/lib/firma'
 import { pobockaFinanci } from '@/lib/finance-rozsah'
 import { odkazNaPrihlaseni } from '@/lib/prihlaseni-adresa'
@@ -9,6 +10,7 @@ import { fakturyFirmy, pristupKFakturam } from '@/lib/faktury-pristup'
 import {
   popisFaktury,
   sestavitRadkyExportu,
+  sloupceTransakciExportu,
   vygenerovatCsvExportu,
   type ZdrojovaTransakce,
   type ZdrojovaPlatba,
@@ -57,7 +59,7 @@ export async function GET(request: Request) {
   // jiných poboček v exportu nejsou.
   let dotazTransakci = supabase
     .from('transakce')
-    .select(`id, datum, smer, castka_haleru, protistrana, vs, kategorie, zdroj, platebni_ucty${pobocka ? '!inner' : ''}(branch_id)`)
+    .select(sloupceTransakciExportu(Boolean(pobocka)))
     .eq('tenant_id', tenantId)
     .gte('datum', od)
     .lte('datum', doData)
@@ -76,20 +78,25 @@ export async function GET(request: Request) {
     smer: ZdrojovaTransakce['smer']
     castka_haleru: number
     protistrana: string
+    protiucet: string
     vs: string
     kategorie: string | null
     zdroj: string
     platebni_ucty: { branch_id: string | null } | { branch_id: string | null }[]
   }
 
-  const transakce: ZdrojovaTransakce[] = ((transakceRes.data ?? []) as RadekTransakceSDotazem[]).map((t) => {
+  // Přes `unknown`: výčet sloupců je `string` (sloupceTransakciExportu) a typový
+  // parser supabase-js z něj tvar řádku nevyčte; tvar hlídá ten výčet.
+  const transakce: ZdrojovaTransakce[] = ((transakceRes.data ?? []) as unknown as RadekTransakceSDotazem[]).map((t) => {
     const ucet = Array.isArray(t.platebni_ucty) ? t.platebni_ucty[0] : t.platebni_ucty
     return {
       id: t.id,
       datum: t.datum,
       smer: t.smer,
       castkaHaleru: t.castka_haleru,
-      protistrana: t.protistrana,
+      // Jméno, jinak číslo účtu — do kroku 1 stálo číslo účtu přímo
+      // v protistraně a sloupec exportu se tím nemění.
+      protistrana: protistranaNeboUcet(t.protistrana, t.protiucet),
       vs: t.vs,
       kategorie: t.kategorie,
       zdroj: t.zdroj,

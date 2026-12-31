@@ -3,6 +3,8 @@ import 'server-only'
 import { createClient, type SupabaseClient } from '@supabase/supabase-js'
 import { rozsifrovat } from './integrace-klice.ts'
 import { nactiPosledniPohybyFio } from './integrace-fio.ts'
+import { ZDROJ_BANKY_API } from './banka/konektor.ts'
+import { zapsatVypis } from './banka/zapis.ts'
 
 /**
  * Jedno provedení synchronizace JEDNOHO bankovního připojení (Fio).
@@ -96,7 +98,7 @@ export async function synchronizovatFioPripojeni(integracePripojeniId: string): 
     .maybeSingle()
 
   if (!tajemstvi) {
-    await supabase.from('integrace_pripojeni').update({ stav: 'chyba', posledni_chyba: 'Chybí uložený token.' }).eq('id', integracePripojeniId)
+    await supabase.from('integrace_pripojeni').update({ stav: 'chyba', posledni_chyba: 'Chybí uložený token.' }).eq('id', integracePripojeniId).is('odpojeno_kdy', null)
     return dokoncit({ stav: 'chyba', duvod: 'Chybí uložený token.' })
   }
 
@@ -104,50 +106,31 @@ export async function synchronizovatFioPripojeni(integracePripojeniId: string): 
   try {
     token = rozsifrovat(tajemstvi.sifra).token
   } catch {
-    await supabase.from('integrace_pripojeni').update({ stav: 'chyba', posledni_chyba: 'Uložený token se nepodařilo rozšifrovat.' }).eq('id', integracePripojeniId)
+    await supabase.from('integrace_pripojeni').update({ stav: 'chyba', posledni_chyba: 'Uložený token se nepodařilo rozšifrovat.' }).eq('id', integracePripojeniId).is('odpojeno_kdy', null)
     return dokoncit({ stav: 'chyba', duvod: 'Uložený token se nepodařilo rozšifrovat.' })
   }
 
   const vysledekFio = await nactiPosledniPohybyFio(token)
 
   if (vysledekFio.stav === 'chyba') {
-    await supabase.from('integrace_pripojeni').update({ stav: 'vyzaduje_pozornost', posledni_chyba: vysledekFio.duvod }).eq('id', integracePripojeniId)
+    await supabase.from('integrace_pripojeni').update({ stav: 'vyzaduje_pozornost', posledni_chyba: vysledekFio.duvod }).eq('id', integracePripojeniId).is('odpojeno_kdy', null)
     return dokoncit({ stav: 'chyba', duvod: vysledekFio.duvod })
   }
 
-  let pocetNovych = 0
-  if (vysledekFio.radky.length > 0) {
-    const { data: davka, error: chybaDavky } = await supabase
-      .from('import_davky')
-      .insert({
-        tenant_id: pripojeni.tenant_id,
-        typ: 'fio_api',
-        soubor_nazev: `fio-sync-${new Date().toISOString().slice(0, 10)}`,
-        soubor_hash: `fio-${integracePripojeniId}-${Date.now()}`,
-        pocet_radku: vysledekFio.radky.length,
-        stav: 'zpracovano',
-      })
-      .select('id')
-      .single()
-
-    if (chybaDavky || !davka) {
-      return dokoncit({ stav: 'chyba', duvod: 'Dávku importu se nepodařilo založit.' })
-    }
-
-    const { data: pocet, error: chybaImportu } = await supabase.rpc('importovat_transakce', {
-      p_tenant: pripojeni.tenant_id,
-      p_ucet: pripojeni.platebni_ucet_id,
-      p_davka: davka.id,
-      p_zdroj: 'fio_api',
-      p_radky: vysledekFio.radky.map((r) => ({
-        datum: r.datum, smer: r.smer, castka_haleru: r.castkaHaleru, mena: r.mena,
-        protistrana: r.protistrana, vs: r.vs, poznamka: r.poznamka, externi_id: r.externiId,
-      })),
-    })
-
-    if (chybaImportu) return dokoncit({ stav: 'chyba', duvod: `Import pohybů se nepodařilo zapsat: ${chybaImportu.message}` })
-    pocetNovych = pocet ?? 0
-  }
+  // Dávka i pohyby v jedné transakci, zdroj bez jména banky
+  // (lib/banka/zapis.ts, migrace 20261210100000).
+  const zapis = await zapsatVypis(supabase, {
+    tenantId: pripojeni.tenant_id,
+    ucetId: pripojeni.platebni_ucet_id,
+    zdroj: ZDROJ_BANKY_API,
+    // Databáze zápis odmítne, když připojení mezitím někdo odpojil (14g).
+    pripojeniId: integracePripojeniId,
+    souborNazev: `fio-sync-${new Date().toISOString().slice(0, 10)}`,
+    souborHash: `fio-${integracePripojeniId}-${Date.now()}`,
+    pohyby: vysledekFio.radky,
+  })
+  if (zapis.stav === 'chyba') return dokoncit({ stav: 'chyba', duvod: `Import pohybů se nepodařilo zapsat: ${zapis.duvod}` })
+  const pocetNovych = zapis.pocetNovych
 
   await supabase.from('bankovni_zustatky').insert({
     tenant_id: pripojeni.tenant_id,
@@ -156,7 +139,7 @@ export async function synchronizovatFioPripojeni(integracePripojeniId: string): 
     castka_haleru: vysledekFio.info.zustatekHaleru,
     mena: vysledekFio.info.mena,
     platny_k: new Date().toISOString(),
-    zdroj: 'fio_api',
+    zdroj: ZDROJ_BANKY_API,
     integrace_pripojeni_id: integracePripojeniId,
   })
 
@@ -165,7 +148,7 @@ export async function synchronizovatFioPripojeni(integracePripojeniId: string): 
     posledni_sync_kdy: new Date().toISOString(),
     posledni_sync_pocet_radku: pocetNovych,
     posledni_chyba: null,
-  }).eq('id', integracePripojeniId)
+  }).eq('id', integracePripojeniId).is('odpojeno_kdy', null)
 
   return dokoncit({ stav: 'ok', pocetNovychRadku: pocetNovych })
 }

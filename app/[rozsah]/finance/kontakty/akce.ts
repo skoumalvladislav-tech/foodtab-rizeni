@@ -24,6 +24,23 @@ async function pripravit(rozsah: string, pravo: 'finance.read' | 'finance.manage
   return { supabase: await getServerSupabase(), tenantId }
 }
 
+/**
+ * Hláška k odmítnutému založení. Od kroku 6 Finance Fáze 0 jsou Kontakty
+ * i registr dodavatelů Faktur: dva aktivní dodavatelé nesmí mít stejné IČO
+ * (index kontakty_dodavatel_ico) a IČO vaší firmy nejde zapsat jako IČO
+ * dodavatele (spoušť trg_kontakty_dodavatel_hlida, česká hláška 23514).
+ */
+function hlaskaZalozeni(error: { code?: string; message?: string }): string {
+  const zprava = error.message ?? ''
+  if (error.code === '23505' && zprava.includes('kontakty_dodavatel_ico')) {
+    return 'Dodavatel se stejným IČO už v Kontaktech je.'
+  }
+  if (error.code === '23505') return 'Kontakt se stejným názvem už existuje.'
+  if (error.code === '23514' && zprava.startsWith('IČO vaší firmy')) return zprava
+  console.error(error)
+  return 'Uložení se nepodařilo.'
+}
+
 function nepovinnePole(formData: FormData, nazev: string): string | null {
   const hodnota = String(formData.get(nazev) ?? '').trim()
   return hodnota ? hodnota : null
@@ -54,8 +71,7 @@ export async function zalozitKontakt(formData: FormData): Promise<void> {
   })
 
   if (error) {
-    const zprava = error.code === '23505' ? 'Kontakt se stejným názvem už existuje.' : 'Uložení se nepodařilo.'
-    redirect(`/${rozsah}/finance/kontakty?chyba=${encodeURIComponent(zprava)}`)
+    redirect(`/${rozsah}/finance/kontakty?chyba=${encodeURIComponent(hlaskaZalozeni(error))}`)
   }
 
   revalidatePath(`/${rozsah}/finance/kontakty`)
