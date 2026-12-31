@@ -3,11 +3,13 @@
 import { useState } from 'react'
 
 /**
- * Tlačítko Obnovit u smazaného řádku zaměstnance. Dva kroky.
+ * Tlačítko „Vrátit zpět" u člověka v Archivu (dřív „Obnovit" v Lidech).
+ * Dva kroky.
  *
- * Zrcadlo `./smazani.tsx` (SmazatZamestnance) — stejný tvar, stejné
- * dva kroky, jen naopak. Otázka 18 e (docs/hlaseni/otazky.md):
- * obnovení v aplikaci dosud nešlo vůbec, jen přímým zápisem přes API.
+ * Zrcadlo `./smazani.tsx` (Do archivu) — stejný tvar, stejné dva kroky,
+ * jen naopak. Otázka 18 e (docs/hlaseni/otazky.md): obnovení v aplikaci
+ * dřív nešlo vůbec, jen přímým zápisem přes API. Od 2. 12. 2026 je
+ * tlačítko na obrazovce Archiv (./archiv/page.tsx).
  *
  * Obnovení vrací i přístup (členství, případně majitelství) — proto
  * druhý krok, stejně jako u Smazat a u „Odebrat z firmy" v okně
@@ -47,7 +49,7 @@ export default function ObnovitZamestnance({
             setPtameSe(true)
           }}
         >
-          {ptameSe ? `Opravdu obnovit ${jmeno}` : 'Obnovit'}
+          {ptameSe ? `Opravdu vrátit ${jmeno} do Lidí` : 'Vrátit zpět'}
         </button>
 
         {ptameSe ? (
@@ -72,9 +74,9 @@ export default function ObnovitZamestnance({
             textAlign: 'left',
           }}
         >
-          Vrátí se do Lidí i do firmy — se stejnými právy, jaké měl
-          před smazáním. Kdo mu je smí vrátit, hlídá databáze; bez
-          oprávnění se obnovení nepovede.
+          Vrátí se do Lidí i do firmy — se stejným zařazením a právy
+          jako před přesunem do Archivu. Kdo je smí vrátit, hlídá
+          databáze; bez oprávnění se vrácení nepovede.
         </p>
       ) : null}
     </form>

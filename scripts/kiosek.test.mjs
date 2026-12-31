@@ -204,20 +204,32 @@ console.log('\n== 4. Docházka po naskenování QR ===========================')
 /*
   Vedoucí a majitel měli nahoře přehled pobočky a ruční zápis, vlastní
   Příchod/Odchod až pod nimi — obrazovka z QR vypadala jako „úvodní
-  stránka". Když se píchá, je píchačka nahoře sama.
+  stránka". Do 29. 11. 2026 to řešil režim „píchá se“, který přehled
+  při kódu z QR schoval.
+
+  Od rozdělení Docházky (29. 11.) je `/…/dochazka` Moje docházka:
+  přehled pobočky, ruční zápis za druhé a opravy neukončených jsou
+  v Zaměstnanci → Docházka (`/…/dochazka/lide`). QR vede pořád sem
+  a píchačka je NAHOŘE VŽDYCKY — hned pod záložkami, ať se píchá, nebo ne.
 */
 const dochazka = bezKomentaru(nacti('app/[rozsah]/dochazka/page.tsx'))
-ma('kód z QR / výsledek píchnutí = režim „píchá se"',
-  /const pichaSe = Boolean\(\s*platnyKod \|\|\s*pichnuto \|\|/.test(dochazka), true)
-ma('… přehled pobočky se tehdy nekreslí', /\{prehled && !pichaSe \? \(\s*<PrehledDochazky/.test(dochazka), true)
-ma('… ani ruční zápis za druhé', /\{!pichaSe && smiZapsatRucne/.test(dochazka), true)
-ma('… ani panel nedokončených — ale jen tomu, kdo má přehled (řadový ho vidí vždycky)',
-  /\{pichaSe && prehled \? null : \(\s*<PanelNedokoncene/.test(dochazka), true)
+ma('píchačka je první věc pod záložkami (ať se píchá, nebo ne)',
+  /\{zalozky\}\s*\{muzePichat \? \(\s*<Card\b/.test(dochazka), true)
+ma('… přehled pobočky na Moje docházce není (je v Zaměstnanci)', /<PrehledDochazky\b/.test(dochazka), false)
+ma('… ani ruční zápis za druhé', /<PanelRucni\b/.test(dochazka), false)
+ma('… panel neukončených jen moje a bez opravy',
+  /<PanelNedokoncene\s+zaznamy=\{mojeNeukoncene\.map\([\s\S]{0,500}?smiOpravit=\{false\}/.test(dochazka), true)
 ma('majitel bez domovské pobočky píchá i na /firma (pobočku určí kód)',
   /const pichaBezPobocky = !branchId && scope\.level === "tenant"/.test(dochazka) &&
     /const muzePichat = Boolean\(branchId && den\) \|\| pichaBezPobocky/.test(dochazka), true)
 ma('chybějící kód má na Docházce hlášku', /chybaRucne === "kod" \?/.test(dochazka), true)
-ma('… a k přehledu vede odkaz', /prehled && pichaSe \?[\s\S]{0,200}Zobrazit přehled pobočky/.test(dochazka), true)
+ma('… a k docházce lidí vede odkaz jen tomu, kdo ji vidí',
+  /const odkazNaLidi = vidiLidi \?[\s\S]{0,300}href=\{`\/\$\{rozsah\}\/dochazka\/lide`\}/.test(dochazka), true)
+// Starý odkaz s `?doplnit=` (upozornění, push) přesměruje jen toho, kdo
+// docházku ostatních vidí — zaměstnanec, který zapomněl odchod, zůstane
+// u své píchačky (zpráva mu přijde taky).
+ma('… přesměrování starého odkazu jen s viditelnou docházkou lidí',
+  /const stary = vidiLidi\s*\? adresaZeStarehoOdkazu\(scope\.branchSlug \?\? TENANT_SCOPE_SEGMENT, sp\)\s*: null;/.test(dochazka), true)
 
 console.log(`\n${chyb === 0 ? 'VŠECHNO PROŠLO' : `CHYB: ${chyb}`}`)
 process.exit(chyb === 0 ? 0 : 1)

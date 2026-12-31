@@ -70,6 +70,8 @@ export default async function NovaRezervace({
               do: '',
               pocet_osob: '',
               prostor: '',
+              misto_konani: 'pobocka',
+              misto_konani_text: '',
               menu: '',
               zaloha: '',
               zaloha_hosta_stav: 'zadna',

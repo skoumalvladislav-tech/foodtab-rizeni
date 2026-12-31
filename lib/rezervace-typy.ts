@@ -12,6 +12,7 @@
  */
 
 import type { StavRezervace } from './reservation-provider-contract.ts'
+import { precistMistoKonani } from './rezervace-misto-konani.ts'
 
 export type { StavRezervace }
 
@@ -75,8 +76,21 @@ export function pocitaSeDoHostu(stav: StavRezervace): boolean {
  */
 export const UDAJE_ZDROJE = ['stav', 'datum', 'od', 'do', 'pocet_osob', 'jmeno_hosta', 'telefon', 'email'] as const
 
-/** Údaje, které patří Foodtabu i u importované rezervace. */
-export const UDAJE_FOODTABU = ['druh', 'nazev', 'typ_akce', 'prostor', 'menu', 'zaloha_hosta_haleru', 'zaloha_hosta_stav'] as const
+/**
+ * Údaje, které patří Foodtabu i u importované rezervace. Místo konání akce
+ * (20261206100000) taky — z rezervace ze systému může obsluha udělat akci.
+ */
+export const UDAJE_FOODTABU = [
+  'druh',
+  'nazev',
+  'typ_akce',
+  'prostor',
+  'menu',
+  'zaloha_hosta_haleru',
+  'zaloha_hosta_stav',
+  'misto_konani',
+  'misto_konani_text',
+] as const
 
 export type KlicUdaje = (typeof UDAJE_ZDROJE)[number] | (typeof UDAJE_FOODTABU)[number]
 
@@ -145,6 +159,13 @@ export function precistFormular(
   const typAkce = text('typ_akce')
   if (typAkce.length > MAX_TYP_AKCE) chyby.push(`Typ akce je delší než ${MAX_TYP_AKCE} znaků.`)
   udaje.typ_akce = typAkce
+
+  // Místo konání: u akce z formuláře, u rezervace vždycky pobočka (pole
+  // se jí nenabízí a databáze by jinou hodnotu stejně vrátila na pobočku).
+  const misto = precistMistoKonani(druh, text('misto_konani'), text('misto_konani_text'))
+  chyby.push(...misto.chyby)
+  udaje.misto_konani = misto.misto_konani
+  udaje.misto_konani_text = misto.misto_konani_text
 
   const prostor = text('prostor')
   if (prostor.length > MAX_PROSTOR) chyby.push(`Stůl nebo prostor je delší než ${MAX_PROSTOR} znaků.`)
@@ -229,11 +250,21 @@ export function zkontrolovatPoznamku(nadpis: string, obsah: string): string | nu
  */
 export function bezpecnaZpatky(rozsah: string, zpet: string | null | undefined): string {
   const zaklad = `/${rozsah}/rezervace`
+  return adresaPod(zaklad, zpet) ?? zaklad
+}
+
+/**
+ * Jádro `bezpecnaZpatky` pro libovolnou složku: `zpet`, jen když leží
+ * pod `zaklad` (`/perla/rezervace`, `/perla/smeny`) a prohlížeč ji
+ * nezmění; jinak `null`. Tisk přehledu (lib/rezervace-tisk.ts) se tak
+ * může vracet do Rezervací i do Rozpisu směn stejnou kontrolou.
+ */
+export function adresaPod(zaklad: string, zpet: string | null | undefined): string | null {
   const z = String(zpet ?? '')
-  if (z !== zaklad && !z.startsWith(`${zaklad}/`) && !z.startsWith(`${zaklad}?`)) return zaklad
-  if (z.includes('//') || z.includes('\\')) return zaklad
+  if (z !== zaklad && !z.startsWith(`${zaklad}/`) && !z.startsWith(`${zaklad}?`)) return null
+  if (z.includes('//') || z.includes('\\')) return null
   const u = new URL(z, 'http://foodtab.invalid')
-  return u.pathname + u.search === z ? z : zaklad
+  return u.pathname + u.search === z ? z : null
 }
 
 /**

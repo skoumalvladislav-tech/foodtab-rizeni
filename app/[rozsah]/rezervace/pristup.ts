@@ -1,8 +1,8 @@
 import 'server-only'
 
-import { hasAccess, type Context, type Scope } from '@/lib/authz'
+import { hasAccess, type Context, type Permission, type Scope } from '@/lib/authz'
 import { ZONA_VYCHOZI } from '@/lib/cas'
-import { zkusPristup } from '@/lib/firma'
+import { zkusPristup, type Pristup } from '@/lib/firma'
 import { BARVY_KALENDARE, vzhledPobocek, type BarvaKalendare } from '@/lib/rezervace-pobocky'
 
 /**
@@ -83,4 +83,45 @@ export async function zkusPristupRezervacim(tenantId: string, rozsah: string): P
 /** Pobočka z formuláře — jen taková, na které člověk v tomhle rozsahu zapisuje. */
 export function pobockaKZapisu(pristup: Extract<PristupRezervace, { stav: 'ok' }>, id: string): PobockaRezervaci | null {
   return pristup.pobocky.find((p) => p.id === id && p.zapis) ?? null
+}
+
+/* ---------------------------------------------------------------------
+ * Změna v Choice (20261202100000)
+ *
+ * Na stránku změny chodí i obsluha, která rezervace vidět nemusí — má
+ * jen `rezervace.zmeny_zdroje`. Proto tu vstup není „vidí rezervace“,
+ * ale „má aspoň jedno z vyjmenovaných práv“. Je to první linie; druhá
+ * je v databázi (rezervace_zmena_zdroje, _hotovo, _odvolat).
+ * ------------------------------------------------------------------ */
+
+/** Kdo smí změnu vidět — stejně jako databáze (rezervace_zmena_zdroje). */
+export const PRAVA_CIST_ZMENU: readonly Permission[] = ['rezervace.zmeny_zdroje', 'rezervace.manage', 'rezervace.read']
+/** Kdo smí potvrdit „Hotovo v Choice“ — obsluha s úkoly a kdo zapisuje. */
+export const PRAVA_HOTOVO_ZMENY: readonly Permission[] = ['rezervace.zmeny_zdroje', 'rezervace.manage']
+/** Kdo smí žádost odvolat — jen kdo rezervace zapisuje. */
+export const PRAVA_ODVOLAT_ZMENU: readonly Permission[] = ['rezervace.manage']
+
+/** Vstup do rozsahu s aspoň jedním z práv. Rozsah z adresy ověří requireScopedAccess. */
+export async function zkusPristupKeZmene(tenantId: string, rozsah: string, prava: readonly Permission[]): Promise<Pristup> {
+  let vysledek: Pristup = { stav: 'odepren' }
+  for (const pravo of prava) {
+    vysledek = await zkusPristup(tenantId, pravo, rozsah)
+    if (vysledek.stav !== 'odepren') return vysledek
+  }
+  return vysledek
+}
+
+/**
+ * Smí to na POBOČCE ZMĚNY (ne na té z adresy — ta je jen návrh)?
+ * `rozsah` musí změnu obsahovat: na pobočkovém rozsahu jen jeho pobočka.
+ */
+export async function smiNaPobocceZmeny(
+  tenantId: string,
+  scope: Scope,
+  branchId: string,
+  prava: readonly Permission[],
+): Promise<boolean> {
+  if (scope.branchId && scope.branchId !== branchId) return false
+  for (const pravo of prava) if (await hasAccess(tenantId, pravo, branchId)) return true
+  return false
 }

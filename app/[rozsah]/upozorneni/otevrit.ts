@@ -6,7 +6,7 @@ import { redirect } from 'next/navigation'
 import { getUser } from '@/lib/authz'
 import { getServerSupabase } from '@/lib/supabase/server'
 import { odkazUpozorneni } from '@/lib/upozorneni-odkaz'
-import { pocetUpozorneni, vyzadujePotvrzeni, type TeloUpozorneni } from '@/lib/upozorneni-text'
+import { jeZmenaVeZdroji, pocetUpozorneni, vyzadujePotvrzeni, type TeloUpozorneni } from '@/lib/upozorneni-text'
 import { zakladZRozsahu } from '../vzkazy/zaklad'
 
 /**
@@ -54,7 +54,15 @@ export async function otevritUpozorneni(formData: FormData): Promise<void> {
   */
   const cekaNaPotvrzeni = vyzadujePotvrzeni(String(radek.druh)) && !radek.acknowledged_at
 
-  if (!radek.read_at && !cekaNaPotvrzeni) {
+  /*
+    Změna v Choice (30. 11. 2026) je úkol: klepnutí ji za přečtenou
+    neoznačí, ať ve zvonečku visí, dokud není hotová. „Hotovo v Choice“
+    nebo načtení změny z Choice nepřečtená upozornění všem stáhne
+    (app.rezervace_zmena_stahnout) — zvoneček se vyčistí sám.
+  */
+  const ukolVeZdroji = jeZmenaVeZdroji(String(radek.druh))
+
+  if (!radek.read_at && !cekaNaPotvrzeni && !ukolVeZdroji) {
     await supabase
       .from('notifications')
       .update({ read_at: new Date().toISOString() })

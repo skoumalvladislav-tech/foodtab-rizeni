@@ -1,12 +1,14 @@
 import { koruny } from "@/lib/mzdy";
 import { denCesky } from "@/lib/upozorneni-text";
+import { poznamkaMesice } from "@/lib/zalohy-mesic";
 
 import { KpiKarta } from "../dnes/prvky";
 
 /**
- * Nepotvrzené zálohy přihlášeného — karta na hlavní záložce Docházky
- * (zadání majitele 25. 9. 2026: „pracovníkovi který si zálohu bere přijde
- * notifikace a potvrdí ve svém telefonu že si ji vzal").
+ * Nepotvrzené zálohy přihlášeného — karta v Moje docházka → Zálohy (do
+ * 29. 11. 2026 na hlavní záložce Docházky; zadání majitele 25. 9. 2026:
+ * „pracovníkovi který si zálohu bere přijde notifikace a potvrdí ve svém
+ * telefonu že si ji vzal").
  *
  * Kam vede upozornění `zaloha.vyplacena`. Potvrzuje se TADY, ne ve
  * zvonečku: tady je vidět, co je opravdu nepotvrzené (upozornění může
@@ -29,6 +31,11 @@ export type ZalohaKPotvrzeni = {
   /** Kdo ji vydal. Prázdné, když se jméno nedá dohledat. */
   vydal: string | null;
   pobocka: string | null;
+  /**
+   * Měsíc, ke kterému záloha patří (YYYY-MM-01, migrace 20261203100000).
+   * Bez klíče (nenasazeno) patří k měsíci výplaty a nic se nepíše.
+   */
+  mesic?: string | null;
 };
 
 export default function ZalohyKPotvrzeni({
@@ -55,6 +62,8 @@ export default function ZalohyKPotvrzeni({
             [z.vydal ? `Vydal(a) ${z.vydal}` : null, denCesky(z.business_date), z.pobocka]
               .filter(Boolean)
               .join(" · "),
+            // Záloha k jinému měsíci, než kdy se vyplatila (1. 12. 2026).
+            poznamkaMesice(z),
             "Potvrďte jen tehdy, když ji máte v ruce. Kdo ji vydal, uvidí potvrzení v upozorněních.",
           ]}
           paticka={
@@ -81,29 +90,12 @@ export default function ZalohyKPotvrzeni({
   );
 }
 
-/**
- * Kde se karta na Docházce kreslí (vytažené sem, ať to jde ověřit
- * vykreslením, ne čtením stránky):
- *
- *   zadne       při píchání (kód z QR, výsledek píchnutí) — po
- *               naskenování QR má být píchačka nahoře sama;
- *   v-prehledu  vedoucí s živým přehledem: hned pod záložky přehledu,
- *               NAD jeho karty a seznamy — jinak by ji našel až po
- *               dlouhém posouvání pod celým přehledem;
- *   nahore      ostatní: nahoře pod záložkami, nad píchačkou.
- */
-export type MistoZaloh = "zadne" | "v-prehledu" | "nahore";
-
-export function mistoZaloh({
-  pichaSe,
-  prehled,
-}: {
-  pichaSe: boolean;
-  prehled: boolean;
-}): MistoZaloh {
-  if (pichaSe) return "zadne";
-  return prehled ? "v-prehledu" : "nahore";
-}
+/*
+  Do 29. 11. 2026 tu byla funkce `mistoZaloh` (karta na Docházce: při
+  píchání žádná, u vedoucího v přehledu, jinak nahoře). Od rozdělení
+  Docházky se karta kreslí jen v Moje docházka → Zálohy, nahoře, a Moje
+  docházka má místo ní jednořádkový odkaz — rozhodovat není co.
+*/
 
 /**
  * Hláška po potvrzení v telefonu (`?zaloha=potvrzena` / `?zaloha=chyba`).

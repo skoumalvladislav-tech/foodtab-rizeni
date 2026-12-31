@@ -1,4 +1,5 @@
-import { nadpisUpozorneni, obdobiRozpisu, souhrnCekajicich, type TeloUpozorneni } from '../upozorneni-text.ts'
+import { odkazZmenyVeZdroji } from '../upozorneni-odkaz.ts'
+import { jeZmenaVeZdroji, nadpisUpozorneni, obdobiRozpisu, souhrnCekajicich, type TeloUpozorneni } from '../upozorneni-text.ts'
 
 /**
  * Text push oznámení.
@@ -46,6 +47,26 @@ export function slozitPush(r: RadekDoruceni): ZpravaPush {
       : r.druh
         ? nadpisUpozorneni(r.druh, r.telo ?? {}, obdobiRozpisu)
         : 'Máte nové upozornění'
+
+  /*
+    ZMĚNA V CHOICE (30. 11. 2026): klepnutí na push otevře rovnou stránku
+    té změny — „při rozkliknutí notifikace otevřít apku, kde bude vidět
+    zpráva se změnou“ (Šéfík). Adresa se skládá z ověřeného těla (slug
+    pobočky, uuid změny), nic jiného. Tag po změnách: dvě různé změny se
+    na telefonu nepřepíšou, nová podoba téže změny tu starou nahradí.
+  */
+  if (r.druh && jeZmenaVeZdroji(r.druh)) {
+    const url = odkazZmenyVeZdroji(r.telo ?? {})
+    if (url) {
+      return {
+        title: urgent ? 'Foodtab — naléhavé' : 'Foodtab',
+        body,
+        tag: `${r.druh}:${r.telo?.zmena_id}`,
+        url,
+        urgent,
+      }
+    }
+  }
 
   return {
     title: urgent ? 'Foodtab — naléhavé' : 'Foodtab',

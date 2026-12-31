@@ -92,6 +92,42 @@ update public.branches
   set timezone = 'Europe/Prague', day_starts_at = '05:00'
   where id in (:'perla', :'bar');
 
+-- ---------------------------------------------------------------------
+-- OKNO SCÉNÁŘE — vybírá si ho scénář sám, nepíše se napevno.
+--
+-- Do 30. 11. 2026 tu byla pevná data 1.–20. 12. 2026. Jenže krok39
+-- zakládá na Perle dvě směny vedoucí Kláry na „zítra“ a od 30. 11. do
+-- 7. 12. to zítra padá do okna, které tu vydat_rozpis vydává. Rozpis
+-- pak ohlásil dvě zprávy místo jedné (Petra + Klára) a scénář spadl na
+-- kódu, na kterém nic nebylo. Třída „pevné datum v posuvném okně“
+-- z CLAUDE.md, stejně jako krok5 v bbd5c9f.
+--
+-- A podruhé: moje_smeny_k_potvrzeni vidí jen posledních 14 dní, takže
+-- pevná data by po 3. 1. 2027 vypadla z dohledu a spadlo by to jinde.
+--
+-- Okno proto začíná týden za poslední směnou, kterou na Perle kdokoli
+-- má — a nejdřív týden po dnešním provozním dni. Za ní už nic cizího
+-- neleží, ať ostatní scénáře zakládají cokoli. Platí to v kteroukoli
+-- hodinu i den: okno je vždycky v budoucnu a vždycky prázdné (hlídá to
+-- kontrola v oddílu 0). Rozestupy mezi dny jsou stejné jako u původních
+-- dat: d01 je 1. den okna, d20 je 20. den.
+-- ---------------------------------------------------------------------
+
+select (greatest(app.business_date(:'perla', now()),
+                 coalesce(max(s.shift_date), app.business_date(:'perla', now())))
+        + 7)::text as d01
+  from public.shifts s
+ where s.tenant_id = :'tenant' and s.branch_id = :'perla' \gset
+
+select (:'d01'::date +  6)::text as d07,
+       (:'d01'::date +  7)::text as d08,
+       (:'d01'::date +  8)::text as d09,
+       (:'d01'::date +  9)::text as d10,
+       (:'d01'::date + 10)::text as d11,
+       (:'d01'::date + 12)::text as d13,
+       (:'d01'::date + 14)::text as d15,
+       (:'d01'::date + 19)::text as d20 \gset
+
 -- Majitel a vedoucí mají zaměstnanecký záznam už z etapa0 (create_tenant
 -- / přijatá pozvánka) — insert je jen pojistka pro samostatné spuštění.
 insert into public.employees (tenant_id, branch_id, user_id, full_name, employment_type)
@@ -163,6 +199,15 @@ select set_config('test.user_id', '', false);
 \echo ''
 \echo '== 0. Příprava měří to, co má ============================='
 
+-- Bez tohohle by se cizí směna v okně projevila až o kus dál jako
+-- „dvě zprávy místo jedné“ — tedy jako chyba vydávání, ne přípravy.
+select pg_temp.check('okno scénáře je prázdné — na Perle v něm neleží žádná cizí směna',
+  not exists (select 1 from public.shifts
+               where tenant_id = :'tenant' and branch_id = :'perla'
+                 and shift_date between :'d01'::date and :'d20'::date));
+select pg_temp.check('… a je v budoucnu (moje_smeny_k_potvrzeni vidí jen 14 dní zpátky)',
+  :'d01'::date > app.business_date(:'perla', now()));
+
 select set_config('test.user_id', '64640000-0000-0000-0000-000000000002', false);
 select pg_temp.check('Bedřich vede Bar', app.has_access(:'tenant', 'shifts.manage', :'bar'));
 select pg_temp.check('… a NE Perlu', not app.has_access(:'tenant', 'shifts.manage', :'perla'));
@@ -193,16 +238,16 @@ select set_config('test.user_id', :'majitel', false);
 
 select smena as s1 from public.ulozit_smenu(
   :'tenant', null, :'perla', :'e_petra', null,
-  date '2026-12-07', time '08:00', time '16:00', 'krok64 první') \gset
+  date :'d07', time '08:00', time '16:00', 'krok64 první') \gset
 select smena as s2 from public.ulozit_smenu(
   :'tenant', null, :'perla', :'e_petra', null,
-  date '2026-12-08', time '08:00', time '16:00', 'krok64 druhá') \gset
+  date :'d08', time '08:00', time '16:00', 'krok64 druhá') \gset
 -- Koncept: schválně BEZ vydání, mimo okno níž — na něm se zkouší PT409.
 select smena as s4 from public.ulozit_smenu(
   :'tenant', null, :'perla', :'e_petra', null,
-  date '2026-12-20', time '08:00', time '16:00', 'krok64 koncept') \gset
+  date :'d20', time '08:00', time '16:00', 'krok64 koncept') \gset
 
-select public.vydat_rozpis(:'tenant', :'perla', date '2026-12-01', date '2026-12-08') as zprav_a \gset
+select public.vydat_rozpis(:'tenant', :'perla', date :'d01', date :'d08') as zprav_a \gset
 reset role;
 
 select pg_temp.check('vydání ohlásí jednu zprávu (Petra — obě její směny v jedné)', :'zprav_a'::int = 1);
@@ -258,16 +303,16 @@ select set_config('test.user_id', :'majitel', false);
 
 select smena as s_slavka from public.ulozit_smenu(
   :'tenant', null, :'perla', :'e_slavka', null,
-  date '2026-12-13', time '08:00', time '16:00', 'krok64 pozastavená') \gset
+  date :'d13', time '08:00', time '16:00', 'krok64 pozastavená') \gset
 
 select count(*)::int as pocet_slavka_nahled
-  from public.rozpis_nahled(:'tenant', :'perla', date '2026-12-13', date '2026-12-13')
+  from public.rozpis_nahled(:'tenant', :'perla', date :'d13', date :'d13')
  where user_id = '64640000-0000-0000-0000-000000000004'::uuid \gset
 
 select pg_temp.check('pozastavený člen se v náhledu vůbec neobjeví, i když má vydávanou směnu',
   :'pocet_slavka_nahled'::int = 0);
 
-select public.vydat_rozpis(:'tenant', :'perla', date '2026-12-13', date '2026-12-13') as zprav_slavka \gset
+select public.vydat_rozpis(:'tenant', :'perla', date :'d13', date :'d13') as zprav_slavka \gset
 reset role;
 
 select pg_temp.check('… a vydání za tenhle den nenahlásí žádnou zprávu (jediný dotčený je pozastavený)',
@@ -307,7 +352,7 @@ select set_config('test.user_id', '64640000-0000-0000-0000-000000000001', false)
 
 select pg_temp.check('nevydaný koncept nejde potvrdit',
   pg_temp.spadne_hlaskou(format('select public.potvrdit_smenu(%L, %L, date %L, time %L, time %L)',
-    :'tenant', :'s4', '2026-12-20', '08:00', '16:00'),
+    :'tenant', :'s4', :'d20', '08:00', '16:00'),
     'PT409', 'není vydaná'));
 select pg_temp.check('… ani odmítnout',
   pg_temp.spadne_hlaskou(format('select public.odmitnout_smenu(%L, %L, %L)',
@@ -340,9 +385,9 @@ select set_config('test.user_id', :'majitel', false);
 
 select smena as s_zrus64 from public.ulozit_smenu(
   :'tenant', null, :'perla', :'e_petra', null,
-  date '2026-12-15', time '08:00', time '16:00', 'krok64 zrušená po vydání') \gset
+  date :'d15', time '08:00', time '16:00', 'krok64 zrušená po vydání') \gset
 
-select public.vydat_rozpis(:'tenant', :'perla', date '2026-12-15', date '2026-12-15');
+select public.vydat_rozpis(:'tenant', :'perla', date :'d15', date :'d15');
 reset role;
 
 -- Přímý update status, ne public.smazat_smenu: ta na vydané směně taky
@@ -381,16 +426,16 @@ select set_config('test.user_id', :'majitel', false);
 
 select smena as s3 from public.ulozit_smenu(
   :'tenant', null, :'perla', :'e_petra', null,
-  date '2026-12-09', time '08:00', time '16:00', 'krok64 tam a zpět') \gset
+  date :'d09', time '08:00', time '16:00', 'krok64 tam a zpět') \gset
 select smena as s5 from public.ulozit_smenu(
   :'tenant', null, :'perla', :'e_petra', null,
-  date '2026-12-11', time '08:00', time '16:00', 'krok64 odmítnutá') \gset
+  date :'d11', time '08:00', time '16:00', 'krok64 odmítnutá') \gset
 -- Cizí směna (patří Kláře) — na ní se zkouší, že Petra na ni nedosáhne.
 select smena as s_cizi from public.ulozit_smenu(
   :'tenant', null, :'perla', :'e_vedouci', null,
-  date '2026-12-10', time '08:00', time '16:00', 'krok64 cizí') \gset
+  date :'d10', time '08:00', time '16:00', 'krok64 cizí') \gset
 
-select public.vydat_rozpis(:'tenant', :'perla', date '2026-12-09', date '2026-12-11');
+select public.vydat_rozpis(:'tenant', :'perla', date :'d09', date :'d11');
 reset role;
 select set_config('test.user_id', '', false);
 
@@ -401,7 +446,7 @@ select set_config('test.user_id', '', false);
 set role authenticated;
 select set_config('test.user_id', '64640000-0000-0000-0000-000000000001', false);
 
-select public.potvrdit_smenu(:'tenant', :'s3', date '2026-12-09', time '08:00', time '16:00') as kdy1 \gset
+select public.potvrdit_smenu(:'tenant', :'s3', date :'d09', time '08:00', time '16:00') as kdy1 \gset
 select pg_temp.check('s3 potvrzená poprvé', :'kdy1' is not null);
 
 select public.odmitnout_smenu(:'tenant', :'s3', 'Změna plánů') as id_odm \gset
@@ -415,7 +460,7 @@ select pg_temp.check('pořád jeden řádek (přepsání, ne druhý záznam)',
 
 set role authenticated;
 select set_config('test.user_id', '64640000-0000-0000-0000-000000000001', false);
-select public.potvrdit_smenu(:'tenant', :'s3', date '2026-12-09', time '08:00', time '16:00') as kdy2 \gset
+select public.potvrdit_smenu(:'tenant', :'s3', date :'d09', time '08:00', time '16:00') as kdy2 \gset
 reset role;
 
 select pg_temp.check('a zase zpátky na potvrzeno — s NOVÝM časem, ne starým',
@@ -515,7 +560,7 @@ select set_config('test.user_id', '64640000-0000-0000-0000-000000000001', false)
 
 select pg_temp.check('cizí směnu (patří Kláře) Petra nepotvrdí',
   pg_temp.spadne_hlaskou(format('select public.potvrdit_smenu(%L, %L, date %L, time %L, time %L)',
-    :'tenant', :'s_cizi', '2026-12-10', '08:00', '16:00'),
+    :'tenant', :'s_cizi', :'d10', '08:00', '16:00'),
     'PT403', 'nemůžete potvrdit'));
 select pg_temp.check('… ani odmítnout',
   pg_temp.spadne_hlaskou(format('select public.odmitnout_smenu(%L, %L, %L)',
@@ -614,11 +659,11 @@ set role authenticated;
 select set_config('test.user_id', :'vedouci', false);
 
 select stav as pobocka_stav_s1 from public.smeny_potvrzeni_pobocky(
-  :'tenant', :'perla', date '2026-12-01', date '2026-12-20') where shift_id = :'s1' \gset
+  :'tenant', :'perla', date :'d01', date :'d20') where shift_id = :'s1' \gset
 select stav as pobocka_stav_s5, rejected_reason as pobocka_duvod_s5 from public.smeny_potvrzeni_pobocky(
-  :'tenant', :'perla', date '2026-12-01', date '2026-12-20') where shift_id = :'s5' \gset
+  :'tenant', :'perla', date :'d01', date :'d20') where shift_id = :'s5' \gset
 select stav as pobocka_stav_cizi from public.smeny_potvrzeni_pobocky(
-  :'tenant', :'perla', date '2026-12-01', date '2026-12-20') where shift_id = :'s_cizi' \gset
+  :'tenant', :'perla', date :'d01', date :'d20') where shift_id = :'s_cizi' \gset
 
 reset role;
 
@@ -632,14 +677,14 @@ set role authenticated;
 select set_config('test.user_id', '64640000-0000-0000-0000-000000000003', false);
 select pg_temp.check('Kolega (bez shifts.manage) na Perle nevidí nic — i když tam vydané směny jsou',
   not exists (select 1 from public.smeny_potvrzeni_pobocky(
-    :'tenant', :'perla', date '2026-12-01', date '2026-12-20')));
+    :'tenant', :'perla', date :'d01', date :'d20')));
 reset role;
 
 set role authenticated;
 select set_config('test.user_id', '64640000-0000-0000-0000-000000000002', false);
 select pg_temp.check('Bedřich (vede jen Bar) na PERLE taky nic nevidí',
   not exists (select 1 from public.smeny_potvrzeni_pobocky(
-    :'tenant', :'perla', date '2026-12-01', date '2026-12-20')));
+    :'tenant', :'perla', date :'d01', date :'d20')));
 reset role;
 select set_config('test.user_id', '', false);
 

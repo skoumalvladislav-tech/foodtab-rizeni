@@ -6,6 +6,7 @@ import type { ReactNode } from "react";
 import type { IkonaKlic } from "@/app/[rozsah]/nabidka";
 import type { RozsahProp } from "@/app/[rozsah]/prepinac-rozsahu";
 import type { TeloUpozorneni } from "@/lib/upozorneni-text";
+import { aktivniVListe, slozListu } from "@/lib/spodni-lista";
 import { cilPrepnutiRozsahu, polozkaNaCeste, vychoziObrazovka } from "@/lib/vychozi-obrazovka";
 import type { FirmaProp } from "./MenuUctu";
 import GlobalTopbar from "./GlobalTopbar";
@@ -128,6 +129,11 @@ export type AppShellProps = {
    */
   polozkyKPoznani?: PolozkaProp[];
   nastaveni: PolozkaProp[];
+  /**
+   * Zálohy do spodní lišty místo Zaměstnanců — jen kdo smí vyplácet
+   * zálohy (`zkratkaZaloh` v nabidka.ts, rozhoduje server). Jinak `null`.
+   */
+  zkratkaZaloh?: PolozkaProp | null;
   cilNastaveni: string | null;
   /**
    * Názvy modulů, když je databáze nedodá (`NAZVY_MODULU` z nabidka.ts).
@@ -139,8 +145,9 @@ export type AppShellProps = {
   children: ReactNode;
 };
 
-/**
- * Kolik obrazovek se vejde do spodní lišty. Pátý slot patří „Více".
+/*
+ * Kolik obrazovek se vejde do spodní lišty (DO_LISTY v
+ * lib/spodni-lista.ts, tam se lišta i skládá). Pátý slot patří „Více".
  *
  * Do 25. 9. 2026 bylo „Více" jen tehdy, když se obrazovky modulu do
  * pěti nevešly, a pětice se pak kreslila celá. Jenže „Více" je od té
@@ -148,7 +155,6 @@ export type AppShellProps = {
  * a odhlášení (rozcestník, kam vedlo, je zrušený) — kdo měl v modulu
  * obrazovek pět nebo míň, by se k nim z telefonu nedostal.
  */
-const DO_LISTY = 4;
 
 export default function AppShell({
   rozsah,
@@ -170,6 +176,7 @@ export default function AppShell({
   polozky,
   polozkyKPoznani,
   nastaveni,
+  zkratkaZaloh,
   cilNastaveni,
   nazvyModulu,
   children,
@@ -192,7 +199,12 @@ export default function AppShell({
   const sloupecMobil = vNastaveni ? nastaveni : polozky.filter((p) => p.modul === vybranyModul);
 
   // Spodní lišta: nejčastější obrazovky, všechno ostatní pod Více.
-  const doListy = sloupecMobil.slice(0, DO_LISTY);
+  // V Provozu je první zvýrazněné Píchnout a kdo vyplácí zálohy, má
+  // Zálohy místo Zaměstnanců (lib/spodni-lista.ts).
+  const doListy = slozListu(sloupecMobil, zkratkaZaloh ?? null);
+  // Co v liště svítí — Zálohy jsou zkratka mimo nabídku, `zde` je na
+  // /dochazka/zalohy Zaměstnanci.
+  const aktivniListy = aktivniVListe(segment, doListy, zde);
 
   /*
     Obsah „Více": úplně všechno, na co člověk dosáhne, po modulech
@@ -314,6 +326,7 @@ export default function AppShell({
       <MobileBottomNav
         rozsah={rozsah}
         doListy={doListy}
+        aktivniVListe={aktivniListy}
         aktivniSegment={zde?.segment}
         skupinyVice={skupinyVice}
         odznaky={odznaky}

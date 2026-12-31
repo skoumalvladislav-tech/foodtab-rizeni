@@ -18,8 +18,10 @@ import {
   type SouhrnDne,
 } from '@/lib/rezervace-kalendar'
 import { mistoKratce, prostorZeZdroje } from '@/lib/rezervace-misto'
+import { druhMistaKratce, mistoKonaniVDetailu, popisMistaKonani } from '@/lib/rezervace-misto-konani'
 import { poPobockach, souhrnText, type PobockaKalendare } from '@/lib/rezervace-pobocky'
 import { adresaPrilohy, otevritVProhlizeci, rozdelitNazev, velikostText, jeObrazek, type DokumentRezervace } from '@/lib/rezervace-prilohy'
+import { adresaTisku, obdobiTiskuZPohledu } from '@/lib/rezervace-tisk'
 import {
   NAZVY_DRUHU,
   NAZVY_STAVU,
@@ -74,6 +76,13 @@ export type RezervaceRadek = {
    * db push) — `prostorZeZdroje` pak rozhodne podle shody s přáním.
    */
   prostor_ze_zdroje?: boolean | null
+  /**
+   * Kde se AKCE koná (migrace 20261206100000): `pobocka`, `catering`,
+   * `stanek`, `jine`. Chybí = databáze před db push → na pobočce.
+   */
+  misto_konani?: string
+  /** Upřesnění místa konání („Zámek Bechyně“); `''` = žádné. */
+  misto_konani_text?: string
   /** Pásmo pobočky rezervace — časy se ukazují v něm (lib/cas.ts). */
   zona: string
 }
@@ -327,20 +336,33 @@ export function NastrojePohledu({
       </div>
       {/* U dne nese datum už nadpis stránky — druhý by byl jen opakování. */}
       {pohled === 'den' ? null : <h2 className="ds-rez-obdobi">{nazevPohledu(pohled, datum)}</h2>}
-      {smiZapisovat ? (
-        <div className="ds-rez-vpravo">
-          <Link href={`/${rozsah}/rezervace/nova?datum=${datum}`} className="ft-tl ft-tl-hlavni">
-            <Ikona klic="plus" /> Nová rezervace
-          </Link>
-          <Link href={`/${rozsah}/rezervace/nova?datum=${datum}&druh=akce`} className="ft-tl ft-tl-vedlejsi">
-            <Ikona klic="praporek" /> Nová akce
-          </Link>
-          {/* Komu chodí upozornění k akcím a rezervacím — stránka upozorneni/. */}
-          <Link href={`/${rozsah}/rezervace/upozorneni`} className="ft-tl ft-tl-vedlejsi">
-            <Ikona klic="zvonek" /> Upozornění
-          </Link>
-        </div>
-      ) : null}
+      <div className="ds-rez-vpravo">
+        {smiZapisovat ? (
+          <>
+            <Link href={`/${rozsah}/rezervace/nova?datum=${datum}`} className="ft-tl ft-tl-hlavni">
+              <Ikona klic="plus" /> Nová rezervace
+            </Link>
+            <Link href={`/${rozsah}/rezervace/nova?datum=${datum}&druh=akce`} className="ft-tl ft-tl-vedlejsi">
+              <Ikona klic="praporek" /> Nová akce
+            </Link>
+            {/* Komu chodí upozornění k akcím a rezervacím — stránka upozorneni/. */}
+            <Link href={`/${rozsah}/rezervace/upozorneni`} className="ft-tl ft-tl-vedlejsi">
+              <Ikona klic="zvonek" /> Upozornění
+            </Link>
+          </>
+        ) : null}
+        {/*
+          Tisk přehledu za období, které je vidět (den, týden, měsíc bez
+          dnů sousedních měsíců) — každý, kdo kalendář vidí. Co smí, ověří
+          tisková stránka sama (rezervace/tisk/page.tsx).
+        */}
+        <Link
+          href={adresaTisku(rozsah, { ...obdobiTiskuZPohledu(pohled, datum), zpet: adresaPohledu(rozsah, pohled, datum), hned: true })}
+          className="ft-tl ft-tl-vedlejsi"
+        >
+          <Ikona klic="tisk" /> Vytisknout
+        </Link>
+      </div>
     </div>
   )
 }
@@ -357,7 +379,8 @@ export type DenTydne = {
 }
 
 function PolozkaTydne({ rozsah, r, zpet }: { rozsah: string; r: RezervaceSDokumenty; zpet: string }) {
-  const misto = mistoKratce(r).join(' · ')
+  // Místo konání akce (catering, stánek, jinde) první, pak stůl nebo prostor.
+  const misto = [popisMistaKonani(r), ...mistoKratce(r)].filter(Boolean).join(' · ')
   return (
     <div className="ds-rez-polozka" data-druh={r.druh} data-neplati={pocitaSeDoHostu(r.stav) ? undefined : ''}>
       <Link href={`/${rozsah}/rezervace/${r.id}`} className="ds-rez-polozka-odkaz">
@@ -554,12 +577,14 @@ export function MesicKalendar({
                         key={r.id}
                         className="ds-rez-bunka-radek"
                         data-druh={r.druh}
-                        title={`${p.nazev} · ${hodinaVPasmu(r.zacatek, r.zona)} ${titulek(r)}${r.pocet_osob !== null ? ` · ${osobyText(r.pocet_osob)}` : ''}${r.dokumenty.length > 0 ? ` · ${pocet(r.dokumenty.length, 'dokument', 'dokumenty', 'dokumentů')}` : ''}`}
+                        title={`${p.nazev} · ${hodinaVPasmu(r.zacatek, r.zona)} ${titulek(r)}${popisMistaKonani(r) ? ` · ${popisMistaKonani(r)}` : ''}${r.pocet_osob !== null ? ` · ${osobyText(r.pocet_osob)}` : ''}${r.dokumenty.length > 0 ? ` · ${pocet(r.dokumenty.length, 'dokument', 'dokumenty', 'dokumentů')}` : ''}`}
                       >
                         <ZnackaPobocky pobocka={p} />
                         {r.druh === 'akce' ? <Ikona klic="praporek" /> : null}
                         <span className="ds-rez-bunka-text">
                           {hodinaVPasmu(r.zacatek, r.zona)} {titulek(r)}
+                          {/* Druh místa i v úzké buňce (celý popis je v title a v dni). */}
+                          {druhMistaKratce(r) ? ` · ${druhMistaKratce(r)}` : null}
                         </span>
                         {/* Jen značka: celá buňka je odkaz na den a odkaz v odkazu
                             HTML nedovolí. Dokument se otevře v dni nebo v týdnu. */}
@@ -623,6 +648,7 @@ export function SeznamRezervaci({
               <p className="ds-rez-meta">
                 {[
                   osobyText(r.pocet_osob),
+                  popisMistaKonani(r) || null,
                   ...mistoKratce(r),
                   r.druh === 'akce' ? r.typ_akce || 'Akce' : null,
                   r.druh === 'akce' && r.jmeno_hosta && r.nazev ? `objednal ${r.jmeno_hosta}` : null,
@@ -633,6 +659,7 @@ export function SeznamRezervaci({
             </span>
             <span className="ds-rez-stitky">
               {r.druh === 'akce' ? <Badge tone="vino">{NAZVY_DRUHU.akce}</Badge> : null}
+              {druhMistaKratce(r) ? <Badge tone="accent">{druhMistaKratce(r)}</Badge> : null}
               <StitekStavu stav={r.stav} />
               {r.zdroj !== 'rucne' ? <Badge>{r.zdroj === 'csv' ? 'ze souboru' : 'ze systému'}</Badge> : null}
             </span>
@@ -695,6 +722,8 @@ export function UdajeRezervace({
         <>
           <dt>Typ akce</dt>
           <dd>{r.typ_akce || '—'}</dd>
+          <dt>Místo konání</dt>
+          <dd>{mistoKonaniVDetailu(r, nazevPobocky)}</dd>
         </>
       ) : null}
       <dt>Stůl / prostor</dt>
@@ -711,7 +740,8 @@ export function UdajeRezervace({
           <dd>{stoly}</dd>
         </>
       ) : null}
-      <dt>Pobočka</dt>
+      {/* U akce mimo pobočku je pobočka ta, která ji zajišťuje (kuchyně, lidé, práva). */}
+      <dt>{popisMistaKonani(r) ? 'Zajišťuje pobočka' : 'Pobočka'}</dt>
       <dd>{nazevPobocky}</dd>
       <dt>Záloha od hosta</dt>
       <dd>{zalohaText}</dd>
@@ -932,12 +962,18 @@ export function HlaskaAkce({ stav, chyba }: { stav?: string; chyba?: string }) {
     'choice-nacteno': 'Rezervace z Choice jsou načtené.',
     'choice-nacteno-cast': 'Část rezervací z Choice je načtená, zbytek se načte při dalším běhu (Choice pustí jen 1 dotaz za 5 sekund).',
     'upozorneni-ulozeno': 'Výběr je uložený. Platí od příští rezervace nebo změny.',
+    // Změna v Choice (20261202100000).
+    'zmena-odeslana': 'Změna je poslaná obsluze, která je v práci. V Choice ji udělá na tabletu; tady se ukáže, až ji Foodtab z Choice načte.',
+    'zmena-zadna': 'Údaje jsou stejné jako v Choice — obsluze se nic neposílá. Čekající žádost (jestli byla) se zrušila.',
+    'zmena-hotova': 'Hotovo. Upozornění ostatním zmizelo.',
+    'zmena-odvolana': 'Žádost je odvolaná. Upozornění obsluze zmizelo.',
   }
   const CHYBY: Record<string, string> = {
     pravo: 'Na tohle nemáte oprávnění.',
     nepovedlo: 'Nepovedlo se to. Zkuste to znovu.',
     poznamka: 'Poznámka je prázdná nebo moc dlouhá.',
     zdroj: 'Stav rezervace z rezervačního systému se mění tam, ne ve Foodtabu.',
+    'zmena-nelze': 'Tuhle změnu už uzavřít nemůžete — buď je vyřízená, nebo na ni nemáte oprávnění.',
     'uz-je': 'Tenhle systém už je u pobočky připravený.',
     'choice-nenastaveno': 'Napojení Choice čeká na nastavení — na serveru chybí CHOICE_CLIENT_ID a CHOICE_CLIENT_SECRET.',
     'choice-podnik': 'Odkaz na připojení z Choice nesedí. Zkopírujte ho z Choice znovu, celý (začíná https://…choiceqr.com/admin/open-api/connect).',

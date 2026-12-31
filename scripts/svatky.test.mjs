@@ -316,7 +316,7 @@ const sSvatkem = (html) => [...html.matchAll(/<[a-z]+ [^>]*data-svatek=""[^>]*>/
 {
   const obsah = await nactiModul('app/[rozsah]/rezervace/obsah.tsx', [
     ['next/link', ODKAZ],
-    ['./akce', js('const a = async () => {}\nexport const zmenitStav = a, odebratPrilohu = a, pridatPoznamku = a, smazatPoznamku = a, upravitPoznamku = a, ulozitRezervaci = a\n')],
+    ['./akce', js('const a = async () => {}\nexport const zmenitStav = a, odebratPrilohu = a, pridatPoznamku = a, smazatPoznamku = a, upravitPoznamku = a, ulozitRezervaci = a, pozadatOZmenuVeZdroji = a, uzavritZmenuVeZdroji = a\n')],
     ['./formular', NIC],
     ['./prilohy-nahrat', NIC],
   ])

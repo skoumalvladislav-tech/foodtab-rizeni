@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 
 import { hodinyAMinuty, koruny, nazevMesice } from "@/lib/mzdy";
+import type { SazbyJsou } from "@/lib/sazby-mzdy";
 import { pocet } from "@/lib/sklonovani";
 import { denZkraceny } from "@/lib/upozorneni-text";
 import { PanelHlava } from "../../dnes/prvky";
@@ -30,7 +31,7 @@ export type RadekDne = {
   /** Lidé s uzavřenou docházkou ten den. */
   lidi: number;
   odpracovano_minut: number;
-  /** Hrubá mzda; NULL = ten den pracovali jen lidé bez sazby (nebo nikdo). */
+  /** Mzda podle sazeb (hrubá, nebo čistá — volba firmy); NULL = ten den pracovali jen lidé bez sazby (nebo nikdo). */
   mzdy_haleru: number | null;
   bez_sazby_lidi: number;
   zalohy_haleru: number;
@@ -38,17 +39,24 @@ export type RadekDne = {
   zaloh_nepotvrzenych: number;
 };
 
-const SLOUPCE = ["Den", "Lidé", "Odpracováno", "Mzdy (hrubě)", "Zálohy"] as const;
+/** Názvy sloupců; u mezd podle volby firmy „sazby v čistém / v hrubém“. */
+function nazvySloupcu(sazby: SazbyJsou) {
+  return ["Den", "Lidé", "Odpracováno", sazby === "cista" ? "Mzdy (čistě)" : "Mzdy (hrubě)", "Zálohy"] as const;
+}
 
 export default function NakladyPoDnech({
   radky,
   mesic,
+  sazby,
 }: {
   /** NULL = databáze funkci ještě nemá (nenasazená migrace). */
   radky: RadekDne[] | null;
   /** První den měsíce, RRRR-MM-DD. */
   mesic: string;
+  /** Co znamená sazba: hrubá, nebo čistá mzda (volba firmy). Jen název sloupce. */
+  sazby: SazbyJsou;
 }) {
+  const SLOUPCE = nazvySloupcu(sazby);
   if (radky === null) {
     return (
       <section className="ds-plocha ds-vy-dny">
@@ -85,7 +93,10 @@ export default function NakladyPoDnech({
               <tbody>
                 {dny.map((r) => (
                   <tr key={r.den} data-den={r.den}>
-                    <th scope="row">{denZkraceny(r.den)}</th>
+                    <th scope="row">
+                      {denZkraceny(r.den)}
+                      <JinyMesic den={r.den} mesic={mesic} />
+                    </th>
                     {bunky(r).map((b, i) => (
                       <td key={SLOUPCE[i + 1]}>{b}</td>
                     ))}
@@ -107,7 +118,10 @@ export default function NakladyPoDnech({
           <ul className="ds-vy-karty">
             {[...dny, celkem].map((r) => (
               <li key={r.den} className="ds-vy-karta" data-den={r.den}>
-                <span className="ds-vy-jmeno">{r === celkem ? "Celkem" : denZkraceny(r.den)}</span>
+                <span className="ds-vy-jmeno">
+                  {r === celkem ? "Celkem" : denZkraceny(r.den)}
+                  {r === celkem ? null : <JinyMesic den={r.den} mesic={mesic} />}
+                </span>
                 <dl>
                   {bunky(r, r === celkem).map((b, i) => (
                     <div key={SLOUPCE[i + 1]} className="ds-vy-radek">
@@ -175,6 +189,17 @@ function zalohy(r: RadekDne): ReactNode {
       ) : null}
     </>
   );
+}
+
+/**
+ * Den mimo zobrazený měsíc (1. 12. 2026, migrace 20261203100000): záloha
+ * za listopad vyplacená 2. prosince se počítá v listopadu a stojí tu na
+ * dni výplaty. Bez poznámky by „2. 12." v listopadu vypadalo jako chyba.
+ */
+function JinyMesic({ den, mesic }: { den: string; mesic: string }) {
+  return den.slice(0, 7) !== mesic.slice(0, 7) ? (
+    <span className="ds-vy-sazba ds-vy-pod">vyplaceno v jiném měsíci</span>
+  ) : null;
 }
 
 /** Prázdná buňka. Pomlčka, ne nula: nula by tvrdila výsledek. */

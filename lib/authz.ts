@@ -66,6 +66,11 @@ export const PERMISSIONS = [
   // kdo přijde a kolik jich bude, ne jeho číslo.
   'rezervace.read',
   'rezervace.manage',
+  // Úkoly „změnit rezervaci v Choice“ (30. 11. 2026, migrace
+  // 20261202100000). Choice změnu přes rozhraní neumí, udělá ji
+  // obsluha na tabletu — dostane je ten, kdo má tohle právo a je
+  // zrovna v práci. Vidí u toho jméno hosta, čas a nový kontakt.
+  'rezervace.zmeny_zdroje',
   'ai.use',
   'motivation.read',
   'motivation.manage',

@@ -43,7 +43,7 @@ select pg_temp.check('seznam oprávnění odpovídá lib/authz.ts',
     'payroll.export','payroll.manage','payroll.read',
     'people.manage','purchasing.manage',
     'purchasing.read','recipes.manage','recipes.read',
-    'rezervace.manage','rezervace.read','settings.manage',
+    'rezervace.manage','rezervace.read','rezervace.zmeny_zdroje','settings.manage',
     'shifts.manage','shifts.read','tasks.manage','tasks.read'
   ]::text[]);
 

@@ -109,7 +109,8 @@ export default function PanelNedokoncene({
             */}
             {smiOpravit && z.pobockaSlug ? (
               <Link
-                href={`/${z.pobockaSlug}/dochazka?doplnit=${z.employee_id}&den=${z.business_date}`}
+                // Formulář ručního zápisu je od 29. 11. 2026 v Zaměstnanci → Docházka.
+                href={`/${z.pobockaSlug}/dochazka/lide?doplnit=${z.employee_id}&den=${z.business_date}`}
                 className="ft-tl ft-tl-vedlejsi ft-tl-male"
               >
                 {naPobocce
