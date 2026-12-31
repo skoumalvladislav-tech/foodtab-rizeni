@@ -661,6 +661,10 @@ select pg_temp.pohyb(:'firma_b', :'u_b', 880000, '119008', 20) as t_b_nez \gset
 select pg_temp.faktura(:'firma', 'K119-DUP', '119005', 550000, 'CZK', '19-2000145399/0800',
                        'Duplicitní - zkontrolovat (Ke kontrole úhrady)', 'Dodavatel 119 s.r.o.', true, true) as f_dupl \gset
 select pg_temp.pohyb(:'firma', :'u_firma', 550000, '119005', 20) as t_dup \gset
+-- Předpona bez čárky nad i a BEZ příznaku duplicity (živý tvar ze staré
+-- databáze, otázka 285): skupinu tu určí jen předpona, ne příznak.
+select pg_temp.faktura(:'firma', 'K119-DUB', '119022', 570000, 'CZK', '19-2000145399/0800',
+                       'Duplicitni - zkontrolovat (Ke kontrole úhrady)', 'Dodavatel 119 s.r.o.', true, false) as f_dupl_bez \gset
 select pg_temp.faktura(:'firma', 'K119-UPO', '119006', 660000, 'CZK', '19-2000145399/0800',
                        'Upomínka - zkontrolovat') as f_upom \gset
 select pg_temp.pohyb(:'firma', :'u_firma', 660000, '119006', 20) as t_upo \gset
@@ -878,6 +882,9 @@ select pg_temp.check('nezaplaceno: platba se stejným VS a částkou u cizí fir
 
 select pg_temp.radek_behu(:'beh', :'f_dupl') as v \gset
 select pg_temp.check('zvlášť: duplicita, i když platba sedí — naměřeno: ' || :'v', :'v' = 'duplicita/-/-/0');
+select pg_temp.radek_behu(:'beh', :'f_dupl_bez') as v \gset
+select pg_temp.check('zvlášť: předpona „Duplicitni…" bez čárky a bez příznaku je duplicita, ne mimo schválené (otázka 285) — naměřeno: ' || :'v',
+  :'v' = 'duplicita/-/-/0');
 select pg_temp.radek_behu(:'beh', :'f_upom') as v \gset
 select pg_temp.check('zvlášť: upomínka, i když platba sedí — naměřeno: ' || :'v', :'v' = 'upominka/-/-/0');
 select pg_temp.radek_behu(:'beh', :'f_rucni') as v \gset
@@ -905,9 +912,9 @@ select pg_temp.check('souhrn: jisté jsou právě tři jisté platby — ne neje
 select (select string_agg(s || '=' || n, ' ' order by s)
           from (select v2 ->> 'skupina' as s, count(*) as n
                   from jsonb_each(:'beh'::jsonb) e(k2, v2) group by 1) x) as v \gset
-select pg_temp.check('souhrn: 20 otevřených faktur ve všech skupinách — naměřeno: ' || :'v' || ' (' || :'beh_pocet' || ' řádků)',
-  :'v' = 'castka_0=1 dobropis=1 duplicita=1 jiste=3 mimo_schvalene=1 nezaplaceno=1 pravdepodobne=11 upominka=1'
-  and :'beh_pocet' = '20');
+select pg_temp.check('souhrn: 21 otevřených faktur ve všech skupinách — naměřeno: ' || :'v' || ' (' || :'beh_pocet' || ' řádků)',
+  :'v' = 'castka_0=1 dobropis=1 duplicita=2 jiste=3 mimo_schvalene=1 nezaplaceno=1 pravdepodobne=11 upominka=1'
+  and :'beh_pocet' = '21');
 
 
 \echo ''
@@ -944,7 +951,13 @@ select coalesce(string_agg(concat_ws('|', r ->> 'faktura', r ->> 'skupina', coal
   from jsonb_array_elements(pg_temp.k119_export() -> 'firmy') fi
  cross join jsonb_array_elements(fi -> 'radky') r
  where fi ->> 'tenant_id' = :'firma' \gset
+select coalesce((select r ->> 'skupina'
+                   from jsonb_array_elements(pg_temp.k119_export() -> 'firmy') fi
+                  cross join jsonb_array_elements(fi -> 'radky') r
+                  where r ->> 'faktura' = :'f_dupl_bez'), '(není)') as docs_dupl_bez \gset
 select set_config('foodtab.uklid_faktur_firma', '', false);
+select pg_temp.check('čtecí dotaz z docs: předpona „Duplicitni…" bez čárky a bez příznaku je duplicita, ne mimo schválené — naměřeno: ' || :'docs_dupl_bez',
+  :'docs_dupl_bez' = 'duplicita');
 
 select pg_temp.check('čtecí dotaz z docs: export druh finance-sucha-uhrada, verze 1 — naměřeno: ' || :'ex_druh' || ' ' || :'ex_verze',
   :'ex_druh' = 'finance-sucha-uhrada' and :'ex_verze' = '1');
@@ -1080,8 +1093,8 @@ select coalesce(string_agg(b.cislo_faktury, ',' order by b.cislo_faktury), '(nic
 select count(*) as po_vse from public.uklid_faktur_suchy_beh(:'firma') \gset
 reset role;
 select set_config('test.user_id', '', false);
-select pg_temp.check('suchý běh po označení: zbyla jen nespárovaná jistá faktura, celkem 18 — naměřeno: ' || :'v' || ' / ' || :'po_vse',
-  :'v' = 'K119-CSV' and :'po_vse' = '18');
+select pg_temp.check('suchý běh po označení: zbyla jen nespárovaná jistá faktura, celkem 19 — naměřeno: ' || :'v' || ' / ' || :'po_vse',
+  :'v' = 'K119-CSV' and :'po_vse' = '19');
 
 
 \echo ''

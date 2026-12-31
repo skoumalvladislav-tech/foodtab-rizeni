@@ -837,7 +837,11 @@ begin
     v_stav := v_f.stav;
     if coalesce(v_f.stav, '') ilike 'Duplicitní%' or coalesce(v_f.stav, '') ilike 'Duplicitni%' then
       v_vnitrni := app.faktura_vnitrni_stav(v_f.stav);
-      if v_vnitrni is null or v_vnitrni ilike 'Duplicitní%' or v_vnitrni ilike 'Duplicitni%' then
+      -- app.faktura_vnitrni_stav předponu nikdy nevrátí: sloupne všechny
+      -- vnořené, nebo vrátí NULL (příklady PRIKLADY_VNITRNIHO_STAVU
+      -- v krok117). Proto stačí NULL — podmínka na předponu tu byla mrtvá
+      -- a žádná kontrola na ní nemohla spadnout.
+      if v_vnitrni is null then
         v_stav := 'Ke schválení';
       elsif v_vnitrni in ('Ke kontrole úhrady', 'Neuhrazeno', 'Uhrazeno', 'Částečně uhrazeno') then
         if v_ma_platby then
