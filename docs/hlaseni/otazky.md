@@ -3526,6 +3526,21 @@ doplněno 3. 12. po 5. kole, 7. 12. po 7. kole a 8. 12. v závěrečném kole.
   jen podoba funkce: jeden `select … for share` bez nowait a bez bloku výjimek. Zavře to bod (4) nebo (5)
   níž. Skutečný souběh dvěma spojeními (dblink — druhé spojení do téže databáze, jako v `krok105`; běžel by
   jen na CI) jsem nepřidal.
+- **Doplněno 31. 12. 2026 (bod (5) níž je hotový):** v `krok114` přibyl oddíl jen pro PostgreSQL se dvěma
+  opravdovými spojeními (dblink, jako `krok105`). PGlite ho přeskočí, workflow Databáze hledá hlášky všech tří
+  kontrol, takže se na CI přeskočit nedá.
+  - **Odpojení první:** spojení B připojení odpojí a nepotvrdí, spojení A (služba) spustí zápis. A musí stát na
+    zámku B a po potvrzení odpojení skončit 23514. Dávka ani pohyby nevzniknou.
+  - **Zápis první:** A zapíše a nepotvrdí, B odpojuje. B musí čekat, pohyby zůstanou zapsané a připojení je
+    pak odpojené.
+  - **Že kontrola umí spadnout,** ukazuje každý běh na dvou kopiích funkce v souběhu „odpojení první". Kopie
+    (a) čte stav bez zámku a zamkne až těsně před zápisem. Na zámku počká, ale zapíše podle starého stavu.
+    Kopie (b) zkusí zámek s nowait a bez něj čte bez zámku. Nepočká vůbec a zapíše. Obě musí zapsat.
+  - Tím jsou body (i) a (ii) z doplnění 8. 12. ověřené skutečným souběhem, ne jen podobou funkce. Na
+    PostgreSQL 16 v CI prošly všechny tři kontroly. Skutečná funkce počkala a odmítla, odpojení počkalo
+    na zápis, kopie (a) počkala a zapsala, kopie (b) nepočkala a zapsala.
+  - **Co zůstává:** body (a) a (b) z „Co zůstává" výš (přímý zápis služby do tabulek, zůstatky) a jiná
+    proložení než tahle dvě.
 - **Když to má být jinak:** (1) uzavřít i přímý zápis `service_role` do `import_davky` a `transakce` — přibude
   revoke a kontrola v `krok114`, předtím projít, kdo dál zapisuje jako služba (třeba příjem výpisů); (2)
   zůstatky stejnou cestou — přibude funkce a kontrola; (3) vrátit službě starou cestu — otočí se kontrola

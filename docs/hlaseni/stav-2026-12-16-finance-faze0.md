@@ -3,7 +3,8 @@
 Navazuje na `stav-2026-11-26-finance-faze0.md`. Kroky 0–3 (včetně dodatku 3d) jsou popsané v hlášeních
 z 23.–26. 11. Tohle hlášení pokrývá kroky 4–9, jejich sloučení, sloučení s `main`, kontrolu sloučeného celku
 a opravy po ní. Doplněno 26. 12. o vlastní rozbití kroků 5–8 a doplněné kontroly, 31. 12. o celý seznam
-před `db push` a o postup, když `db push` spadne uprostřed.
+před `db push`, o postup, když `db push` spadne uprostřed, a o test souběhu dvou spojení a dvě drobnosti
+z kontroly opravy (oddíl „Doplnění 31. 12.").
 
 ## Nejdřív to podstatné
 
@@ -24,7 +25,8 @@ před `db push` a o postup, když `db push` spadne uprostřed.
 - **Kontrola kroku 4 nedošla k nule.** Krok 4 je právo schvalovat a připojení banky. Nezávislí kontroloři
   prošli sedm kol, pak proběhlo závěrečné kolo a tři kola jsem dodělal sám. Každé kolo našlo méně a menší
   věci. Na konci zůstaly dvě úzké věci kolem souběhu dvou spojení, které testovací databáze z principu
-  neověří (viz „Na co jsem narazil"). Další kola jsem už nepouštěl.
+  neověří (viz „Na co jsem narazil"). Další kola jsem už nepouštěl. **31. 12. je ověřuje test dvou opravdových
+  spojení v CI** (oddíl „Doplnění 31. 12.").
 - **Čtecí dotazy nad ostrou databází (16. 12. večer) našly v kódu chybu, kterou by testy neodhalily.**
   215 faktur ze staré databáze Faktur má předponu „Duplicitn**i**" bez čárky nad i. Kód Fáze 0 znal jen
   „Duplicitní". „Není duplicita" by u nich nechalo stav s předponou a faktura by se počítala do nákladů
@@ -191,9 +193,9 @@ nikam neukládám do repozitáře.
     nezůstal žádný řádek „Duplicitni…" bez příznaku, na kterém by kontrola mohla spadnout. Po doplnění řádku
     z převodu (`6a9f6e7`) spadla i ona.
   - **Nezávislá kontrola opravy:** našla 8 věcí a ověřovatel všechny potvrdil. Šlo o mezery v kontrolách a v dotazu
-    3.9, ne o chybu v kódu. Doplněno v `6a9f6e7`. Zbývají dvě drobnosti, které výsledek nemění: popisek skupiny
-    v suchém běhu kroku 9 („duplicita" místo „mimo schválené" u předpony bez příznaku) a mrtvá pojistka v „Není
-    duplicita".
+    3.9, ne o chybu v kódu. Doplněno v `6a9f6e7`. Zbyly dvě drobnosti, které výsledek neměnily: chybějící
+    kontrola skupiny „duplicita" v suchém běhu kroku 9 u předpony bez příznaku a mrtvá pojistka v „Není
+    duplicita". Obě jsou 31. 12. hotové (oddíl „Doplnění 31. 12.").
 
 ## Vlastní rozbití kroků 5–8 a doplněné kontroly (17.–26. 12.)
 
@@ -250,6 +252,44 @@ Měnily se jen testy a scénáře. Migrace, `lib` ani `app` jsem nezměnil, tak�
   stavem faktury (Upomínka, Odmítnuto) a takovou fakturu potvrzení odmítne, protože se změnil stav. Ztratila by
   se jen poznámka zapsaná mimo aplikaci.
 
+## Doplnění 31. 12.: souběh dvou spojení a dvě drobnosti
+
+Commity `dc68e15`, `eb234d7` a `b0e2adf`. **CI na `b0e2adf` prošlo celé (5 z 5)**, workflow Databáze proti
+PostgreSQL 16 se 6 455 kontrolami a hláškou „Všechny scénáře doběhly". Celý řetěz v PGlite na stejném stavu:
+6 408 kontrol, o 5 víc než 26. 12. (`krok114` +1, `krok117` +2, `krok119` +2), spadl jen známý `krok101`.
+Žádná nová migrace. Mění se jen kontroly a jedna mrtvá podmínka v migraci, která ještě nikde neběží.
+
+- **Souběh zápisu z banky s odpojením (otázka 179).** V kroku 4 zůstaly otevřené dvě věci, které jedno
+  spojení neumí ani zkusit. První: že zámek bere tentýž příkaz, který čte stav připojení. Druhá: že funkce
+  nemá záložní cestu bez zámku. V `krok114` teď běží dvě opravdová spojení (dblink, jako u fronty Choice
+  v `krok105`). Na PostgreSQL 16 dopadly všechny tři kontroly takhle:
+  - Druhé spojení odpojí připojení a nepotvrdí. Zápis z banky na odpojení počká a po potvrzení skončí
+    hláškou „Připojení banky je odpojené" (23514). Nezapíše se nic.
+  - Zápis z banky drží zámek a odpojení na něj počká. Pohyby zůstanou zapsané a připojení je pak odpojené.
+  - **Kontrola umí spadnout, a ukazuje to každý běh.** Kopie funkce, která čte stav bez zámku a zamkne až
+    před zápisem, na zámku počká, ale zapíše podle starého stavu. Kopie se zámkem „nowait", která bez
+    zámku čte dál, nepočká vůbec a zapíše taky. Workflow Databáze hledá hlášky všech tří kontrol, takže
+    se oddíl na CI nedá tiše přeskočit. PGlite ho přeskakuje, protože má jen jedno spojení.
+- **Popisek skupiny v suchém běhu kroku 9.** Kód dával správnou skupinu, ale nehlídala to žádná kontrola.
+  Faktura s předponou „Duplicitni…" (bez čárky nad i) a bez příznaku duplicity patří do skupiny
+  „duplicita". Kdyby kód předponu přestal číst, spadla by do „mimo schválené" a scénář by prošel dál. Teď
+  to `krok119` kontroluje u funkce suchého běhu i u čtecího dotazu z docs, a to každý zvlášť.
+- **Mrtvá pojistka v „Není duplicita".** Podmínka na předponu ve výsledku `app.faktura_vnitrni_stav`
+  nemohla nikdy platit, protože ta funkce předponu nevrací. Je pryč a chování se nemění pro žádný vstup.
+- **Schválná rozbití: 5 běhů.**
+  - Krok 9 bez obou předpon, krok 9 bez předpony bez čárky a čtecí dotaz z docs bez ní (i s kopií
+    v `krok119`): každé shodilo právě tu novou kontrolu, na kterou mířilo.
+  - **Jedno rozbití nejdřív neshodilo nic.** V „Není duplicita" jsem odstranil větev pro nečitelnou předponu
+    (třeba jen „Duplicitní"). Ukázalo se, že se ta větev od záložní cesty liší jen u faktury, která už má
+    platbu, a takovou žádná kontrola neměla. Dnes taková faktura zůstane „Ke schválení", i když má
+    zaplacenou část. U neznámého textu v závorce se přitom platba od 14. 12. bere jako schválení. Nechal
+    jsem opatrnější „Ke schválení", doplnil kontrolu v `krok117` a sepsal **otázku 325**. Stejné rozbití
+    pak nad novou kontrolou: spadla přesně na ní a naměřila „Částečně uhrazeno“ místo „Ke schválení“.
+- **Co jsem pokazil:** nová faktura v `krok117` dostala proměnnou `p18`, kterou scénář už používal. Přepsala
+  ji a CI na `eb234d7` spadlo na kontrole předpony bez diakritiky. V PGlite jsem to neviděl, protože běh
+  skončil dřív na počtu faktur. Opraveno v `b0e2adf`. Než příště přidám proměnnou do scénáře, vyhledám
+  `as jméno \gset` v celém souboru.
+
 ## Čísla — a z čeho jsou
 
 Na commitu `b7966f7` (26. 12., doplněné kontroly kroků 5–8):
@@ -282,9 +322,12 @@ Node testy 135 ze 135 (12 797 řádků OK). `tsc` bez chyb.
   nesouvisí. `krok64` (Směny), který na větvích kroků padal kvůli kalendáři, po sloučení s `main` prochází.
 - **PGlite neověří RLS ani sloupcové granty a běží jako superuživatel.** Proto rozhoduje workflow Databáze na
   PR proti PostgreSQL 16. **Na `6cb4363` prošel celý:** hlášky „KROK … HOTOV" od `krok99` po `krok119` jsou
-  všechny, „Všechny scénáře doběhly". V psql prošel i `krok101`, který v PGlite padá. Co udělá skutečný souběh
-  dvou spojení, neověří ani CI. Stejně tak výchozí granty Supabase: CI je nemá, takže `revoke` na nových
-  tabulkách se ukáže až na Supabase.
+  všechny, „Všechny scénáře doběhly". V psql prošel i `krok101`, který v PGlite padá. Skutečný souběh dvou
+  spojení ověřuje CI jen tam, kde pro něj je oddíl s dblink: fronta Choice (`krok105`) a od 31. 12. zápis
+  z banky proti odpojení (`krok114`). Jiná proložení neověří ani CI. Výchozí granty Supabase taky ne: CI je
+  nemá, takže `revoke` na nových tabulkách se ukáže až na Supabase.
+- **Na `b0e2adf` (31. 12.) prošlo CI znovu celé:** workflow Databáze 6 455 kontrol proti PostgreSQL 16,
+  „Všechny scénáře doběhly", a ostatní čtyři kontroly PR.
 
 ### Schválná rozbití
 
@@ -330,8 +373,9 @@ Node testy 135 ze 135 (12 797 řádků OK). `tsc` bez chyb.
   4. **Zkouška 11 na kopii databáze** (`docs/hlaseni/finance-faze0-zkouska-11.md`) je dál doporučená. Na tomhle
      počítači ji udělat nejde, chybí Docker i `psql`. Hlavní otázku (spadne `db push`, změní stará data?)
      zodpověděla předpověď. Kopie by navíc změřila rychlost úklidu starých faktur.
-  5. **Zelené CI na PR:** splněno na `68f7ecf` (16.–17. 12.) i po doplnění kontrol kroků 5–8 na `61a7918`
-     (26. 12.), pokaždé všech 5 kontrol včetně workflow Databáze.
+  5. **Zelené CI na PR:** splněno na `68f7ecf` (16.–17. 12.), po doplnění kontrol kroků 5–8 na `61a7918`
+     (26. 12.) a po doplnění souběhu a drobností na `b0e2adf` (31. 12.), pokaždé všech 5 kontrol včetně
+     workflow Databáze.
   6. **Záloha těsně před `db push`.** Na tarifu Free projekt nemá zálohu, ze které by šel obnovit, a výpis
      databáze (`supabase db dump`) potřebuje Docker, který na tomhle počítači není. Co dělat, když `db push`
      spadne uprostřed, je v oddílu „Když `db push` spadne uprostřed".
@@ -339,8 +383,10 @@ Node testy 135 ze 135 (12 797 řádků OK). `tsc` bez chyb.
   čtení. Klíč neplatí od 23. 11. Vzorek spouští majitel tlačítkem a stojí peníze.
 - **542 faktur ve frontě nemá soubor ve Foodtabu**, jen v OneDrive. Krok 8 je proto zatím nemá z čeho
   přečíst (otázky 101 a 256).
-- Rozhodnout, jestli stačí, co v kroku 4 zůstalo otevřené (viz níže), nebo jestli před nasazením chcete ještě
-  jedno kolo kontroly proti opravdovému PostgreSQL.
+- Rozhodnout, jestli před nasazením chcete ještě jedno kolo kontroly proti opravdovému PostgreSQL. Souběh,
+  který v kroku 4 zůstal otevřený, od 31. 12. ověřuje CI.
+- **Otázka 325:** nečitelná předpona duplicity u faktury s platbou. Nechal jsem „Ke schválení", jde to
+  otočit bez nové migrace.
 
 ## Když `db push` spadne uprostřed
 
@@ -379,7 +425,7 @@ od zálohy zapsalo, třeba docházka a platby.
 
 ## Otázky
 
-Do `otazky.md` přibyly otázky **161–266 a 283–285**:
+Do `otazky.md` přibyly otázky **161–266, 283–285 a 325**:
 
 - 161–179: krok 4;
 - 180–189: krok 5;
@@ -388,7 +434,11 @@ Do `otazky.md` přibyly otázky **161–266 a 283–285**:
 - 260–266: krok 9;
 - 283: které stavy faktury smí člověk zapsat ručně;
 - 284: smí se upomínka schválit jako faktura;
-- 285: předponu „Duplicitni" bez čárky čte kód, data se nepřevádějí.
+- 285: předponu „Duplicitni" bez čárky čte kód, data se nepřevádějí;
+- 325 (31. 12.): nečitelná předpona u faktury s platbou vrací „Ke schválení", ne stav podle plateb. Číslo je
+  mimo pořadí, otázka stojí s ostatními otázkami Fáze 0 před otázkou 290.
+
+Otázka 179 má doplnění z 31. 12.: souběh, který v ní zůstal otevřený, ověřuje test dvou spojení v CI.
 
 Otázka 264 je po sloučení přepsaná: suchý běh i hromadné označení nechávám jen majiteli, i když krok 4 přinesl
 právo schvalovat. Právo schvalovat se totiž měří na jedné částce, ne na dávce 200 faktur.
@@ -401,9 +451,10 @@ právo schvalovat. Právo schvalovat se totiž měří na jedné částce, ne na
   - Závěrečné kolo uzavřelo 10 z 12 nálezů. Zbylé dva jsem dodělal sám ve třech kolech (`46764bf`, `e0f0125`,
     `0d565d2`): zámek při zápisu pohybů z banky a výběr účtu jen vlastním souhlasem. Ověřil jsem je mřížkou
     všech kombinací: 72 + 12 a 420 + 126 případů.
-  - **Otevřené zůstalo:** když jedno spojení nedostane zámek hned a zkusí číst stav bez něj (NOWF), a čtení
-    stavu bez zámku těsně před zápisem. Obojí nastane jen ve chvíli, kdy dvě spojení sahají na totéž připojení
-    banky zároveň. PGlite má jedno spojení, takže to neumí ani zkusit. Otázka 179.
+  - **Otevřené zůstalo do 31. 12.:** když jedno spojení nedostane zámek hned a zkusí číst stav bez něj (NOWF),
+    a čtení stavu bez zámku těsně před zápisem. Obojí nastane jen ve chvíli, kdy dvě spojení sahají na totéž
+    připojení banky zároveň. PGlite má jedno spojení, takže to neumí ani zkusit. **Teď to ověřuje test dvou
+    opravdových spojení v CI** a obě chyby by shodil (oddíl „Doplnění 31. 12."). Otázka 179.
 - **Moje vlastní oprava byla chybná.** Kontrolor sloučení navrhl povolit obnovu duplicity z archivu bez práva
   schvalovat. Napsal jsem to dřív, než ověřovatel rozhodl, a ten ukázal obejití schválení. Opravu jsem vrátil
   a z jejího opaku je kontrola. Do budoucna: opravu psát až po verdiktu ověřovatele.
