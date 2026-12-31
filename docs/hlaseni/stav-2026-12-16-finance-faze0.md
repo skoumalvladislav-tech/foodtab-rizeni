@@ -1,8 +1,9 @@
-# Stav k 16.–26. 12. 2026 — Finance Fáze 0: kroky 4–9 hotové, sloučené, zkontrolované a v nesloučeném PR
+# Stav k 16.–31. 12. 2026 — Finance Fáze 0: kroky 4–9 hotové, sloučené, zkontrolované a v nesloučeném PR
 
 Navazuje na `stav-2026-11-26-finance-faze0.md`. Kroky 0–3 (včetně dodatku 3d) jsou popsané v hlášeních
 z 23.–26. 11. Tohle hlášení pokrývá kroky 4–9, jejich sloučení, sloučení s `main`, kontrolu sloučeného celku
-a opravy po ní. Doplněno 26. 12. o vlastní rozbití kroků 5–8 a doplněné kontroly.
+a opravy po ní. Doplněno 26. 12. o vlastní rozbití kroků 5–8 a doplněné kontroly, 31. 12. o celý seznam
+před `db push` a o postup, když `db push` spadne uprostřed.
 
 ## Nejdřív to podstatné
 
@@ -32,12 +33,14 @@ a opravy po ní. Doplněno 26. 12. o vlastní rozbití kroků 5–8 a doplněné
 - **Předpověď `db push` nad ostrou databází (17. 12.): všech 45 podmínek splněno.** Žádná z 9 migrací by
   nespadla a stará data se nezmění. Přibude jen 22 výchozích kategorií nákladů a nové právo „Schvalovat nákupy
   a platby". Podrobně v oddílu „Předpověď `db push`".
-- **Před `db push` jsou potřeba dvě věci** (podrobně v „Co čeká na Šéfíka"):
+- **Před `db push` jsou potřeba tyhle věci** (podrobně v „Co čeká na Šéfíka"):
   1. rozhodnout otázku 148;
-  2. těsně před nasazením znovu pustit předpověď `docs/hlaseni/finance-faze0-predpoved-db-push.sql`, aspoň dotazy
-     #37 (jedinečné IČO dodavatelů) a #44 (zámky a dlouhé transakce).
+  2. těsně před nasazením znovu pustit **celou** předpověď `docs/hlaseni/finance-faze0-predpoved-db-push.sql`,
+     všech 45 bloků po jednom. Nestačí jen #37 (jedinečné IČO dodavatelů) a #44 (zámky a dlouhé transakce):
+     dotaz #0 má pevný seznam verzí z 8. 12. a po nasazení #202 musí vyjít jinak;
+  3. pustit tři čtecí dotazy kroku 4 `docs/finance-faze0-k4-pred-nasazenim.sql`. Každý má vrátit žádný řádek.
 
-  Zelené CI bylo splněné (16.–17. 12.); po doplnění kontrol 26. 12. běží znovu. Zkouška 11 na kopii databáze se na tomhle počítači udělat nedá (chybí Docker
+  CI je zelené i po doplnění kontrol: **5 z 5 na `61a7918` (26. 12.)**, včetně workflow Databáze. Zkouška 11 na kopii databáze se na tomhle počítači udělat nedá (chybí Docker
   i `psql`). Její hlavní otázku, jestli `db push` neselže a nezmění stará data, zodpověděla předpověď. Kopie by
   navíc změřila rychlost úklidu starých faktur.
 - **Vlastní rozbití kroků 5–8 (17.–26. 12.) našla 56 děr v kontrolách, chybu v kódu žádnou.** Kód byl
@@ -314,20 +317,65 @@ Node testy 135 ze 135 (12 797 řádků OK). `tsc` bez chyb.
 
 - **Před `db push`:**
   1. **Otázka 148:** vymyšlený výpis by mohl „zaplatit" fakturu.
-  2. **Předpověď znovu těsně před nasazením:** `docs/hlaseni/finance-faze0-predpoved-db-push.sql` (jen čtení),
-     aspoň #37 (jedinečné IČO dodavatelů, otázka 200) a #44 (zámky a dlouhé transakce). 17. 12. bylo splněno
-     všech 45 podmínek.
-  3. **Zkouška 11 na kopii databáze** (`docs/hlaseni/finance-faze0-zkouska-11.md`) je dál doporučená. Na tomhle
+  2. **Celá předpověď znovu těsně před nasazením:** `docs/hlaseni/finance-faze0-predpoved-db-push.sql` (jen
+     čtení), všech 45 bloků po jednom. Supabase CLI vrací jen výsledek posledního příkazu, proto po jednom.
+     Nejdůležitější jsou #0 (historie migrací), #37 (jedinečné IČO dodavatelů, otázka 200) a #44 (zámky a dlouhé
+     transakce). Dotaz #0 má pevný seznam verzí z 8. 12. Když se před Fází 0 nasadí #202, musí v něm vyjít
+     `v_db_navic = '20261209100000'` a Fáze 0 musí být přeskládaná na `main` s #202, jinak `db push` odmítne.
+     17. 12. bylo splněno všech 45 podmínek.
+  3. **Tři čtecí dotazy kroku 4:** `docs/finance-faze0-k4-pred-nasazenim.sql` (jen čtení): dvojice připojení
+     banky (otázka 177), připojení odpojená jen napůl (otázka 178) a bankovní strana jiného tvaru než objekt
+     (otázka 172). Každý má vrátit žádný řádek. Když něco najde, `db push` čeká a majitel rozhodne, které
+     připojení odpojit. Čeká se, že nenajdou nic, ale dnes jsem je nad ostrou databází nepouštěl.
+  4. **Zkouška 11 na kopii databáze** (`docs/hlaseni/finance-faze0-zkouska-11.md`) je dál doporučená. Na tomhle
      počítači ji udělat nejde, chybí Docker i `psql`. Hlavní otázku (spadne `db push`, změní stará data?)
      zodpověděla předpověď. Kopie by navíc změřila rychlost úklidu starých faktur.
-  4. Zelené CI na PR: splněno na `68f7ecf` (všech 5 kontrol včetně workflow Databáze). Po doplnění kontrol kroků 5–8
-     (26. 12., mění se jen testy) běží znovu; výsledek je v popisu PR.
+  5. **Zelené CI na PR:** splněno na `68f7ecf` (16.–17. 12.) i po doplnění kontrol kroků 5–8 na `61a7918`
+     (26. 12.), pokaždé všech 5 kontrol včetně workflow Databáze.
+  6. **Záloha těsně před `db push`.** Na tarifu Free projekt nemá zálohu, ze které by šel obnovit, a výpis
+     databáze (`supabase db dump`) potřebuje Docker, který na tomhle počítači není. Co dělat, když `db push`
+     spadne uprostřed, je v oddílu „Když `db push` spadne uprostřed".
 - **Krok 8 potřebuje platný klíč AI.** Bez něj nejde pustit ani vzorek 20 dokladů, který měří kvalitu a cenu
   čtení. Klíč neplatí od 23. 11. Vzorek spouští majitel tlačítkem a stojí peníze.
 - **542 faktur ve frontě nemá soubor ve Foodtabu**, jen v OneDrive. Krok 8 je proto zatím nemá z čeho
   přečíst (otázky 101 a 256).
 - Rozhodnout, jestli stačí, co v kroku 4 zůstalo otevřené (viz níže), nebo jestli před nasazením chcete ještě
   jedno kolo kontroly proti opravdovému PostgreSQL.
+
+## Když `db push` spadne uprostřed
+
+Doplněno 31. 12. Skill `nasazeni` tenhle případ nepopisuje.
+
+**Jak `db push` běží.** Pouští migrace po jedné, v pořadí razítek. Každá migrace proběhne celá, nebo vůbec:
+když v ní spadne jediný příkaz, vrátí se celá a do historie migrací se nezapíše. Migrace před ní zůstanou
+nasazené, ty za ní se nepustí. Tak to proběhlo 22. 10. u migrace Faktur (`20261018100000`): spadla celá a nic
+nezůstalo napůl. Žádná z devíti migrací Fáze 0 nemá vlastní `begin` nebo `commit` ani `concurrently`, takže
+pro ně platí totéž.
+
+**Co je pak špatně.** Kdyby spadla třeba pátá migrace, v databázi budou kroky 1–4 a kroky 5–9 ne. Aplikaci
+z `main` ale Vercel po sloučení nasadí celou. Obrazovky kroků 5–9 pak volají funkce, které databáze nemá,
+a padají. Přesně to se stalo 22. 10.: Faktury byly asi 40 minut zavřené.
+
+**Postup:**
+
+1. Nepouštět `db push` znovu naslepo. Opsat chybu: kterou migraci a který příkaz hlásí.
+2. Zjistit, co v databázi je: `npx.cmd supabase migration list --linked` a dotaz #0 předpovědi. Obojí je jen
+   čtení.
+3. Opravit příčinu:
+   - **Chyba v migraci** (jako 22. 10.): opravit spadlou migraci. Ještě není v historii, takže se smí změnit,
+     ale jen ona a ty za ní. Nasazené migrace se nemění. Oprava jde přes PR se zeleným CI a sloučení, pak znovu
+     `db push`. Zbylé migrace doběhnou.
+   - **Chyba v datech** (třeba dvojice připojení banky nebo dvě stejná IČO dodavatelů): data opraví majitel
+     v aplikaci. Opravný zápis do ostrých dat jde jen s jeho souhlasem. Pak znovu `db push`.
+4. Když oprava potrvá déle, rozhodnout, jestli ve Vercelu vrátit aplikaci na předchozí nasazení. Stará
+   aplikace nad napůl nasazenou databází vyzkoušená není. Podle otázky 117 by po kroku 1 padalo stahování
+   z banky, které dnes nemá co stahovat.
+5. Po doběhnutí ověřit podle skillu `nasazeni`: `migration list`, ověřovací dotazy a doslovný výpis do
+   hlášení.
+
+**Vrátit databázi do stavu před `db push` dnes nejde.** Bez zálohy se nasazená migrace dá vrátit jen novou,
+opačnou migrací. Tarif Pro má denní zálohu. Obnova z ní ale vrátí celou databázi, takže zmizí i všechno, co se
+od zálohy zapsalo, třeba docházka a platby.
 
 ## Otázky
 
@@ -392,7 +440,7 @@ právo schvalovat. Právo schvalovat se totiž měří na jedné částce, ne na
 ## Kde jsem skončil a co zbývá
 
 1. PR [skoumalvladislav-tech/foodtab-rizeni#203](https://github.com/skoumalvladislav-tech/foodtab-rizeni/pull/203) je otevřený, nesloučený. CI prošlo, čeká na vaše rozhodnutí.
-2. Před nasazením: body z „Co čeká na Šéfíka" (otázka 148, předpověď znovu těsně před nasazením). Pak `db push` podle skillu `nasazeni`: ověřit napojený
+2. Před nasazením: body z „Co čeká na Šéfíka" (otázka 148, celá předpověď a tři dotazy kroku 4 těsně před nasazením). Pak `db push` podle skillu `nasazeni`: ověřit napojený
    projekt, `migration list` a pořadí razítek.
 3. Po nasazení: snímky obrazovek, suchý běh úklidu, a až bude platný klíč AI, vzorek 20 dokladů.
 
