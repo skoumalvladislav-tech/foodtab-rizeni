@@ -30,7 +30,7 @@ async function pripravit(rozsah: string) {
   if (pristup.stav === 'odepren') redirect(`/${rozsah}/finance/vybaveni`)
 
   const pobocka = pobockaFinanci(pristup.scope)
-  // ROZHODNOUT: (docs/hlaseni/otazky.md, ot. 47 bod 1) — kdyby Finance pobočky dostal
+  // ROZHODNOUT: (docs/hlaseni/otazky.md, ot. 48 bod 1) — kdyby Finance pobočky dostal
   // i vedoucí jedné pobočky, musí se uvolnit i tahle druhá linie, ne jen
   // finance/layout.tsx.
   if (pobocka && !(await hasAccess(tenantId, 'finance.read', null))) redirect(`/${rozsah}/finance/vybaveni`)
