@@ -17,7 +17,7 @@
  * roku a přes oba přechody letního času se zkouší zvlášť.
  */
 
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 
 import {
   DNY_ZKRATKY_ISO,
@@ -645,9 +645,14 @@ ok('a nenulově končí na čemkoli jiném než 200', /exit 1/.test(PLAN) && /20
 /*
   Hodina stačí — nic se neposílá ven. Kdyby tu byl čtvrthodinový
   interval jako u fronty, běželo by to zbytečně čtyřikrát tolik.
+  Plán je od 31. 12. 2026 jen v databázi (app.planovac_ulohy, pg_cron),
+  workflow zůstal pro ruční spuštění — čte se tedy z migrací.
 */
-ok('jede jednou za hodinu, ne po čtvrthodinách',
-  /cron: '\d+ \* \* \* \*'/.test(PLAN))
+const PLAN_DB = readdirSync('supabase/migrations').filter((f) => f.endsWith('.sql')).sort()
+  .map((f) => readFileSync(`supabase/migrations/${f}`, 'utf8').match(/\('marketing-automatizace',\s*'([^']+)'/)?.[1])
+  .filter(Boolean).at(-1)
+ok(`jede jednou za hodinu, ne po čtvrthodinách — plán v databázi: '${PLAN_DB}'`,
+  /^\d+ \* \* \* \*$/.test(PLAN_DB ?? ''))
 
 console.log(chyb === 0 ? '\nVŠECHNY KONTROLY PROŠLY\n' : `\n${chyb} KONTROL SPADLO\n`)
 process.exit(chyb === 0 ? 0 : 1)

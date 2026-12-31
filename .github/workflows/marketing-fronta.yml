@@ -30,11 +30,14 @@ name: Marketing — fronta publikací
 # mlčky nic nedělá, vypadá úplně stejně jako fronta, ve které není co
 # dělat — a to je nejhorší možný stav u věci, která má chodit ven.
 
+# PLÁN JE V DATABÁZI. Od 29. 10. 2026 úlohu spouští pg_cron (tabulka
+# app.planovac_ulohy, návod docs/planovac-pg-cron.md) a jestli běží, hlídá
+# workflow planovac-hlidac.yml. Plán z GitHubu je pryč, protože GitHub ho
+# dodržoval jen ~4× denně. Tady zůstává ruční spuštění (Actions → tenhle
+# workflow → Run workflow), kdyby plánovač v databázi stál. Co výš stojí
+# o plánu GitHubu, platilo, dokud úlohu plánoval GitHub.
+
 on:
-  schedule:
-    # Ne v celou a ne v půl: v kulatých časech je fronta plánovačů
-    # nejdelší. Sedmá minuta každé čtvrthodiny.
-    - cron: '7,22,37,52 * * * *'
   workflow_dispatch:
 
 # Dva běhy naráz si nesmí vzít tutéž úlohu. Hlídá to sice

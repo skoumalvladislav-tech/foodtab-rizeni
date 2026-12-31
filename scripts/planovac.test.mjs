@@ -370,17 +370,36 @@ const plan = new Map(
 ok(`úlohy v migraci = složky app/api/uloha (${plan.size} × ${ULOHY.length})`,
   plan.size === ULOHY.length && ULOHY.every((u) => plan.has(u)))
 
-// Dokud GitHub běží jako záloha, plánuje totéž. Až se z workflow
-// `schedule` odstraní, tahle kontrola se obrátí: workflow `schedule` nemá.
+// Plánuje databáze (pg_cron). Workflow úlohy na GitHubu zůstává jen pro
+// ruční spuštění a `schedule` nemá — dva plány by se rozešly a nikdo by
+// nevěděl, který platí. Výjimka je příjem faktur: jeho workflow volá úlohu
+// ve smyčce, dokud je co číst, a jako jediný hlásí, že nejde AI (viz výš).
+// Proto běží i z GitHubu, a to podle stejného plánu jako v databázi.
+const S_PLANEM_NA_GITHUBU = new Set(['faktury-z-emailu'])
 const workflow = new Map()
 for (const f of readdirSync('.github/workflows').filter((f) => f.endsWith('.yml'))) {
   const t = readFileSync(`.github/workflows/${f}`, 'utf8')
   const adresa = t.match(/\/api\/uloha\/([a-z0-9-]+)/)
-  const cron = t.match(/^\s*-\s*cron:\s*'([^']+)'/m)
-  if (adresa && cron) workflow.set(adresa[1], cron[1])
+  if (!adresa) continue
+  const cron = t.match(/^\s*-\s*cron:\s*['"]([^'"]+)['"]/m)
+  workflow.set(adresa[1], {
+    soubor: f,
+    plan: /^\s*schedule:/m.test(t) || /^\s*-\s*cron:/m.test(t),
+    cron: cron?.[1] ?? null,
+    rucne: /^\s*workflow_dispatch:/m.test(t),
+  })
 }
 for (const [uloha, p] of plan) {
-  ok(`${uloha}: plán '${p.cron}' = GitHub '${workflow.get(uloha)}'`, workflow.get(uloha) === p.cron)
+  const w = workflow.get(uloha)
+  ok(`${uloha}: na GitHubu jde spustit ručně — soubor: ${w?.soubor ?? 'chybí'}`, w?.rucne === true)
+  if (S_PLANEM_NA_GITHUBU.has(uloha)) {
+    ok(`${uloha}: plán z databáze je i na GitHubu — naměřeno: '${p.cron}' / '${w?.cron}'`, w?.cron === p.cron)
+  } else {
+    ok(`${uloha}: GitHub plán nemá, plánuje databáze${w?.plan ? ` — ${w.soubor} má schedule` : ''}`, w !== undefined && w.plan === false)
+  }
+}
+for (const u of S_PLANEM_NA_GITHUBU) {
+  ok(`${u}: výjimka z plánu na GitHubu je opravdu úloha`, plan.has(u))
 }
 
 // Limit pokryje celý běh (maxDuration + 30 s) a zámek nikdy nezablokuje

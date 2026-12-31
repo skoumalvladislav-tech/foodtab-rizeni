@@ -5,15 +5,19 @@ name: Rezervace — Choice
 # rezervace nemá), takže se Foodtab ptá každých 15 minut. Do Choice nic
 # nezapisuje.
 #
-# Stejný vzor jako pokladna-synchronizace.yml — GitHub Actions jako
-# záloha plánovače v databázi (app.planovac_ulohy, migrace
-# 20261031100000; plán musí sedět, hlídá scripts/planovac.test.mjs).
+# Stejný vzor jako pokladna-synchronizace.yml. Plán je v databázi
+# (app.planovac_ulohy, migrace 20261031100000).
 # Choice dovolí jen 1 dotaz za 5 sekund — jeden běh proto načte jen
 # kus a příští pokračuje, kde skončil.
 
+# PLÁN JE V DATABÁZI. Od 29. 10. 2026 úlohu spouští pg_cron (tabulka
+# app.planovac_ulohy, návod docs/planovac-pg-cron.md) a jestli běží, hlídá
+# workflow planovac-hlidac.yml. Plán z GitHubu je pryč, protože GitHub ho
+# dodržoval jen ~4× denně. Tady zůstává ruční spuštění (Actions → tenhle
+# workflow → Run workflow), kdyby plánovač v databázi stál. Co výš stojí
+# o plánu GitHubu, platilo, dokud úlohu plánoval GitHub.
+
 on:
-  schedule:
-    - cron: '11,26,41,56 * * * *'
   workflow_dispatch:
 
 concurrency:

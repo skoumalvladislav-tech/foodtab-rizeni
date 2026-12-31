@@ -1,5 +1,12 @@
 # Stav k 17. 10. 2026 — hlídač plánovače: bez něj nejde vypnout GitHub
 
+> **Doplněno 31. 12. 2026:** tohle hlášení popisuje stav před nasazením. PR #145
+> je sloučené a nasazené 29. 10. 2026 (`efb8f78`, `db push` migrace
+> `20261104100000`). Ruční běh hlídače ten večer byl zelený (11 úloh, 0
+> problémů). Co níž stojí „čeká na `db push`" nebo „nesloučeno", už neplatí.
+> Krok „`schedule` z GitHubu pryč" je hotový v PR „plánovač bez plánu na
+> GitHubu" (návod `docs/planovac-pg-cron.md`, krok 8).
+
 ## Nejdřív to podstatné
 
 - **Nevím, jestli plánovač v databázi běží.** Od 15. 10. je #135 sloučený
