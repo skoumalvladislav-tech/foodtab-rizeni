@@ -24,7 +24,7 @@ export async function zalozitRozpocet(formData: FormData): Promise<void> {
   // app/[rozsah]/finance/layout.tsx — serverovou akci jde zavolat i bez
   // stránky.
   const pobocka = pobockaFinanci(pristup.scope)
-  // ROZHODNOUT: (docs/hlaseni/otazky.md, ot. 47 bod 1) — kdyby Finance pobočky dostal
+  // ROZHODNOUT: (docs/hlaseni/otazky.md, ot. 48 bod 1) — kdyby Finance pobočky dostal
   // i vedoucí jedné pobočky, musí se uvolnit i tahle druhá linie, ne jen
   // finance/layout.tsx.
   if (pobocka && !(await hasAccess(tenantId, 'finance.read', null))) redirect(`/${rozsah}/finance/rozpocty`)
