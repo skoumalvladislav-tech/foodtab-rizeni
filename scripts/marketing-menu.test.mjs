@@ -109,11 +109,13 @@ ok('a má správnou cenu', sDatem.items[0].price_cents === 14900)
 
 console.log('\n== Týdenní menu se rozpadne na dny ==')
 
+// Datum bez roku doplní rok z parametru (jinak letošní). Rok se předává
+// pevně: s letošním test 1. 1. 2027 spadl, protože čekal 2026.
 const tydenni = rozpoznatMenuZTextu(`Týdenní menu
 Pondělí 15. 9.
 Čočka na kyselo 139 Kč
 Úterý 16. 9.
-Vepřo knedlo zelo 159 Kč`)
+Vepřo knedlo zelo 159 Kč`, { rok: 2026 })
 
 ok('pozná se, že je týdenní', tydenni.kind === 'weekly')
 ok('a má dva dny', tydenni.days.length === 2)
